@@ -1320,7 +1320,7 @@ lv_obj_t* WorkBuddyScreen::Create() {
     lv_obj_set_style_pad_column(title_group, 8, 0);
     lv_obj_align(title_group, LV_ALIGN_TOP_MID, 0, bar.height + UiSy(18));
     lv_obj_remove_flag(title_group, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    page->title = Label(title_group, "WorkBuddy", LV_SIZE_CONTENT);
+    page->title = Label(title_group, LangString_WORKBUDDY_TITLE, LV_SIZE_CONTENT);
     const auto* title_font = UiFont(UiFontRole::TitleEmphasis);
     lv_obj_set_style_text_font(page->title, title_font ? title_font : UiFont(), 0);
     lv_obj_remove_flag(page->title, LV_OBJ_FLAG_CLICKABLE);

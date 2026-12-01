@@ -25,6 +25,7 @@ struct SettingsFrontlightTabSettingsFrontlightUi {
     lv_obj_t* brightness_slider = nullptr;  // 亮度滑条
     lv_obj_t* brightness_label = nullptr;   // 目标亮度
     lv_obj_t* profiles[3] = {};             // 刷新模式选项
+    lv_obj_t* page_effects[2] = {};          // 普通应用切页效果
     lv_obj_t* refresh_hint = nullptr;       // 刷新模式说明
     lv_obj_t* depth_value = nullptr;        // 校准值，与标题同一行显示
     lv_obj_t* depth_group = nullptr;        // 有校准值时显示的信息外框
@@ -55,11 +56,11 @@ static void RefreshDepth() {
     const bool fallback = !calibrated && state.revision != 0;
     lv_obj_set_flag(s_ui.depth_group, LV_OBJ_FLAG_HIDDEN, fallback);
     const char* section_title = fallback ? LangString_SETTINGS_SCREEN_BLACK_DEPTH_TITLE :
-        std::strcmp(LangCode, "zh-CN") == 0 ? "屏幕校准" : "Screen calibration";
+        LangString_SETTINGS_SCREEN_CALIBRATION;
     if (std::strcmp(lv_label_get_text(s_ui.depth_title), section_title) != 0) {
         lv_label_set_text(s_ui.depth_title, section_title);
     }
-    const char* title = std::strcmp(LangCode, "zh-CN") == 0 ? "VCOM 校准值" : "VCOM calibration";
+    const char* title = LangString_SETTINGS_VCOM_CALIBRATION;
     char value[48] = {};
     if (calibrated) {
         std::snprintf(value, sizeof(value), "%d mV", state.vcom_mv);
@@ -130,6 +131,15 @@ static void RefreshOptions() {
                                LangString_SETTINGS_SCREEN_REFRESH_FAST_HINT};
         lv_label_set_text(s_ui.refresh_hint, hints[static_cast<int>(profile)]);
     }
+    #if CONFIG_DISPLAY_BACKEND_EPDIY
+    const auto page_effect = EpdGetScreenEffect();
+    for (int i = 0; i < 2; ++i) {
+        if (s_ui.page_effects[i]) {
+            SettingsSetListRowCurrent(s_ui.page_effects[i],
+                                      page_effect == (i == 0 ? EpdEffect::Wipe : EpdEffect::None));
+        }
+    }
+    #endif
     RefreshDepth();
 }
 
@@ -152,6 +162,17 @@ static void OnProfileClicked(lv_event_t* e) {
     }
     RefreshOptions();
 }
+
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+static void OnPageEffectClicked(lv_event_t* event) {
+    const auto selected = reinterpret_cast<intptr_t>(lv_event_get_user_data(event)) == 0
+                              ? EpdEffect::Wipe : EpdEffect::None;
+    if (!EpdSetScreenEffect(selected)) {
+        ESP_LOGE(TAG, "page effect change failed effect=%d", static_cast<int>(selected));
+    }
+    RefreshOptions();
+}
+#endif
 
 static void OnLightOptionClicked(lv_event_t* event) {
     auto& light = Frontlight::GetInstance();
@@ -278,12 +299,22 @@ void SettingsDisplayTab_Build(lv_obj_t* page) {
     lv_obj_set_style_text_font(s_ui.refresh_hint, UiFont(UiFontRole::Caption), 0);
     lv_obj_set_style_text_color(s_ui.refresh_hint, UiColorForeground(), 0);
     lv_obj_clear_flag(s_ui.refresh_hint, LV_OBJ_FLAG_CLICKABLE);
+    #if CONFIG_DISPLAY_BACKEND_EPDIY
+    auto* page_effect = SettingsCreateSection(page, LangString_SETTINGS_SCREEN_PAGE_EFFECT);
+    auto* page_effect_group = SettingsCreateListGroup(page_effect);
+    const char* page_effect_names[] = {LangString_SETTINGS_SCREEN_PAGE_WIPE,
+                                      LangString_SETTINGS_SCREEN_PAGE_DIRECT};
+    for (int i = 0; i < 2; ++i) {
+        s_ui.page_effects[i] = SettingsCreateListRow(page_effect_group, page_effect_names[i], "",
+                                                   OnPageEffectClicked, i, false);
+    }
+    #endif
     #if BOARD_HAS_VCOM
     auto* depth_section = SettingsCreateSection(page);
     SettingsCreateSectionTitle(depth_section, LangString_SETTINGS_SCREEN_BLACK_DEPTH_TITLE);
     s_ui.depth_title = lv_obj_get_child(depth_section, -1);
     s_ui.depth_group = SettingsCreateListGroup(depth_section);
-    auto* calibration = SettingsCreateListRow(s_ui.depth_group, "VCOM", "—");
+    auto* calibration = SettingsCreateListRow(s_ui.depth_group, LangString_COMMON_VCOM, "—");
     s_ui.depth_label = lv_obj_get_child(calibration, 0);
     s_ui.depth_value = lv_obj_get_child(calibration, 1);
     s_ui.depth_row = SettingsCreateListGroup(depth_section);

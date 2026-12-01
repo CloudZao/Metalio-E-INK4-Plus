@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <esp_log.h>
@@ -7,6 +8,7 @@
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/widgets/screen_frontlight.h"
+#include "ui/common/widgets/screen_scrollbar.h"
 #include "ui/common/runtime/modal.h"
 
 struct ScreenHorizontalSwipe {
@@ -46,28 +48,55 @@ static lv_obj_t* FindGestureTarget(lv_obj_t* obj, lv_point_t point) {
     return obj;
 }
 
-static bool ControlOwnsHorizontalDrag(lv_point_t point) {
+static void ForwardPagedGesture(lv_event_t* event);
+static void PagedViewportEvent(lv_event_t* event);
+
+static bool ControlOwnsDrag(lv_point_t point, bool horizontal) {
     lv_obj_t* layers[] = {lv_layer_sys(), lv_layer_top(), lv_screen_active()};
     for (auto* layer : layers) {
         auto* target = FindGestureTarget(layer, point);
-        if (!target || target == layer) {
+        if (!target || (horizontal && target == layer)) {
             continue;
         }
         for (auto* object = target; object; object = lv_obj_get_parent(object)) {
-            if (lv_obj_check_type(object, &lv_slider_class) || lv_obj_check_type(object, &lv_switch_class) ||
-                lv_obj_check_type(object, &lv_textarea_class) || lv_obj_check_type(object, &lv_keyboard_class)) {
-                return true;
+            if (horizontal) {
+                if (lv_obj_check_type(object, &lv_slider_class) || lv_obj_check_type(object, &lv_switch_class) ||
+                    lv_obj_check_type(object, &lv_textarea_class) || lv_obj_check_type(object, &lv_keyboard_class)) {
+                    return true;
+                }
+            } else {
+                if (lv_obj_has_flag(object, kTouchUiPagedVerticalDrag)) {
+                    return true;
+                }
+                for (uint32_t i = 0; i < lv_obj_get_event_count(object); ++i) {
+                    auto* event = lv_obj_get_event_dsc(object, i);
+                    const auto callback = lv_event_dsc_get_cb(event);
+                    lv_obj_t* viewport = nullptr;
+                    if (callback == PagedViewportEvent) {
+                        viewport = object;
+                    } else if (callback == ForwardPagedGesture) {
+                        viewport = static_cast<lv_obj_t*>(lv_event_dsc_get_user_data(event));
+                    }
+                    if (viewport && lv_obj_get_scroll_top(viewport) + lv_obj_get_scroll_bottom(viewport) > 0) {
+                        return true;
+                    }
+                }
             }
             if (lv_obj_has_flag(object, LV_OBJ_FLAG_SCROLLABLE) &&
-                (lv_obj_get_scroll_dir(object) & LV_DIR_HOR) != 0 &&
-                lv_obj_get_scroll_left(object) + lv_obj_get_scroll_right(object) > 0) {
-                return true;
+                (lv_obj_get_scroll_dir(object) & (horizontal ? LV_DIR_HOR : LV_DIR_VER)) != 0) {
+                const int range = horizontal ? lv_obj_get_scroll_left(object) + lv_obj_get_scroll_right(object)
+                                             : lv_obj_get_scroll_top(object) + lv_obj_get_scroll_bottom(object);
+                if (range > 0) {
+                    return true;
+                }
             }
             if (UiModal::IsRoot(object)) {
                 break;
             }
         }
-        return false;
+        if (target != layer) {
+            return false;
+        }
     }
     return false;
 }
@@ -85,32 +114,108 @@ static void DispatchHorizontalSwipe(void*) {
     }
 }
 
-bool ScreenPageOwnsVerticalDrag(lv_point_t point) {
-    lv_obj_t* layers[] = {lv_layer_sys(), lv_layer_top(), lv_screen_active()};
-    for (auto* layer : layers) {
-        auto* target = FindGestureTarget(layer, point);
-        if (target == nullptr) {
-            continue;
+static void ForwardPagedGesture(lv_event_t* event) {
+    lv_obj_send_event(static_cast<lv_obj_t*>(lv_event_get_user_data(event)), LV_EVENT_GESTURE, nullptr);
+    lv_event_stop_bubbling(event);
+}
+
+static void DrawPagedScrollbar(lv_event_t* event) {
+    auto* viewport = static_cast<lv_obj_t*>(lv_event_get_user_data(event));
+    const int current = lv_obj_get_scroll_y(viewport);
+    ScreenScrollbarDrawRange(event, current, current + lv_obj_get_scroll_bottom(viewport), lv_obj_get_content_height(viewport),
+                             {UiSx(3), UiSx(2) + 2, UiSy(16)});
+}
+
+static void PagedViewportEvent(lv_event_t* event) {
+    auto* viewport = lv_event_get_current_target_obj(event);
+    if (lv_event_get_target_obj(event) != viewport) {
+        return;
+    }
+    auto* area = static_cast<lv_obj_t*>(lv_event_get_user_data(event));
+    const auto code = lv_event_get_code(event);
+    if (code == LV_EVENT_DELETE) {
+        lv_obj_remove_event_cb_with_user_data(area, DrawPagedScrollbar, viewport);
+        if (auto* parent = lv_obj_get_parent(viewport)) {
+            lv_obj_remove_event_cb_with_user_data(parent, ForwardPagedGesture, viewport);
         }
-        for (auto* obj = target; obj != nullptr; obj = lv_obj_get_parent(obj)) {
-            if (lv_obj_has_flag(obj, kTouchUiPagedVerticalDrag)) {
-                return true;
-            }
-            const auto dir = lv_obj_get_scroll_dir(obj);
-            // 仅实际存在纵向滚动范围的容器保留手势，长列表到达边界时仍优先滚动。
-            if (lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE) && (dir & LV_DIR_VER) != 0 &&
-                lv_obj_get_scroll_top(obj) + lv_obj_get_scroll_bottom(obj) > 0) {
-                return true;
-            }
-            if (UiModal::IsRoot(obj)) {
+    } else if (area != viewport && (code == LV_EVENT_LAYOUT_CHANGED || code == LV_EVENT_SCROLL)) {
+        ScreenScrollbarShow(area);
+    }
+}
+
+void ScreenConfigurePagedViewport(lv_obj_t* viewport, bool owns_drag, lv_event_cb_t gesture,
+                                  lv_obj_t* gesture_area, lv_obj_t* scrollbar_area) {
+    lv_obj_clear_flag(viewport, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ELASTIC |
+                                                         LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_GESTURE_BUBBLE));
+    lv_obj_add_flag(viewport, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flag(viewport, kTouchUiPagedVerticalDrag, owns_drag);
+    lv_obj_set_scroll_dir(viewport, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(viewport, LV_SCROLLBAR_MODE_OFF);
+    if (gesture) {
+        auto* area = scrollbar_area ? scrollbar_area : viewport;
+        lv_obj_add_event_cb(area, DrawPagedScrollbar, LV_EVENT_DRAW_POST_END, viewport);
+        ScreenScrollbarAttach(area);
+        lv_obj_add_event_cb(viewport, PagedViewportEvent, LV_EVENT_ALL, area);
+        lv_obj_add_event_cb(viewport, gesture, LV_EVENT_GESTURE, viewport);
+        if (gesture_area) {
+            lv_obj_remove_flag(gesture_area, LV_OBJ_FLAG_GESTURE_BUBBLE);
+            lv_obj_add_event_cb(gesture_area, ForwardPagedGesture, LV_EVENT_GESTURE, viewport);
+        }
+    }
+}
+
+bool ScreenScrollViewportPage(lv_obj_t* viewport, int direction, lv_obj_t* rows) {
+    lv_obj_update_layout(viewport);
+    const int current = lv_obj_get_scroll_y(viewport);
+    const int maximum = std::max<int>(0, current + lv_obj_get_scroll_bottom(viewport));
+    const int height = lv_obj_get_content_height(viewport);
+    if (maximum == 0 || height <= 0) {
+        return false;
+    }
+    int target = current + (direction > 0 ? height : -height);
+    if (rows && target > 0) {
+        lv_area_t area;
+        lv_obj_get_content_coords(viewport, &area);
+        const int edge = area.y1 + target - current;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(rows); ++i) {
+            lv_area_t row;
+            lv_obj_get_coords(lv_obj_get_child(rows, i), &row);
+            if (row.y1 <= edge && row.y2 >= edge) {
+                const int aligned = current + row.y1 - area.y1;
+                // 超过一屏的行仍须向前翻动，避免始终停在该行顶部。
+                if (direction < 0 || aligned > current) {
+                    target = aligned;
+                }
                 break;
             }
         }
-        if (target != layer) {
-            return false;
-        }
     }
-    return false;
+    target = std::clamp(target, 0, maximum);
+    if (target == current) {
+        return false;
+    }
+    lv_obj_scroll_to_y(viewport, target, LV_ANIM_OFF);
+    return true;
+}
+
+void ScreenHandlePagedGesture(lv_event_t* event, bool (*turn)(void*, int), void* context) {
+    auto* input = lv_indev_active();
+    if (!input) {
+        return;
+    }
+    const auto direction = lv_indev_get_gesture_dir(input);
+    if (direction != LV_DIR_TOP && direction != LV_DIR_BOTTOM) {
+        return;
+    }
+    if (turn(context, direction == LV_DIR_TOP ? 1 : -1)) {
+        lv_event_stop_processing(event);
+        lv_event_stop_bubbling(event);
+        lv_indev_wait_release(input);
+    }
+}
+
+bool ScreenPageOwnsVerticalDrag(lv_point_t point) {
+    return ControlOwnsDrag(point, false);
 }
 
 bool ScreenHandleHorizontalSwipe(lv_indev_t* indev, bool pressed, lv_point_t& point,
@@ -142,7 +247,7 @@ bool ScreenHandleHorizontalSwipe(lv_indev_t* indev, bool pressed, lv_point_t& po
         s_swipe.origin = origin;
         s_swipe.screen = lv_screen_active();
         s_swipe.epoch = VkKey_InputEpoch();
-        if (ControlOwnsHorizontalDrag(origin)) {
+        if (ControlOwnsDrag(origin, true)) {
             s_swipe.ignored = true;
             return false;
         }

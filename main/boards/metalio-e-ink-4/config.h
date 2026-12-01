@@ -93,10 +93,11 @@
 #define BOARD_HAS_FRONTLIGHT 0                  // 前光硬件能力
 #define BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT 10  // 前光各通道 PWM 占空比上限，百分比
 #define BOARD_DISPLAY_GRAY_LEVELS 2             // 原生显示灰阶数，其他灰色使用抖点
-#define BOARD_IDLE_CPU_MHZ 240                  // 默认空闲频率
-#define BOARD_IDLE_CPU_LOW_MHZ 80               // 空闲低频档
-#define BOARD_IDLE_CPU_MID_MHZ 160              // 空闲中频档
-#define BOARD_IDLE_CPU_HIGH_MHZ 240             // 空闲高频档
+#define BOARD_CPU_PERFORMANCE_MHZ {240, 240, 240} // 性能模式：特定场景、活跃、空闲，MHz
+#define BOARD_CPU_NORMAL_MHZ {240, 240, 80}       // 正常模式：特定场景、活跃、空闲，MHz
+#define BOARD_CPU_SAVING_MHZ {240, 80, 80}        // 省电模式：特定场景、活跃、空闲，MHz
+#define BOARD_CPU_MODE_DEFAULT 1                // 默认正常模式；0性能、1正常、2省电
+#define BOARD_CPU_ACTIVE_HOLD_MS 1500            // 最后一次活动结束后保持活跃的时长，毫秒
 #define BOARD_BATTERY_FULL_MV 4330              // 满电确认电压
 #define BOARD_BATTERY_FULL_EXIT_MV 4280         // 退出满电显示的电压，毫伏；须低于满电确认电压
 #define BOARD_BATTERY_STEP_PERCENT 1            // 电量显示步长

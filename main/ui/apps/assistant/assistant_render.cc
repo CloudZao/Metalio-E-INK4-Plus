@@ -381,8 +381,6 @@ void Assistant_RenderCurrentPage() {
         stream.rendered_page_width = layout.viewport_w;
         stream.rendered_page_height = layout.viewport_h;
     }
-    a2ui_take_pending_refresh();
-
     // a2ui root 默认 100% 高会拉满；改为随内容，避免裁切
     if (lv_obj_get_child_cnt(Assistant_State().chrome.content) > 0) {
         lv_obj_t* root = lv_obj_get_child(Assistant_State().chrome.content, 0);

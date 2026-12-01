@@ -26,10 +26,6 @@ public:
 
     /** @brief 返回当前联网状态与原始信号强度。 */
     NetworkStatus GetNetworkStatus() override;
-    virtual void SetPowerSaveMode(bool enabled) override;
-
-    /** @brief 提示用户通过设备设置页管理 Wi-Fi 配置 */
-    virtual void ResetWifiConfiguration();
     virtual AudioCodec* GetAudioCodec() override {
         return nullptr;
     }

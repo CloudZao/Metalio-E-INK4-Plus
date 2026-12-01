@@ -60,8 +60,9 @@ static inline int EpdWipeOrient(int orient, int direction) {
 static inline __attribute__((always_inline)) uint8_t EpdRevealPixel(unsigned old, unsigned target, int band) {
     return ((old == 15 && target == 15 ? 15 : band) << 4) | (old == 15 ? 1 : 0) | (target == 0 ? 2 : 0);
 }
-static inline __attribute__((always_inline)) void EpdRevealSpan(uint8_t* out, const uint8_t* old, const uint8_t* target,
-                                                                int first, int end, int band) {
+// 分带循环复用同一像素内核，避免优化器在多个方向路径重复展开。
+[[maybe_unused]] static __attribute__((noinline, optimize("Os"))) void EpdRevealSpan(
+    uint8_t* out, const uint8_t* old, const uint8_t* target, int first, int end, int band) {
     if (first >= end) {
         return;
     }
@@ -78,7 +79,7 @@ static inline __attribute__((always_inline)) void EpdRevealSpan(uint8_t* out, co
         out[first] = EpdRevealPixel(old[first / 2] & 15, target[first / 2] & 15, band);
     }
 }
-[[maybe_unused]] static __attribute__((noinline, optimize("O3"))) void EpdPackBinaryReveal(
+[[maybe_unused]] static __attribute__((noinline, optimize("Os"))) void EpdPackBinaryReveal(
     uint8_t* out, const uint8_t* old, const uint8_t* target, int width, int height, int orient) {
     for (int y = 0; y < height; ++y) {
         auto* dst = out + y * width;
@@ -109,9 +110,10 @@ static inline __attribute__((always_inline)) unsigned EpdL8Gray(uint8_t pixel) {
     return (unsigned(pixel) * 15 + 127) / 255;
 }
 
-[[maybe_unused]] static __attribute__((noinline, optimize("O3"))) void EpdBlitL8Scalar(
+// 通用回退共用像素内核，常用横竖屏路径保留成对写入。
+[[maybe_unused]] static __attribute__((noinline, noclone, optimize("Os"))) void EpdBlitScalar(
     uint8_t* fb, const uint8_t* pixels, int stride, int origin_x, int origin_y, int x1, int y1, int x2, int y2,
-    int panel_w, int panel_h, int base_px, int base_py, int dx_px, int dx_py, int dy_px, int dy_py) {
+    int panel_w, int panel_h, int base_px, int base_py, int dx_px, int dx_py, int dy_px, int dy_py, bool binary) {
     for (int ty = y1; ty <= y2; ty += 16) {
         for (int tx = x1; tx <= x2; tx += 16) {
             const int ey = ty + 15 < y2 ? ty + 15 : y2, ex = tx + 15 < x2 ? tx + 15 : x2;
@@ -123,7 +125,9 @@ static inline __attribute__((always_inline)) unsigned EpdL8Gray(uint8_t pixel) {
                     if (unsigned(px) >= unsigned(panel_w) || unsigned(py) >= unsigned(panel_h)) {
                         continue;
                     }
-                    const unsigned gray = EpdL8Gray(row[x - origin_x]);
+                    const int offset = x - origin_x;
+                    const unsigned gray = binary ? ((row[offset >> 3] >> (7 - (offset & 7))) & 1) * 15u
+                                                 : EpdL8Gray(row[offset]);
                     auto& dst = fb[size_t(py) * (panel_w / 2) + px / 2];
                     const unsigned shift = (px & 1) * 4;
                     dst = (dst & ~(15u << shift)) | (gray << shift);
@@ -140,8 +144,8 @@ static inline __attribute__((always_inline)) unsigned EpdL8Gray(uint8_t pixel) {
     const bool portrait = dx_px == 0 && dy_py == 0 && (dx_py == 1 || dx_py == -1) && (dy_px == 1 || dy_px == -1);
     const bool landscape = dx_py == 0 && dy_px == 0 && (dx_px == 1 || dx_px == -1) && (dy_py == 1 || dy_py == -1);
     if ((panel_w & 1) || (!portrait && !landscape)) {
-        EpdBlitL8Scalar(fb, pixels, stride, origin_x, origin_y, x1, y1, x2, y2, panel_w, panel_h, base_px, base_py,
-                        dx_px, dx_py, dy_px, dy_py);
+        EpdBlitScalar(fb, pixels, stride, origin_x, origin_y, x1, y1, x2, y2, panel_w, panel_h, base_px, base_py,
+                      dx_px, dx_py, dy_px, dy_py, false);
         return;
     }
     for (int ty = y1; ty <= y2; ty += 16) {
@@ -212,32 +216,6 @@ static inline __attribute__((always_inline)) unsigned EpdL8Gray(uint8_t pixel) {
     }
 }
 
-// 每次刷新预先计算坐标变换，分块限制旋转后访问 PSRAM 的范围。
-[[maybe_unused]] static __attribute__((noinline, optimize("O3"))) void EpdBlitI1Scalar(
-    uint8_t* fb, const uint8_t* bits, int stride, int origin_x, int origin_y, int x1, int y1, int x2, int y2,
-    int panel_w, int panel_h, int base_px, int base_py, int dx_px, int dx_py, int dy_px, int dy_py) {
-    for (int ty = y1; ty <= y2; ty += 16) {
-        for (int tx = x1; tx <= x2; tx += 16) {
-            const int ey = ty + 15 < y2 ? ty + 15 : y2, ex = tx + 15 < x2 ? tx + 15 : x2;
-            for (int y = ty; y <= ey; ++y) {
-                const auto* row = bits + size_t(y - origin_y) * stride;
-                int px = base_px + (tx - x1) * dx_px + (y - y1) * dy_px;
-                int py = base_py + (tx - x1) * dx_py + (y - y1) * dy_py;
-                for (int x = tx; x <= ex; ++x, px += dx_px, py += dx_py) {
-                    if (unsigned(px) >= unsigned(panel_w) || unsigned(py) >= unsigned(panel_h)) {
-                        continue;
-                    }
-                    const int bit = x - origin_x;
-                    const unsigned white = (row[bit >> 3] >> (7 - (bit & 7))) & 1;
-                    auto& dst = fb[py * (panel_w / 2) + px / 2];
-                    const unsigned shift = (px & 1) * 4, mask = 15u << shift;
-                    dst = (dst & ~mask) | ((0u - white) & mask);
-                }
-            }
-        }
-    }
-}
-
 static inline __attribute__((always_inline)) unsigned EpdI1White(const uint8_t* row, int bit) {
     return (row[bit >> 3] >> (7 - (bit & 7))) & 1;
 }
@@ -259,8 +237,8 @@ static inline __attribute__((always_inline)) void EpdWriteBinaryPixel(uint8_t* f
     const bool landscape = dx_py == 0 && dy_px == 0 && (dx_px == 1 || dx_px == -1) && (dy_py == 1 || dy_py == -1);
     // 小面积横屏脏区沿用逐像素路径。
     if ((!portrait && !landscape) || (landscape && int64_t(x2 - x1 + 1) * (y2 - y1 + 1) <= 4096)) {
-        EpdBlitI1Scalar(fb, bits, stride, origin_x, origin_y, x1, y1, x2, y2, panel_w, panel_h, base_px, base_py, dx_px,
-                        dx_py, dy_px, dy_py);
+        EpdBlitScalar(fb, bits, stride, origin_x, origin_y, x1, y1, x2, y2, panel_w, panel_h, base_px, base_py, dx_px,
+                      dx_py, dy_px, dy_py, true);
         return;
     }
     for (int ty = y1; ty <= y2; ty += 16) {

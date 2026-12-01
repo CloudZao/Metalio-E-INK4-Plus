@@ -13,7 +13,6 @@
 #include "assets/lang_config.h"
 #include "boards/common/audio/audio_codec.h"
 #include "boards/common/board/board.h"
-#include "infra/storage/settings.h"
 #include "ui/common/drawing/ui_theme.h"
 
 #define TAG "Display"
@@ -49,19 +48,7 @@ void Display::SetChatMessage(const char* role, const char* content) {
              content != nullptr ? static_cast<unsigned>(std::strlen(content)) : 0);
 }
 
-void Display::SetTheme(Theme* theme) {
-    current_theme_ = theme;
-    Settings settings("display", true);
-    if (!settings.SetString("theme", theme->name()) || !settings.Commit()) {
-        ESP_LOGE(TAG, "operation=save_theme result=storage_error; RAM retained");
-    }
-}
-
 void Display::UpdateStatusBar(bool update_all) {}
-
-void Display::SetPowerSaveMode(bool on) {
-    ESP_LOGW(TAG, "SetPowerSaveMode: %d", on);
-}
 
 void Display::SetIdleStatusMode(IdleStatusMode mode, const char* fixed_text) {
     idle_status_mode_ = mode;

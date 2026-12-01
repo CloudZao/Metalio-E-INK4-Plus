@@ -80,3 +80,37 @@ CONFIG_HTTPD_WS_SUPPORT=y
 
 # WorkBuddy 设备授权二维码
 CONFIG_LV_USE_QRCODE=y
+
+# 未使用的 LVGL 控件；Canvas 用于二维码，Keyboard/ButtonMatrix 用于现有手势类型检查。
+# CONFIG_LV_USE_ANIMIMG is not set
+# CONFIG_LV_USE_ARC is not set
+# CONFIG_LV_USE_ARCLABEL is not set
+# CONFIG_LV_USE_CALENDAR is not set
+# CONFIG_LV_USE_CHART is not set
+# CONFIG_LV_USE_CHECKBOX is not set
+# CONFIG_LV_USE_DROPDOWN is not set
+# CONFIG_LV_USE_IMAGEBUTTON is not set
+# CONFIG_LV_USE_LED is not set
+# CONFIG_LV_USE_LIST is not set
+# CONFIG_LV_USE_MENU is not set
+# CONFIG_LV_USE_ROLLER is not set
+# CONFIG_LV_USE_SCALE is not set
+# CONFIG_LV_USE_SPINBOX is not set
+# CONFIG_LV_USE_SPINNER is not set
+# CONFIG_LV_USE_TABLE is not set
+# CONFIG_LV_USE_TABVIEW is not set
+# CONFIG_LV_USE_TILEVIEW is not set
+# CONFIG_LV_USE_WIN is not set
+
+# 网络只使用 TLS 客户端，不使用 DS 私钥签名及未订阅的诊断事件。
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
+# CONFIG_ESP_TLS_USE_DS_PERIPHERAL is not set
+# CONFIG_MBEDTLS_HARDWARE_RSA_DS_PERIPHERAL is not set
+# CONFIG_HTTPD_ENABLE_EVENTS is not set
+# CONFIG_ESP_NETIF_REPORT_DATA_TRAFFIC is not set
+# CONFIG_BT_NIMBLE_DTM_MODE_TEST is not set
+# CONFIG_LWIP_DHCPS_REPORT_CLIENT_HOSTNAME is not set
+
+# CONFIG_LV_BUILD_EXAMPLES is not set
+
+# CONFIG_LV_BUILD_DEMOS is not set

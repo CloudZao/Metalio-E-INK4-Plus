@@ -5,11 +5,12 @@ import re
 import sys
 import zlib
 from pathlib import Path
+from gen_lang import web_strings
 
 
-def pack(source: Path, output: Path, translations: Path) -> None:
+def pack(source: Path, output: Path, catalog: Path) -> None:
     page = source.read_text(encoding="utf-8")
-    strings = json.loads(translations.read_text(encoding="utf-8"))
+    strings = web_strings(catalog)
     keys = sorted(strings, key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(key) for key in keys))
     indexes = {key: index for index, key in enumerate(keys)}
@@ -67,8 +68,8 @@ def pack(source: Path, output: Path, translations: Path) -> None:
 
     write("ap_fileman.js.gz", common)
     for language, values, name in (
-        ("zh-CN", keys, "ap_fileman.html.gz"),
-        ("en-US", [strings[key] for key in keys], "ap_fileman_en.html.gz"),
+        ("zh-CN", [strings[key][0] for key in keys], "ap_fileman.html.gz"),
+        ("en-US", [strings[key][1] for key in keys], "ap_fileman_en.html.gz"),
     ):
         dictionary = json.dumps(values, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
         write(name, '<!DOCTYPE html><html lang="' + language + '"><head>'

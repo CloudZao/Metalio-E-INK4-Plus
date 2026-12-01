@@ -336,7 +336,7 @@ void RenderReadingHome() {
     make_stat_col(2, finished, LangString_BOOK_FINISHED);
     make_vgap(UiSy(24));
 
-    // 最近阅读：左对齐标题与双封面。
+    // 最近阅读：标题旁放置封面进度开关。
     {
         lv_obj_t* recent_hdr = lv_obj_create(st.shelf.list_body);
         lv_obj_remove_style_all(recent_hdr);
@@ -353,6 +353,35 @@ void RenderReadingHome() {
         lv_obj_set_style_text_font(recent_lbl, list_f, 0);
         lv_obj_set_style_text_color(recent_lbl, UiColorForeground(), 0);
         lv_obj_clear_flag(recent_lbl, LV_OBJ_FLAG_CLICKABLE);
+
+        const bool show_progress = BookReaderPrefsShowShelfProgress() != 0;
+        lv_obj_t* progress_button = lv_obj_create(recent_hdr);
+        lv_obj_remove_style_all(progress_button);
+        lv_obj_set_size(progress_button, LV_SIZE_CONTENT, kShelfViewBtnH);
+        lv_obj_set_style_pad_hor(progress_button, UiSx(12), 0);
+        lv_obj_set_style_border_width(progress_button, 2, 0);
+        lv_obj_set_style_border_color(progress_button, UiColorForeground(), 0);
+        lv_obj_set_style_radius(progress_button, UiSx(4), 0);
+        lv_obj_set_style_bg_color(progress_button, show_progress ? UiColorForeground() : UiColorBackground(), 0);
+        lv_obj_set_style_bg_opa(progress_button, LV_OPA_COVER, 0);
+        lv_obj_add_flag(progress_button, LV_OBJ_FLAG_CLICKABLE);
+        Book_DisableScroll(progress_button);
+        HapticAttachClick(progress_button);
+        lv_obj_add_event_cb(
+            progress_button,
+            [](lv_event_t* e) {
+                lv_event_stop_bubbling(e);
+                BookReaderPrefsSetShowShelfProgress(!BookReaderPrefsShowShelfProgress());
+                RenderReadingHome();
+            },
+            LV_EVENT_CLICKED, nullptr);
+
+        lv_obj_t* progress_label = lv_label_create(progress_button);
+        lv_label_set_text(progress_label, LangString_BOOK_FOOTER_PROGRESS);
+        lv_obj_set_style_text_font(progress_label, item_f, 0);
+        lv_obj_set_style_text_color(progress_label, show_progress ? UiColorBackground() : UiColorForeground(), 0);
+        lv_obj_center(progress_label);
+        lv_obj_clear_flag(progress_label, LV_OBJ_FLAG_CLICKABLE);
 
         make_vgap(8);
 

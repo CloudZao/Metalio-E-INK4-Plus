@@ -3,7 +3,7 @@
  * 业务直接 PowerPolicy::GetInstance()；勿经 Board 转发。
  *
  * 档位摘要：Full=电话/BT；NetActive=满频保网（PA 另算）；
- * AppIdle=关 WiFi + 空闲降频（频率由所选板型配置提供）；断网前可暂留 NetActive（30/60/120s 或永不）。
+ * AppIdle=关 WiFi + 允许CPU按活跃/空闲状态调频；断网前可暂留 NetActive（30/60/120s 或永不）。
  * PA：Full（电话/BT）、Speaking、音频测试或 LocalPlayback；Connecting/Listening 保网但不拉 PA。
  * 翻译页 UiKeepNet 不参与 PA_en。
  * StandbyInhibit / UsbVirtualDisk：禁无操作进待机，不硬占网、不拉 PA。
@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <esp_err.h>
 #include "config.h"
 #include "sysmgmt/device_state.h"
 #include "boards/common/input/input.h"
@@ -53,7 +54,7 @@ enum class PowerNeed : uint8_t {
     AudioSession,       // 百问云端通道：待命 NetActive；播报靠 DeviceState 开 PA
     LocalMic,           // 本地录音/实时翻译采麦：硬占网，不驱动 PA
     OtaDownload,        // OTA/短时 HTTP/云同步：硬占网；持有期间不计无操作进待机
-    UiKeepNet,          // 翻译页保网满频；本页不参与 PA_en
+    UiKeepNet,          // 页面及热点保网满频；本页不参与 PA_en
     UsbVirtualDisk,     // 虚拟 U 盘启用：不计无操作进待机（不硬占网）
     StandbyInhibit,     // 产测老化等：禁止无操作进待机；不硬占网、不驱动 PA（PA 仍靠 DeviceState）
     PeripheralReset,    // 共享电源复位：保持活动、保网，强制关闭 PA
@@ -61,6 +62,25 @@ enum class PowerNeed : uint8_t {
     AudioTesting,       // 录音及老化测试：保持性能与PA，不覆盖整机和会话状态
     LocalPlayback,      // 本地音频播放：保持功放，不要求联网
     kCount
+};
+
+enum class PowerCpuMode : uint8_t {
+    Performance = 0, // 性能模式
+    Normal,          // 正常模式
+    Saving,          // 省电模式
+};
+
+enum class PowerCpuState : uint8_t {
+    Special = 0, // 特定场景，优先使用板级最高频率
+    Active,      // 输入交互或尚未结束的界面工作
+    Idle,        // 无工作引用且活动保持时间已结束
+};
+
+struct PowerCpuSnapshot {
+    PowerCpuMode mode;   // 用户选择的模式
+    PowerCpuState state; // 当前仲裁状态
+    int target_mhz;      // 策略目标频率，MHz
+    int actual_mhz;      // 当前硬件频率，MHz
 };
 
 class PowerPolicy {
@@ -126,17 +146,34 @@ public:
     /** @brief 关机准备失败后恢复触摸和策略状态，允许用户重试。 */
     void OnPowerOffFailed();
 
-    /**
-     * @brief 读取 AppIdle 目标 CPU 频率（MHz）
-     * @return 所选板型支持的频率，单位MHz
-     */
-    int GetIdleCpuMhz() const;
+    /** @brief 读取用户选择的 CPU 模式。 */
+    PowerCpuMode GetCpuMode() const;
+
+    /** @brief 设置 CPU 模式并异步保存，非法值恢复板级默认模式。 */
+    void SetCpuMode(PowerCpuMode mode);
+
+    /** @brief 读取 CPU 状态、目标频率及实际频率的一致快照。 */
+    PowerCpuSnapshot GetCpuSnapshot() const;
+
+    /** @brief 登记一次实际界面活动，不修改网络无操作计时。 */
+    void NotifyCpuActivity();
+
+    /** @brief 更新触摸按住状态，仅在边沿改变占用；由采样任务调用，不用于 ISR。 */
+    void NotifyTouchPressed(bool pressed);
+
+    /** @brief 更新一个实体按键的占用；松开和采样取消均须归还，不用于 ISR。 */
+    void NotifyKeyActivity(InputKey key, InputAction action);
 
     /**
-     * @brief 设置 AppIdle 目标 CPU 频率并写入 NVS
-     * @param mhz 板型支持的频率，其它值归一为板级默认值
+     * @brief 申请持续CPU工作引用并同步调频，不用于ISR。
+     * @param state 活跃或特定场景
+     * @param acquired 返回是否取得引用；即使调频失败，取得的引用仍须归还
+     * @return ESP_OK表示目标频率已应用，其他值表示申请或调频失败
      */
-    void SetIdleCpuMhz(int mhz);
+    esp_err_t AcquireCpuWork(PowerCpuState state, bool& acquired);
+
+    /** @brief 归还持续工作引用；取消异步工作后须等待实际结束再归还。 */
+    void ReleaseCpuWork(PowerCpuState state);
 
     /**
      * @brief 无保网需求后仍保持联网的时长（秒）
@@ -183,4 +220,30 @@ public:
 
 private:
     PowerNeed need_;
+};
+
+/** @brief 在当前作用域持有 CPU 工作需求，须在删除任务前离开作用域。 */
+class PowerCpuWorkHold {
+public:
+    /** @brief 申请活跃或特定场景引用，调频失败时仍保持工作需求以供重试。 */
+    explicit PowerCpuWorkHold(PowerCpuState state = PowerCpuState::Active)
+        : state_(state), ready_(PowerPolicy::GetInstance().AcquireCpuWork(state, acquired_) == ESP_OK) {}
+
+    /** @brief 归还成功申请的工作引用。 */
+    ~PowerCpuWorkHold() {
+        if (acquired_) {
+            PowerPolicy::GetInstance().ReleaseCpuWork(state_);
+        }
+    }
+
+    /** @brief 查询目标频率是否已成功应用，物理刷屏前必须检查。 */
+    bool IsReady() const { return ready_; }
+
+    PowerCpuWorkHold(const PowerCpuWorkHold&) = delete;
+    PowerCpuWorkHold& operator=(const PowerCpuWorkHold&) = delete;
+
+private:
+    PowerCpuState state_;
+    bool acquired_ = false;
+    bool ready_;
 };

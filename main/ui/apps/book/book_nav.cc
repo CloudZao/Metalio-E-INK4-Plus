@@ -458,9 +458,9 @@ void ReleaseReaderSessionForLeave() {
     st.reader.footer_host = nullptr;
     st.reader.page_label = nullptr;
     st.reader.info_header = nullptr;
-    st.reader.info_title = nullptr;
-    st.reader.info_progress = nullptr;
-    st.reader.info_pages = nullptr;
+    for (auto& label : st.reader.information_labels) {
+        label = nullptr;
+    }
     st.reader.title_label = nullptr;
     st.reader.open_bar = nullptr;
     st.reader.open_pct_lbl = nullptr;

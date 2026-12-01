@@ -15,6 +15,7 @@
 #include <freertos/task.h>
 #include <lvgl.h>
 #include <sys/stat.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/apps/book/cover/book_cover_workers.h"
@@ -226,7 +227,10 @@ static void ListCoverFillWorker(void*) {
             vTaskDeleteWithCaps(nullptr);
             return;
         }
-        RunListCoverWork(work.get());
+        {
+            PowerCpuWorkHold cpu_work;
+            RunListCoverWork(work.get());
+        }
     }
 }
 
@@ -327,6 +331,7 @@ static void DetailCoverWorker(void*) {
             break;
         }
         try {
+            PowerCpuWorkHold cpu_work;
             BookCoverLoader_LoadBookDetailCover(work->info, work->max_w, work->max_h, work->cover, &work->abort);
         } catch (const std::bad_alloc&) {
             work->cover.Reset();

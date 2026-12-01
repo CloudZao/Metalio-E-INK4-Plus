@@ -121,10 +121,8 @@ struct BookUiState {
         std::shared_ptr<RasterImage> background_image;  // UI 与后台页面准备共享只读背景
         lv_obj_t* footer_host = nullptr;                // 底栏白底槽；page_label 放其中
         lv_obj_t* page_label = nullptr;
-        lv_obj_t* info_header = nullptr; // 上下分栏的顶部信息容器
-        lv_obj_t* info_title = nullptr; // 左上章节名
-        lv_obj_t* info_progress = nullptr; // 右上百分比
-        lv_obj_t* info_pages = nullptr; // 右下页数
+        lv_obj_t* info_header = nullptr; // 阅读顶部信息容器
+        lv_obj_t* information_labels[kBookInformationCount] = {}; // 阅读信息控件，随阅读页统一释放
         lv_obj_t* title_label = nullptr;
         lv_obj_t* open_bar = nullptr;
         lv_obj_t* open_pct_lbl = nullptr;

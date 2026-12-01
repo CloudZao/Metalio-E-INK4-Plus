@@ -2,7 +2,8 @@
 
 源码在 `main/ui/common/drawing/a2ui/`，随 main 编译（不是独立 IDF component）。
 
-Feed JSON with `a2ui_handle_json()`. Optional host via `a2ui_set_host()`.
+Feed `updateComponents` JSON with `a2ui_handle_json()`. Optional host via `a2ui_set_host()`.
+Session messages such as `deleteSurface` are handled by assistant ingestion before rendering.
 
 **Does not flush the EPD** — leave refresh to the app's existing partial/full path.
 Caller must hold the LVGL lock when calling `a2ui_handle_json`.
@@ -149,7 +150,6 @@ cp -f fonts/MiSans-Mixed/fonts_misans_25_30.fontpack ../../main/assets/fonts/fon
 {
   "updateComponents": {
     "root": "root",
-    "refresh": "partial",
     "components": [
       {
         "id": "root",

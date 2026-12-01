@@ -79,7 +79,7 @@ static void PollNetworkSignal() {
             } else if (result->kind == NetworkSignalKind::CellSignal) {
                 format = "%d";
             } else if (result->kind == NetworkSignalKind::WifiDisconnected) {
-                format = std::strcmp(LangCode, "zh-CN") == 0 ? "未连接" : "Not connected";
+                format = LangString_SETTINGS_NOT_CONNECTED;
             } else {
                 format = "--";
             }
@@ -152,8 +152,8 @@ void SettingsNetworkSignal_Build(lv_obj_t* parent, bool grouped) {
     const bool cellular = IsCellularMode();
     const char* title = LangString_SETTINGS_TEST_SIGNAL_TITLE;
     if (grouped) {
-        title = cellular ? (std::strcmp(LangCode, "zh-CN") == 0 ? "4G 信号" : "4G signal")
-                         : (std::strcmp(LangCode, "zh-CN") == 0 ? "Wi-Fi 信号" : "Wi-Fi signal");
+        title = cellular ? (LangString_SETTINGS_4G_SIGNAL)
+                         : (LangString_SETTINGS_WI_FI_SIGNAL);
     }
     auto* rows = grouped ? SettingsCreateListGroup(parent) : parent;
     s_signal_value = CreateInfoRow(rows, title, LangString_SETTINGS_TEST_SIGNAL_READING);

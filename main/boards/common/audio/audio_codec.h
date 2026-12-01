@@ -23,9 +23,6 @@ public:
     /** @brief 发布输出音量并保存配置，派生类负责应用到硬件 */
     virtual void SetOutputVolume(int volume);
 
-    /** @brief 发布输入增益，具体单位与应用方式由派生类约定 */
-    virtual void SetInputGain(float gain);
-
     /** @brief 更新输入逻辑开关，派生类负责硬件切换 */
     virtual void EnableInput(bool enable);
 

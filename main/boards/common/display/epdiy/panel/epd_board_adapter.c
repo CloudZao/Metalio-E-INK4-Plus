@@ -6,13 +6,16 @@
 
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
+#include <esp_rom_gpio.h>
 #include <esp_rom_sys.h>
 #include <esp_log.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <sdkconfig.h>
+#include <soc/gpio_sig_map.h>
 #include <hal/gpio_ll.h>
 #include <hal/uhci_ll.h>
 #include <esp_private/periph_ctrl.h>
@@ -837,6 +840,9 @@ static esp_err_t set_ctrl_with_tps(epd_ctrl_state_t* state, const epd_ctrl_state
     if (mask->ep_mode) {
         gpio_set_level(EPD_MODE, state->ep_mode ? 1 : 0);
     }
+    if (mask->ep_stv) {
+        gpio_set_level(STV, state->ep_stv ? 1 : 0);
+    }
 
     if (!s_ioexp_ok) {
         return ESP_ERR_INVALID_STATE;
@@ -879,8 +885,8 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     if (set_ctrl_with_tps(state, &mask, CFG_P0_TPS_OUT_MASK, CFG_PIN_WAKEUP) != ESP_OK) {
         return;
     }
-    // 深睡后 TPS 从 SLEEP 醒：多等一会再碰寄存器
-    vTaskDelay(pdMS_TO_TICKS(50));
+    // 等待板级配置指定的 TPS 唤醒时间，再访问寄存器。
+    esp_rom_delay_us(EPD_TPS_WAKEUP_DELAY_US);
 
     esp_err_t probe = ESP_FAIL;
     probe = tps_probe(s_ioexp_port);
@@ -892,12 +898,12 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     // 2) 先读版本号
     uint8_t revid = 0;
     esp_err_t revid_err = tps_read_register_ex(s_ioexp_port, TPS_REG_REVID, &revid);
-    ESP_LOGI(TAG, "STANDBY REVID(%s)=0x%02X probe=%s", esp_err_to_name(revid_err), revid, esp_err_to_name(probe));
+    ESP_LOGD(TAG, "STANDBY REVID(%s)=0x%02X probe=%s", esp_err_to_name(revid_err), revid, esp_err_to_name(probe));
 
     // 3) 配置升压时序；写失败交给完整上电重试。
     esp_err_t up0 = tps_write_register(s_ioexp_port, TPS_REG_UPSEQ0, 0xE4);
     esp_err_t up1 = tps_write_register(s_ioexp_port, TPS_REG_UPSEQ1, 0x55);
-    ESP_LOGI(TAG, "UPSEQ0 write %s read=0x%02X; UPSEQ1 write %s read=0x%02X", esp_err_to_name(up0),
+    ESP_LOGD(TAG, "UPSEQ0 write %s read=0x%02X; UPSEQ1 write %s read=0x%02X", esp_err_to_name(up0),
              tps_read_register(s_ioexp_port, TPS_REG_UPSEQ0), esp_err_to_name(up1),
              tps_read_register(s_ioexp_port, TPS_REG_UPSEQ1));
 
@@ -906,49 +912,24 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
         return;
     }
 
-    // PWRUP 拉高前：读 INT2(0x08) / PG(0x0F)
-    uint8_t int2_pre = 0;
-    uint8_t pg_pre = 0;
-    esp_err_t e_int2_pre = tps_read_register_ex(s_ioexp_port, TPS_REG_INT2, &int2_pre);
-    esp_err_t e_pg_pre = tps_read_register_ex(s_ioexp_port, TPS_REG_PG, &pg_pre);
-    ESP_LOGI(TAG, "before PWRUP: INT2(%s)=0x%02X PG(%s)=0x%02X", esp_err_to_name(e_int2_pre), int2_pre,
-             esp_err_to_name(e_pg_pre), pg_pre);
-
     // 4) 配置成功后拉高 PWRUP（上升沿）
     if (set_ctrl_with_tps(state, &mask, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL) != ESP_OK)
         return;
-    ESP_LOGI(TAG, "PWRUP high (after UPSEQ)");
-    vTaskDelay(pdMS_TO_TICKS(50));  // 等升压启动片刻再采一次
-
-    // PWRUP 拉高后：再读 INT2 / PG
-    uint8_t int2_post = 0;
-    uint8_t pg_post = 0;
-    esp_err_t e_int2_post = tps_read_register_ex(s_ioexp_port, TPS_REG_INT2, &int2_post);
-    esp_err_t e_pg_post = tps_read_register_ex(s_ioexp_port, TPS_REG_PG, &pg_post);
-    ESP_LOGI(TAG, "after PWRUP+50ms: INT2(%s)=0x%02X PG(%s)=0x%02X", esp_err_to_name(e_int2_post), int2_post,
-             esp_err_to_name(e_pg_post), pg_post);
-
     bool success = false;
-    if (set_ctrl_with_tps(state, &mask, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL) != ESP_OK)
-        return;
-
-    // demo：只等扩展器 GPIO PWR_GOOD，成功前不写 ENABLE
-    for (int wait_ms = 0; wait_ms < 200; ++wait_ms) {
-        uint8_t p0 = pca9555_read_input(s_ioexp_port, CFG_PORT_CTRL);
+    const int64_t power_good_deadline = esp_timer_get_time() + 200000;
+    // TPS65185 8.3.1/8.3.9：保留硬件轨间延迟，所有电源轨就绪后再启用面板。
+    while (esp_timer_get_time() < power_good_deadline) {
+        uint8_t p0 = 0;
+        const esp_err_t read_err = pca9555_read_input_ex(s_ioexp_port, CFG_PORT_CTRL, &p0);
+        if (read_err != ESP_OK) {
+            ESP_LOGE(TAG, "TPS power-on stage=read_power_good err=%s", esp_err_to_name(read_err));
+            return;
+        }
         if (p0 & CFG_PIN_PWRGOOD) {
-            ESP_LOGI(TAG, "PWR_GOOD ok p0=0x%02X @%dms", p0, wait_ms);
             success = true;
             break;
         }
-        if (wait_ms == 0 || (wait_ms % 50) == 49) {
-            uint8_t en = (probe == ESP_OK) ? tps_read_register(s_ioexp_port, TPS_REG_ENABLE) : 0;
-            uint8_t pg = (probe == ESP_OK) ? tps_read_register(s_ioexp_port, TPS_REG_PG) : 0;
-            uint8_t int1 = (probe == ESP_OK) ? tps_read_register(s_ioexp_port, TPS_REG_INT1) : 0;
-            uint8_t int2 = (probe == ESP_OK) ? tps_read_register(s_ioexp_port, TPS_REG_INT2) : 0;
-            ESP_LOGI(TAG, "wait GPIO PG... p0=0x%02X ENABLE=0x%02X PG=0x%02X INT1=0x%02X INT2=0x%02X", p0, en, pg, int1,
-                     int2);
-        }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        vTaskDelay(1);
     }
 
     if (!success) {
@@ -965,7 +946,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
         return;
     }
 
-    // demo：GPIO PG 成功后再写寄存器
+    // GPIO PWR_GOOD 就绪后再配置 ENABLE 与 VCOM。
     if (probe == ESP_OK) {
         esp_err_t err = tps_write_register(s_ioexp_port, TPS_REG_ENABLE, 0x3F);
         if (err != ESP_OK) {
@@ -1050,6 +1031,9 @@ static void epd_board_poweroff(epd_ctrl_state_t* state) {
     epd_board_set_ctrl(state, &mask);
     // E0470A14-AF 6.1: XOE LOW must precede VPOS/VNEG OFF by >=12us.
     esp_rom_delay_us(12);
+    // XSTL 由 LCD DE 驱动；预置低电平后切回 GPIO，避免关屏后信号线保持高电平。
+    gpio_set_level(STH, 0);
+    esp_rom_gpio_connect_out_signal(STH, SIG_GPIO_OUT_IDX, false, false);
     if (set_ctrl_with_tps(state, &mask, CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP, 0) != ESP_OK) {
         return;
     }

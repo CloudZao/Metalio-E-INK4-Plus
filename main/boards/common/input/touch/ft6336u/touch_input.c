@@ -26,6 +26,7 @@
 #define FT_CHIP_ID_6336 0x64
 
 #define FT_EVENT_DOWN 0
+#define FT_EVENT_UP 1
 #define FT_EVENT_CONTACT 2
 
 #define EPDIY_I2C_PORT I2C_NUM_1
@@ -159,6 +160,23 @@ static void publish_ui(bool pressed, int lx, int ly, int raw_x, int raw_y) {
     portEXIT_CRITICAL(&s_mux);
 }
 
+static void release_touch_sample(bool cancelled) {
+    if (!s_finger_down) {
+        return;
+    }
+    s_finger_down = false;
+    if (cancelled) {
+        portENTER_CRITICAL(&s_mux);
+        clear_ui_press_locked();
+        portEXIT_CRITICAL(&s_mux);
+    } else {
+        publish_ui(false, 0, 0, 0, 0);
+    }
+    if (s_sample_cb != NULL) {
+        s_sample_cb(cancelled ? TouchInputSampleCancelled : TouchInputSampleReleased, 0, 0, 0, 0);
+    }
+}
+
 static void feed_one_sample(void) {
     uint8_t buf[6] = {0};
     esp_err_t read_result = ft_read(FT_REG_TD_STATUS, buf, sizeof(buf));
@@ -169,23 +187,18 @@ static void feed_one_sample(void) {
     s_last_read_error = read_result;
     if (read_result != ESP_OK) {
         ++s_read_errors;
+        release_touch_sample(true);
         return;
     }
     const int n = buf[0] & 0x0F;
     if (n == 0 || n > 2) {
-        if (s_finger_down) {
-            s_finger_down = false;
-            ESP_LOGD(TAG, "touch up");
-            publish_ui(false, 0, 0, 0, 0);
-            if (s_sample_cb != NULL) {
-                s_sample_cb(0, 0, 0, 0, 0);
-            }
-        }
+        release_touch_sample(n > 2);
         return;
     }
 
     const int ev = (buf[1] >> 6) & 0x03;
     if (ev != FT_EVENT_DOWN && ev != FT_EVENT_CONTACT) {
+        release_touch_sample(ev != FT_EVENT_UP);
         return;
     }
 
@@ -208,7 +221,7 @@ static void feed_one_sample(void) {
     s_finger_down = true;
 
     if (s_sample_cb != NULL) {
-        s_sample_cb(1, raw_x, raw_y, lx, ly);
+        s_sample_cb(TouchInputSamplePressed, raw_x, raw_y, lx, ly);
     }
     // sample_cb 可能已 set_ui_suppress（盖板键）
     publish_ui(true, lx, ly, raw_x, raw_y);

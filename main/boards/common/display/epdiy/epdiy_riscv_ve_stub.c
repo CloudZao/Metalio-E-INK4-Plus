@@ -1,27 +1,14 @@
 /**
  * @brief RISC-V：原 Xtensa SIMD（diff.S / lut.S）的等价 C 实现（收紧热路径）
  */
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include <stdbool.h>
 #include <esp_attr.h>
 
-/**
- * @brief 将 to/from 两行 4bpp 交织为差分行，并更新列脏标记
- * @param to 目标帧一行（2 像素/字节）
- * @param from 当前帧一行（2 像素/字节）
- * @param interlaced 输出差分（1 像素/字节）
- * @param col_dirtyness 列脏字节（与 to 同行宽）
- * @param fb_width 像素宽度
- * @return 非 0 表示本行有差异
- */
-__attribute__((optimize("O3"))) uint32_t epd_interlace_4bpp_line_VE(const uint8_t* to, const uint8_t* from,
-                                                                    uint8_t* interlaced, uint8_t* col_dirtyness,
-                                                                    int fb_width) {
+__attribute__((optimize("O3"))) static uint32_t epd_interlace_scalar(
+    const uint8_t* to, const uint8_t* from, uint8_t* interlaced, uint8_t* col_dirtyness, int fb_width) {
     uint32_t dirty = 0;
-    if (to == NULL || from == NULL || interlaced == NULL || col_dirtyness == NULL || fb_width <= 0) {
-        return 0;
-    }
     // 两像素一字节：成对处理，少一次 x/2、x%2
     const int pairs = fb_width >> 1;
     for (int p = 0; p < pairs; p++) {
@@ -49,6 +36,53 @@ __attribute__((optimize("O3"))) uint32_t epd_interlace_4bpp_line_VE(const uint8_
         interlaced[x] = (uint8_t)((t << 4) | f);
     }
     return dirty;
+}
+
+static inline uint32_t epd_expand_nibbles(uint32_t value) {
+    value = (value | (value << 8)) & 0x00ff00ffu;
+    return (value | (value << 4)) & 0x0f0f0f0fu;
+}
+
+/**
+ * @brief 将 to/from 两行 4bpp 交织为差分行，并更新列脏标记
+ * @param to 目标帧一行（2 像素/字节）
+ * @param from 当前帧一行（2 像素/字节）
+ * @param interlaced 输出差分（1 像素/字节）
+ * @param col_dirtyness 列脏字节（与 to 同行宽）
+ * @param fb_width 像素宽度
+ * @return 非 0 表示本行有差异
+ */
+__attribute__((optimize("O3"))) uint32_t epd_interlace_4bpp_line_VE(
+    const uint8_t* to, const uint8_t* from, uint8_t* interlaced, uint8_t* col_dirtyness, int fb_width) {
+    if (!to || !from || !interlaced || !col_dirtyness || fb_width <= 0) {
+        return 0;
+    }
+    if (((uintptr_t)to | (uintptr_t)from | (uintptr_t)interlaced | (uintptr_t)col_dirtyness) & 3) {
+        return epd_interlace_scalar(to, from, interlaced, col_dirtyness, fb_width);
+    }
+    typedef uint32_t EpdAliasWord __attribute__((may_alias));
+    const EpdAliasWord* target = (const EpdAliasWord*)to;
+    const EpdAliasWord* previous = (const EpdAliasWord*)from;
+    EpdAliasWord* output = (EpdAliasWord*)interlaced;
+    EpdAliasWord* columns = (EpdAliasWord*)col_dirtyness;
+    uint32_t dirty = 0;
+    // 对齐行每次处理八个像素，减少 PSRAM 字节读写；尾部复用标量路径。
+    const int words = fb_width / 8;
+    for (int word = 0; word < words; ++word) {
+        const uint32_t t = target[word];
+        const uint32_t f = previous[word];
+        const uint32_t delta = t ^ f;
+        columns[word] |= delta;
+        dirty |= delta;
+        output[word * 2] = (epd_expand_nibbles(t & 0xffffu) << 4) | epd_expand_nibbles(f & 0xffffu);
+        output[word * 2 + 1] = (epd_expand_nibbles(t >> 16) << 4) | epd_expand_nibbles(f >> 16);
+    }
+    dirty |= dirty >> 16;
+    dirty |= dirty >> 8;
+    dirty |= dirty >> 4;
+    const uint32_t tail_dirty = epd_interlace_scalar(
+        to + words * 4, from + words * 4, interlaced + words * 8, col_dirtyness + words * 4, fb_width - words * 8);
+    return (dirty & 15u) | tail_dirty;
 }
 
 __attribute__((optimize("O3"))) void IRAM_ATTR epd_apply_line_mask_VE(uint8_t* line, const uint8_t* mask,

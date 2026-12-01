@@ -16,9 +16,10 @@ Standby is a software state. The MCU enters light sleep through `esp_light_sleep
 
 | Source | Responsibility |
 |---|---|
-| [power_policy.cc](power_policy.cc) | Mode evaluation, need references, timing, NVS, and scheduling of network, CPU, and shared-power requests |
+| [power_policy.cc](power_policy.cc) | Mode evaluation, need references, timing, NVS, and scheduling of network and shared-power requests |
+| [power_policy_cpu.cc](power_policy_cpu.cc) | CPU modes, three-state arbitration, input edges, work references and synchronous frequency application |
 | [power_policy_standby_lp.cc](power_policy_standby_lp.cc) | Cleanup waits, display parking, sleep slices, key interpretation, and standby-exit scheduling |
-| [power_hw.cc](../../../boards/common/power/power_hw.cc) | Shared frequency holds and system callbacks |
+| [power_hw.cc](../../../boards/common/power/power_hw.cc) | Shared CPU frequency application and system callbacks |
 | [eink4_plus_power_hw.cc](../../../boards/common/power/topology/eink4_plus_power_hw.cc) | SD, rails, pin holds, wake and shutdown pulses |
 | [power_lifecycle.cc](../power_lifecycle.cc) | Network pause/recovery, feature suspension and restoration, low-battery shutdown and failure rollback |
 | [standby_screen.cc](../../../ui/apps/standby/standby_screen.cc) | Standby overlay, variant presentation and painting lifecycle |
@@ -87,6 +88,8 @@ POWER and wake requests remain polled during these waits. SD cleanup and standby
 `StandbyPresentation::EnterEpdSleep()` requests `ParkEpdForStandby()` through the LVGL queue. It freezes later UI submissions, submits the complete target frame, and waits for physical completion with `EpdWait()`. Only a successful refresh is followed by `Frontlight::ForceAllLow()`.
 
 A failed refresh keeps the device awake and is retried before light sleep. See [display documentation](../../../ui/README.md) for cleaning and waveform details. Physical refresh and Flash log writes are mutually excluded. The frame must be parked before the display supply and bus are parked.
+
+After normal refresh power-off, SPV is low and XSTL is switched from LCD DE to a low GPIO output. The LCD DE connection is restored before the next scan.
 
 With light sleep enabled, initial parking sleeps the panel and bus, stops the cellular driver, and removes P5 power after the standby frame completes. Timer wakes retain that state. Standby entry and exit preserve P14 shared power without motor discharge or audio power-off/restoration notifications. Each slice confirms P5 shutdown, retrying failures while checking exit requests. Standby exit restores P5 and the display bus.
 
@@ -200,32 +203,59 @@ The standby worker finishes an exit request through the same restoration path ev
 
 ## Modes and settings
 
-`PowerPolicy` reevaluates every second and on changes to needs, state, or configuration. `KeepNet` is reserved and is not currently selected.
+`PowerPolicy` reevaluates every second and on changes to needs, state, or configuration.
 
 | Mode | Main conditions and actions |
 |---|---|
 | `Full` | Phone/Bluetooth audio needs: operating CPU frequency and PA. These needs take precedence over ordinary inactivity standby. |
 | `NetActive` | Hard network needs, foreground network holds, provisioning/activation, network grace, or local playback: operating CPU frequency and networking as needed. Connecting/Listening do not enable PA; Speaking/AudioTesting/LocalPlayback may do so. |
-| `AppIdle` | Idle, no network need, no local playback, and expired grace: PA off, STA paused, configured idle CPU frequency. Shared-power changes here are policy state only. |
+| `AppIdle` | Idle, no network need, no local playback, and expired grace: PA off, STA paused, active or idle CPU frequency according to work holds and the activity deadline. Shared-power changes here are policy state only. |
 | `StandbyUi` | Inactivity deadline or standby request: overlay, cleanup, and the sleep sequence above. |
 
 `AudioTesting` is held by factory audio tests: it keeps networking available, enables PA as needed, and blocks automatic standby without changing conversation state. Its hold and audio workers must drain before rail removal. `LocalPlayback` is held by ELF app local playback: it keeps the operating CPU frequency and PA without requiring networking. The playback session also holds `StandbyInhibit` against inactivity standby; power-key standby still interrupts playback, and the app decides whether to resume after wake. `PeripheralReset` suppresses PA. While `UiKeepNet` is held, the policy leaves PA unchanged. `ForegroundNetwork` is a soft hold: it does not refresh user inactivity, affect PA, or prevent automatic standby. Active recording, OTA/downloads, and hard states such as Connecting/Listening/Speaking/Upgrading block automatic standby. `UsbVirtualDisk` and `StandbyInhibit` only block inactivity standby; they do not independently force networking or PA. Releasing hard, USB, or inhibit needs refreshes inactivity to avoid immediate standby.
 
-Settings → Power reads its inactivity timeout from `BOARD_IDLE_TO_STANDBY_SECONDS` in the board `config.h`, with a default of 5 minutes and no runtime selector. Automatic power-off offers 30 minutes, 1 hour, 3 hours or 24 hours of accumulated standby, with 30 minutes as the default. Idle CPU frequency, network grace and power-off settings are saved asynchronously in NVS namespace `power`. Timeout changes share the storage worker with an internal RAM stack, coalesce pending updates and retry failed writes at a limited rate.
+Settings → Power reads its inactivity timeout from `BOARD_IDLE_TO_STANDBY_SECONDS` in the board `config.h`, with a default of 5 minutes and no runtime selector. Automatic power-off offers 30 minutes, 1 hour, 3 hours or 24 hours of accumulated standby, with 30 minutes as the default. CPU mode, network grace and power-off settings are saved asynchronously in NVS namespace `power`. All three settings share the storage worker with an internal RAM stack, coalesce pending updates and retry failed writes at a limited rate.
 
 Network grace and standby shutdown options and defaults are configured in the selected board’s `config.h`: `BOARD_NET_GRACE_OPTIONS_SECONDS`, `BOARD_NET_GRACE_SECONDS`, `BOARD_STANDBY_OFF_OPTIONS_SECONDS`, and `BOARD_STANDBY_OFF_SECONDS`. The table shows the shipped configuration. Saved NVS values remain effective when included in the configured options; otherwise the board default is used.
 
 | Setting | NVS key | Choices | Default |
 |---|---|---|---|
-| Idle CPU frequency | `idle_mhz` | 160 / 240 / 320 MHz | 320 MHz |
+| CPU mode | `cpu_mode` | Performance (0) / Normal (1) / Power saving (2) | Normal |
 | Inactivity to standby | Not stored | Board `BOARD_IDLE_TO_STANDBY_SECONDS`; no runtime selector | 300 seconds |
 | Network grace | `net_grace_s` | 0 / 30 / 60 / 120 seconds; 0 means never disconnect for inactivity | 30 seconds |
 | Accumulated standby to power-off | `standby_off_s` | 1800 / 3600 / 10800 / 86400 seconds; other values use the default | 1800 seconds |
 
-- The default idle frequency is 320 MHz, not an automatic low-frequency setting. Only `AppIdle` uses it; other modes request `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ`. Fixed-frequency control requires `CONFIG_PM_ENABLE`. This layer disables SDK automatic light sleep and lets the standby task invoke sleep explicitly. `PowerHwCpuFreqHold` can retain operating frequency during critical work.
+- Fixed-frequency control requires `CONFIG_PM_ENABLE`. SDK automatic light sleep remains disabled; the existing standby task controls sleep explicitly. CPU mode uses the separate `cpu_mode` preference. The old idle frequency preference no longer controls the clock; other saved settings are retained.
 - Ordinary Idle network grace and standby timing run in parallel from the last user activity. Provisioning/activation has separate evaluation and considers grace after its inactivity threshold. Soft network holds keep networking available without overriding automatic standby.
 - Never disconnect for inactivity does not prevent standby from stopping networking. Soft holds and wake recovery do not override manual Wi-Fi-off. STA pause stops scanning, reconnection timers, and radio activity while retaining netif/event context.
 - Automatic power-off accounts for awake cleanup within the current standby session and completed timer-sleep slices. It resets on exit and is not persisted across reboot; it is not simply measured CPU sleep time.
+
+### CPU modes and state arbitration
+
+The user mode and CPU work state are separate. Frequency values are maintained only in the selected board's `config.h`. Each array lists critical work, active work and idle, in that order:
+
+| Board | Mode | Critical | Active | Idle |
+|---|---|---|---|---|
+| 470 | Performance | 320 MHz | 320 MHz | 320 MHz |
+| 470 | Normal | 320 MHz | 320 MHz | 53 MHz |
+| 470 | Power saving | 320 MHz | 160 MHz | 53 MHz |
+| 397 | Performance | 240 MHz | 240 MHz | 240 MHz |
+| 397 | Normal | 240 MHz | 240 MHz | 80 MHz |
+| 397 | Power saving | 240 MHz | 80 MHz | 80 MHz |
+
+`BOARD_CPU_PERFORMANCE_MHZ`, `BOARD_CPU_NORMAL_MHZ` and `BOARD_CPU_SAVING_MHZ` supply the values; `BOARD_CPU_MODE_DEFAULT` selects the default mode. The 397's minimum idle frequency is 80 MHz. The 470 uses the ESP32-S31's 53 MHz configuration.
+
+Critical work takes precedence over active work, which takes precedence over idle. Performance mode still tracks states even though all three frequencies are equal.
+
+- **Critical**: existing `Full`, `NetActive`, network holds and network grace retain the highest frequency. Recording, playback, calls, connections, downloads, upgrades and peripheral reset retain their existing power needs. Physical display refresh additionally holds a critical reference throughout clears, waveforms and recovery. The 397 retains its asynchronous partial-refresh reference until BUSY actually completes; the ISR only signals completion and the display task releases it.
+- **Active**: held physical keys or touch, valid pager input, actual UI callbacks, navigation, LVGL dirty-area rendering, reader layout, font loading and image decoding. Input edges update state bits without accumulating references on repeated samples. Sustained work uses `PowerCpuWorkHold`; cancellation releases it only after the work actually finishes. Self-deleting tasks must leave the hold's scope before deleting themselves.
+- **Idle**: network policy allows downclocking, there are no critical references, held inputs or active jobs, and the activity deadline has expired. Empty queue polls, LVGL ticks without dirty regions and ordinary background status sampling do not declare CPU activity. The one-second status-bar check runs through the UI queue without extending the activity deadline; actual rendering and physical refresh request the required frequencies when the check changes the display.
+
+Activity pulses and completion of the last active job extend the deadline by `BOARD_CPU_ACTIVE_HOLD_MS`, which defaults to 3000 milliseconds. A dedicated one-shot timer reevaluates at expiry. If unavailable, the one-second policy tick evaluates instead, with timing subject to task scheduling. The policy tick also retries failed frequency changes. Releasing critical work does not extend the active deadline: current inputs, work references and the remaining deadline determine the next state. Network pause/recovery also retains the critical state until hardware work completes. Network grace keeps its existing behavior; never disconnecting for inactivity also retains the associated network performance constraint.
+
+Input sampling applies the required frequency before queuing UI events. Ascents do not wait for the UI queue or the one-second policy tick. Mode changes, state arbitration and hardware application are serialized, preventing an old descent from overwriting a newer input ascent. Hardware only applies the selected target and no longer has an independent display frequency override. Failed application retains the last successful frequency and reports an error; refresh does not start when its required frequency cannot be applied.
+
+`GetCpuSnapshot()` returns mode, state, target and current hardware frequency. Mode changes and successfully applied new frequencies use INFO. Frequency logs include the state name, target MHz and actual MHz; requests for the same frequency are not logged again. State-only changes use DEBUG, disabled by default. Input samples and empty polls are not logged individually.
 
 ## Hardware power-off path
 

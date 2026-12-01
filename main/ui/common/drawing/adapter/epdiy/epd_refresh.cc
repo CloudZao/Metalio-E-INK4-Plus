@@ -10,6 +10,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
 #include "boards/common/display/epdiy/epd_highlevel.h"
 #include "boards/common/display/epdiy/epdiy.h"
@@ -48,6 +49,7 @@ enum class EpdRefreshPageDraw { None, Binary, Gray };
 
 struct EpdRefreshGrayRefresh {
     bool reader_aa = false;
+    bool reuse_change_analysis = false;  // 复用物理基准未变化时已有的模式判断
 };
 
 static uint8_t *render_fb, *pending_fb, *effect_fb;
@@ -65,6 +67,7 @@ static std::atomic<bool> black_depth_fallback{false};  // 开机读取失败后�
 static std::atomic<int> requested_vcom{0};             // 0 表示尚未取得有效校准值
 static std::atomic<int> applied_vcom{0};
 static bool pending_full, pending_stream, pending_light, pending_reader_aa;
+static std::atomic<bool> navigation_pending{false}; // 交接期间保留旧页提交，等待目标页覆盖
 static bool panel_powered = false;  // Worker-owned; retained only across a page animation.
 static bool pending_scroll = false, pending_scroll_settle = false;
 static std::atomic<bool> ui_scrolling{false}, next_scroll_settle{false};
@@ -75,6 +78,7 @@ static uint32_t drawing_sequence;  // 仅刷新任务写入，用于关联一次
 static std::atomic<uint32_t> completed{0}, updates{0}, errors{0}, coalesced{0}, last_ms{0};
 static std::atomic<int> last_error{0}, last_mode{0}, partials{0}, effect{1}, next_turn{0};
 // Testing an animation must not enable it for ordinary book navigation.
+static std::atomic<int> screen_effect{static_cast<int>(EpdEffect::Wipe)};
 static std::atomic<int> reader_effect{static_cast<int>(EpdEffect::None)};
 static constexpr unsigned kScreenChange = 1;
 static constexpr unsigned kFullGc = 2;
@@ -125,7 +129,7 @@ static int pattern_mode = MODE_GC16;
 static int pattern_phase;
 static bool state_unknown;
 static bool gray_on_panel;         // Worker-owned: native gray must not become a new baseline.
-static bool startup_frame = true;  // 首帧先完成白屏 GC 清理，再推白显示界面
+static bool startup_frame = true;  // 首帧同步初始化白边，刷新方式遵循屏幕设置
 
 static void KeepWhiteBorder(uint8_t* fb) {
     constexpr int border = DISPLAY_WHITE_BORDER_PIXELS;
@@ -141,12 +145,13 @@ static void KeepWhiteBorder(uint8_t* fb) {
     }
 }
 
-static void Put(uint8_t* fb, int x, int y, int color) {
+static __attribute__((noinline)) void Put(uint8_t* fb, int x, int y, int color) {
     uint8_t& v = fb[y * (epd_width() / 2) + x / 2];
     v = x & 1 ? (v & 15) | (color << 4) : (v & 240) | color;
 }
 
-static void PatternLabel(uint8_t* fb, const char* text, int x, int y, int size) {
+static __attribute__((noinline, noclone)) void PatternLabel(
+    uint8_t* fb, const char* text, int x, int y, int size, bool grayscale = false) {
     for (const char* c = text; *c; ++c) {
         GlyphInfo g{};
         if (!get_glyph(*c, size, 2, &g)) {
@@ -162,7 +167,7 @@ static void PatternLabel(uint8_t* fb, const char* text, int x, int y, int size) 
                 const int lx = x + g.x_offset + gx, ly = y + gy;
                 if (lx >= 24 && lx < DISPLAY_CONTENT_W - 24 && ly >= 540 && ly < 1090) {
                     Put(fb, ly + DISPLAY_CONTENT_TOP_INSET, DISPLAY_WIDTH - 1 - (lx + DISPLAY_CONTENT_LEFT_INSET),
-                        coverage >= 2 ? 0 : 15);
+                        grayscale ? 15 - coverage * 5 : (coverage >= 2 ? 0 : 15));
                 }
             }
         }
@@ -171,7 +176,7 @@ static void PatternLabel(uint8_t* fb, const char* text, int x, int y, int size) 
 }
 
 static void Pattern(uint8_t* fb, int selected, int phase = 0) {
-    static constexpr int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    static constexpr uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     // Logical preview rectangle matches the test page. Controls remain usable.
     for (int y = 540; y < 1090; ++y) {
         for (int x = 24; x < DISPLAY_CONTENT_W - 24; ++x) {
@@ -221,29 +226,7 @@ static void Pattern(uint8_t* fb, int selected, int phase = 0) {
     if (selected == static_cast<int>(EpdPattern::Text)) {
         const char* sample = "Display 0123456789 AaBb Ww Mm";
         for (int row = 0; row < 8; ++row) {
-            int x = 42;
-            for (const char* c = sample; *c; ++c) {
-                GlyphInfo g{};
-                if (!get_glyph(*c, 25, 2, &g)) {
-                    continue;
-                }
-                for (int gy = 0; gy < g.height; ++gy) {
-                    for (int gx = 0; gx < g.width; ++gx) {
-                        int n = gy * g.width + gx;
-                        if (n / 4 >= g.bmp_len) {
-                            continue;
-                        }
-                        int coverage = (g.bitmap[n / 4] >> (6 - 2 * (n & 3))) & 3;
-                        int lx = x + g.x_offset + gx, ly = 565 + row * 60 + gy;
-                        if (lx >= 24 && lx < DISPLAY_CONTENT_W - 24 && ly < 1090) {
-                            Put(fb, ly + DISPLAY_CONTENT_TOP_INSET,
-                                DISPLAY_WIDTH - 1 - (lx + DISPLAY_CONTENT_LEFT_INSET),
-                                pattern_mode == MODE_DU ? (coverage >= 2 ? 0 : 15) : 15 - coverage * 5);
-                        }
-                    }
-                }
-                x += g.advance;
-            }
+            PatternLabel(fb, sample, 42, 565 + row * 60, 25, pattern_mode != MODE_DU);
         }
     }
 }
@@ -262,10 +245,9 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
                          EpdRefreshPageDraw page = EpdRefreshPageDraw::None, int orient = 0,
                          EpdRefreshGrayRefresh gray = {}) {
     const bool cleanup = full || clean || state_unknown;
-    // Decide against the actual old/new buffers at submission, not only the
-    // earlier worker analysis: an animation may have advanced the baseline.
-    // Unchanged gray does not promote a black/white-only update to GL16.
-    if (pattern < 0 && !cleanup && page == EpdRefreshPageDraw::None && mode == MODE_DU &&
+    // 未执行中间刷新时沿用 Worker 的分析；动画推进物理基准后重新检查。
+    // 未变化的灰度像素不将黑白更新提升为 GL16。
+    if (!gray.reuse_change_analysis && pattern < 0 && !cleanup && page == EpdRefreshPageDraw::None && mode == MODE_DU &&
         EpdAnalyzeChanges(hl->back_fb, hl->front_fb, fb_bytes).gray_changed) {
         mode = MODE_GL16;
     }
@@ -279,7 +261,7 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
     if (page != EpdRefreshPageDraw::None && !spatial) {
         last_error.store(EPD_DRAW_FAILED_ALLOC);
         ++errors;
-        ESP_LOGW(TAG, "animation waveform allocation failed; fall back to full GC");
+        ESP_LOGW(TAG, "wipe LUT unavailable; use full GC");
         return EPD_DRAW_FAILED_ALLOC;
     }
     // The existing 30-phase optical 8-gray table is sufficient for A2 text edges.
@@ -322,8 +304,20 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
     } log_storage_guard;
 
     const int64_t start = esp_timer_get_time();
+    PowerCpuWorkHold cpu_work(PowerCpuState::Special);
+    if (!cpu_work.IsReady()) {
+        if (panel_powered) {
+            touch_input_set_feed_paused(true);
+            epd_poweroff();
+            panel_powered = false;
+            touch_input_set_feed_paused(false);
+        }
+        Display::SetPanelBusy(false);
+        last_error.store(EPD_DRAW_CPU_FREQ_FAILED);
+        ++errors;
+        return EPD_DRAW_CPU_FREQ_FAILED;
+    }
     Display::SetPanelBusy(true);
-    PowerHwCpuFreqHold cpu_freq_hold;
     touch_input_set_feed_paused(true);
     if (!panel_powered) {
         epd_poweron();
@@ -435,7 +429,7 @@ static EpdDrawError FullRefreshBeforeFrame(EpdiyHighlevelState* hl) {
     if (!effect_fb) {
         last_error.store(EPD_DRAW_FAILED_ALLOC);
         ++errors;
-        ESP_LOGE(TAG, "screen cleaning failed: no transition buffer");
+        ESP_LOGE(TAG, "screen clean failed: missing buffer");
         return EPD_DRAW_FAILED_ALLOC;
     }
     uint8_t* target = hl->front_fb;
@@ -530,19 +524,26 @@ static void Worker(void*) {
     epd_set_vcom(-current_vcom);
     applied_vcom.store(current_vcom);
     int64_t last_full = esp_timer_get_time();
+    TickType_t wait_ticks = pdMS_TO_TICKS(100);
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+        ulTaskNotifyTake(pdTRUE, wait_ticks);
+        wait_ticks = pdMS_TO_TICKS(100);
         bool full = false, stream = false, light = false, frame = false, test = false, screen_change = false;
         bool scrolling = false, scroll_settle = false, reader_aa = false, full_gc = false, equalize_black = false;
         int turn = 0, orient = 0;
         uint32_t sequence = consumed;
         EpdRefreshTestJob job{};
         xSemaphoreTake(mailbox, portMAX_DELAY);
-        if (submitted != consumed) {
-            // Merge navigation construction/status invalidations into one target.
-            if (pending_screen_change && esp_timer_get_time() - pending_at < 60000) {
-                xSemaphoreGive(mailbox);
-                continue;
+        if (submitted != consumed && !navigation_pending.load(std::memory_order_acquire)) {
+            // 合并切页构建与状态更新，仅等待合并窗口的剩余时间。
+            if (pending_screen_change) {
+                const int64_t remaining_us = 60000 - (esp_timer_get_time() - pending_at);
+                if (remaining_us > 0) {
+                    wait_ticks = static_cast<TickType_t>(
+                        (remaining_us * configTICK_RATE_HZ + 999999) / 1000000);
+                    xSemaphoreGive(mailbox);
+                    continue;
+                }
             }
             memcpy(hl->front_fb, pending_fb, fb_bytes);
             sequence = submitted;
@@ -582,7 +583,10 @@ static void Worker(void*) {
         }
         if (persist_profile) {
             Settings settings("screen", true);
-            settings.SetInt("refresh_profile", selected_profile);
+            if (!settings.SetInt("refresh_profile", selected_profile) ||
+                !settings.SetInt("page_effect", screen_effect.load()) || !settings.Commit()) {
+                ESP_LOGE(TAG, "screen settings save failed");
+            }
         }
         if (save_black_depth.exchange(false)) {
             const int depth = black_depth.load();
@@ -655,7 +659,8 @@ static void Worker(void*) {
                 Pattern(hl->front_fb, pattern, pattern_phase);
             }
             const uint32_t draws_before = updates.load();
-            const bool clean_reveal = full_gc || startup_frame;
+            const bool clean_reveal = (full_gc || startup_frame) &&
+                                      screen_effect.load() == static_cast<int>(EpdEffect::Wipe);
             const auto preparation = clean_reveal ? FullRefreshBeforeFrame(hl) : EPD_DRAW_SUCCESS;
             const auto analysis = EpdAnalyzeChanges(hl->back_fb, hl->front_fb, fb_bytes);
             const int changed = analysis.changed;
@@ -663,17 +668,20 @@ static void Worker(void*) {
             const bool gray_page_turn = turn && !analysis.binary;
             const int partials_before = partials.load();
             const int64_t full_age_ms = (esp_timer_get_time() - last_full) / 1000;
-            // 开机、待机和关机先对白屏全刷，再推白显现目标；普通切页沿用现有动画。
+            // 推白模式先清理再显现；直接模式将开关机及待机目标一次上屏。
             // 小范围状态更新同样累计局刷次数，避免长期刷新却无法触发清屏。
             bool promote = !clean_reveal && (profile_full || full || state_unknown ||
                                              (pattern < 0 && !stream && !scrolling && !scroll_settle && changed > 0 &&
                                               partials.load() >= BOARD_DISPLAY_PARTIALS_PER_FULL &&
                                               full_age_ms >= BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS));
-            const auto page_effect = static_cast<EpdEffect>(pattern < 0 ? reader_effect.load() : effect.load());
+            const auto page_effect = static_cast<EpdEffect>(
+                screen_change ? screen_effect.load() : (pattern < 0 ? reader_effect.load() : effect.load()));
+            const bool direct_screen = screen_change && page_effect == EpdEffect::None;
+            const bool wipe_screen = screen_change && !direct_screen;
             const bool wipe_turn = turn && page_effect == EpdEffect::Wipe;
             const int wipe_orient = screen_change || clean_reveal ? orient : EpdWipeOrient(orient, turn);
             bool combined = false;
-            if ((screen_change || wipe_turn || clean_reveal) && !promote && preparation == EPD_DRAW_SUCCESS) {
+            if ((wipe_screen || wipe_turn || clean_reveal) && !promote && preparation == EPD_DRAW_SUCCESS) {
                 if (pattern < 0 && !gray_on_panel && binary_pages && effect_fb) {
                     combined = Draw(hl, MODE_DU, false, false, false, EpdRefreshPageDraw::Binary, wipe_orient) ==
                                EPD_DRAW_SUCCESS;
@@ -700,7 +708,8 @@ static void Worker(void*) {
             // explicit GC/GL pattern updates and deep cleaning.
             const bool quality_turn = turn && page_effect == EpdEffect::Page;
             int mode = promote ? MODE_GC16
-                               : ((gray_changed || scroll_settle || (!scrolling && (quality_turn || gray_page_turn)))
+                               : ((gray_changed || direct_screen || scroll_settle ||
+                                   (!scrolling && (quality_turn || gray_page_turn)))
                                       ? MODE_GL16
                                       : MODE_DU);
             const bool reset_gray =
@@ -710,7 +719,7 @@ static void Worker(void*) {
                                     : (!combined && (changed || promote || reset_gray || screen_change || turn ||
                                                      scroll_settle || equalize_black)
                                            ? Draw(hl, mode, promote, reset_gray, false, EpdRefreshPageDraw::None,
-                                                  orient, {reader_aa})
+                                                  orient, {reader_aa, updates.load() == draws_before})
                                            : EPD_DRAW_SUCCESS);
             // 每个实际上屏的目标帧只记录一次，扫描期间不打印或遍历额外像素。
             if (updates.load() != draws_before || result != EPD_DRAW_SUCCESS) {
@@ -759,6 +768,13 @@ bool EpdTryBeginUiRender() {
     return true;
 }
 
+void EpdSetNavigationPending(bool pending) {
+    navigation_pending.store(pending, std::memory_order_release);
+    if (!pending && worker) {
+        xTaskNotifyGive(worker);
+    }
+}
+
 void EpdEndUiRender() {
     assert(ui_render_task.load(std::memory_order_acquire) == xTaskGetCurrentTaskHandle());
     assert(ui_render_depth > 0);
@@ -790,16 +806,19 @@ bool EpdRefreshInit() {
             saved = 0;
         }
         refresh_profile.store(saved);
+        const int page_effect = settings.GetInt("page_effect", static_cast<int>(EpdEffect::Wipe));
+        screen_effect.store(page_effect == static_cast<int>(EpdEffect::None)
+                                ? page_effect : static_cast<int>(EpdEffect::Wipe));
         const int depth = settings.GetInt("black_depth", 0);
         black_depth.store(depth >= 0 && depth <= 2 ? depth : 0);
-        ESP_LOGI(TAG, "refresh profile=%d (0=clear 1=balanced 2=fast)", saved);
+        ESP_LOGI(TAG, "refresh profile=%d", saved);
     }
     #if defined(CONFIG_IDF_TARGET_ESP32S31)
     if (!epd_pixel_order_selftest()) {
-        ESP_LOGE(TAG, "S31 pixel/LUT/mask contract failed");
+        ESP_LOGE(TAG, "S31 pixel/LUT/mask failed");
         return false;
     }
-    ESP_LOGI(TAG, "S31 self-test passed (32 masks, 24576 gray transitions, 8192 white-border pixels)");
+    ESP_LOGI(TAG, "S31 pixel/LUT/mask verified");
     #endif
     fb_bytes = static_cast<size_t>(epd_width() / 2) * epd_height();
     // EPDiy's vector difference routine requires 16-byte-aligned source buffers.
@@ -852,7 +871,12 @@ uint32_t EpdSubmit(bool full, bool stream, bool restore_light) {
     if (pending_scroll) {
         pending_scroll_settle = false;
     }
-    pending_screen_change |= next_screen_change.exchange(false);
+    const unsigned screen_change = next_screen_change.exchange(false);
+    pending_screen_change |= screen_change;
+    // 只有切页目标提交结束交接，旧页状态提交仍留在合并队列。
+    if (screen_change & kScreenChange) {
+        navigation_pending.store(false, std::memory_order_release);
+    }
     pending_at = esp_timer_get_time();
     const int turn = next_turn.exchange(0);
     if (turn) {
@@ -881,7 +905,7 @@ bool EpdWait(uint32_t sequence, uint32_t timeout_ms) {
     const int64_t until = esp_timer_get_time() + timeout_ms * 1000LL;
     while (static_cast<int32_t>(completed.load(std::memory_order_acquire) - sequence) < 0) {
         if (ui_render_task.load(std::memory_order_acquire) == xTaskGetCurrentTaskHandle()) {
-            ESP_LOGE(TAG, "cannot wait for panel inside UI rendering");
+            ESP_LOGE(TAG, "panel wait inside UI render");
             return false;
         }
         if (esp_timer_get_time() > until) {
@@ -990,6 +1014,21 @@ void EpdSetUiScrolling(bool scrolling) {
 
 void EpdRequestUiScrollSettle() {
     next_scroll_settle.store(true);
+}
+
+EpdEffect EpdGetScreenEffect() {
+    return static_cast<EpdEffect>(screen_effect.load());
+}
+
+bool EpdSetScreenEffect(EpdEffect selected) {
+    if (!worker || (selected != EpdEffect::Wipe && selected != EpdEffect::None)) {
+        return false;
+    }
+    if (screen_effect.exchange(static_cast<int>(selected)) != static_cast<int>(selected)) {
+        save_profile.store(true);
+        xTaskNotifyGive(worker);
+    }
+    return true;
 }
 
 EpdRefreshProfile EpdGetRefreshProfile() {

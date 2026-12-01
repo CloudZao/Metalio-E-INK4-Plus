@@ -36,6 +36,9 @@ static constexpr int kDefaultSpacingPreset = 1;  // 标准
 static constexpr int kDefaultParaGapPreset = 1;  // 标准
 static constexpr int kDefaultMarginPreset = 1;   // 标准
 static constexpr int kDefaultFooterMask = kBookReaderFooterDefault;
+static constexpr int kFooterInformationBits[] = {kBookReaderFooterTitle, kBookReaderFooterPercent,
+                                                 kBookReaderFooterPages, kBookReaderFooterTime,
+                                                 kBookReaderFooterBattery}; // 信息选择顺序对应的独立位
 static constexpr int kDefaultShelfView = kBookReaderShelfViewCover;
 static constexpr int kDefaultShelfPct = 0;  // 进度角标默认关
 
@@ -66,6 +69,7 @@ static int s_para_gap_preset = kDefaultParaGapPreset;
 static int s_margin_preset = kDefaultMarginPreset;
 static int s_footer_mask = kDefaultFooterMask;
 static int s_footer_layout = kBookReaderFooterBottom;
+static int s_footer_positions = -1; // 未配置时由当前预设生成位置
 static int s_aa = BOARD_READER_AA_DEFAULT;
 static int s_underline = 0;
 static std::atomic<int> s_background{0}; // 壁纸能力可在后台提交阅读背景选择
@@ -155,7 +159,25 @@ static int ClampShelfView(int view) {
 }
 
 static int ClampFooterMask(int mask) {
+    if (mask & kBookReaderFooterLegacyProgress) {
+        mask |= kBookReaderFooterPercent | kBookReaderFooterPages;
+    }
     return mask & kBookReaderFooterAll;
+}
+
+static bool ValidFooterPositions(uint32_t positions) {
+    if (positions >> (kBookInformationCount * 6)) {
+        return false;
+    }
+    uint32_t seen = 0;
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        const int item = BookInformationItemAt(positions, i);
+        if (BookInformationPosition(positions, i) > 6 || item >= kBookInformationCount || (seen & (1u << item))) {
+            return false;
+        }
+        seen |= 1u << item;
+    }
+    return true;
 }
 
 static int ClampOrient(int orient) {
@@ -188,8 +210,16 @@ static void LoadFromNvs() {
         const int hide = settings.GetInt(kNvsHideProgKey, 0) != 0 ? 1 : 0;
         s_footer_mask = hide ? 0 : kDefaultFooterMask;
     }
-    s_footer_layout = settings.GetInt(kNvsFooterLayoutKey, kBookReaderFooterBottom) == kBookReaderFooterSplit
-        ? kBookReaderFooterSplit : kBookReaderFooterBottom;
+    s_footer_positions = settings.GetInt("foot_positions", -1);
+    if (s_footer_positions >= 0 && !ValidFooterPositions(s_footer_positions)) {
+        s_footer_positions = -1;
+        ESP_LOGW(TAG, "operation=load_footer_layout result=invalid_snapshot; using preset");
+    }
+    s_footer_layout = settings.GetInt(kNvsFooterLayoutKey, kBookReaderFooterBottom);
+    if (s_footer_layout < kBookReaderFooterBottom || s_footer_layout > kBookReaderFooterCustom ||
+        (s_footer_layout == kBookReaderFooterCustom && s_footer_positions < 0)) {
+        s_footer_layout = kBookReaderFooterBottom;
+    }
     s_aa = settings.GetInt(kNvsAaKey, BOARD_READER_AA_DEFAULT) != 0 ? 1 : 0;
     s_underline = ClampUnderline(settings.GetInt(kNvsUnderlineKey, 0));
     s_shake_turn = settings.GetInt("shake_turn", 0) != 0;
@@ -309,6 +339,7 @@ static void PersistOne(BookPrefsPersistArg* p) {
                 break;
             case BookPrefsPersistKind::kFooterLayout:
                 settings.SetInt(kNvsFooterLayoutKey, p->ival);
+                settings.SetInt("foot_positions", p->values[0]);
                 break;
             case BookPrefsPersistKind::kAntialias:
                 settings.SetInt(kNvsAaKey, p->ival);
@@ -609,7 +640,16 @@ int BookReaderPrefsHideProgress(void) {
 
 int BookReaderPrefsFooterMask(void) {
     BookReaderPrefsEnsureLoaded();
-    return ClampFooterMask(s_footer_mask);
+    if (s_footer_layout == kBookReaderFooterCustom) {
+        int mask = 0;
+        for (int i = 0; i < kBookInformationCount; ++i) {
+            if (BookInformationPosition(s_footer_positions, i)) {
+                mask |= kFooterInformationBits[i];
+            }
+        }
+        return mask;
+    }
+    return s_footer_mask;
 }
 
 void BookReaderPrefsSetFooterMask(int mask) {
@@ -638,13 +678,62 @@ void BookReaderPrefsSetFooterLayout(int layout) {
     auto* arg = NewPersistArg(BookPrefsPersistKind::kFooterLayout);
     if (arg) {
         arg->ival = layout;
+        arg->values[0] = s_footer_positions;
         StartPersist(arg);
     }
+}
+
+uint32_t BookReaderPrefsFooterPositions(bool current_layout) {
+    BookReaderPrefsEnsureLoaded();
+    if (s_footer_positions >= 0 && (!current_layout || s_footer_layout == kBookReaderFooterCustom)) {
+        return s_footer_positions;
+    }
+    const bool split = s_footer_layout == kBookReaderFooterSplit;
+    const int positions[] = {split ? 1 : 5, split ? 3 : 5, split ? 6 : 5, split ? 4 : 5, split ? 4 : 5};
+    constexpr uint32_t preset_order = (static_cast<uint32_t>(kBookInformationTime) << ((kBookInformationCount + 1) * 3)) |
+        (static_cast<uint32_t>(kBookInformationPercent) << ((kBookInformationCount + 2) * 3)) |
+        (static_cast<uint32_t>(kBookInformationPages) << ((kBookInformationCount + 3) * 3)) |
+        (static_cast<uint32_t>(kBookInformationBattery) << ((kBookInformationCount + 4) * 3));
+    uint32_t result = current_layout ? preset_order : BookInformationDefaultOrder();
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        if (s_footer_mask & kFooterInformationBits[i]) {
+            result |= static_cast<uint32_t>(positions[i]) << (i * 3);
+        }
+    }
+    return result;
+}
+
+bool BookReaderPrefsSetFooterPositions(uint32_t positions) {
+    if (!ValidFooterPositions(positions)) {
+        return false;
+    }
+    BookReaderPrefsEnsureLoaded();
+    auto* arg = NewPersistArg(BookPrefsPersistKind::kFooterLayout);
+    if (!arg) {
+        return false;
+    }
+    arg->ival = kBookReaderFooterCustom;
+    arg->values[0] = positions;
+    s_footer_positions = positions;
+    s_footer_layout = kBookReaderFooterCustom;
+    StartPersist(arg);
+    return true;
 }
 
 int BookReaderPrefsToggleFooterBit(int bit) {
     const int b = bit & kBookReaderFooterAll;
     if (b == 0) {
+        return BookReaderPrefsFooterMask();
+    }
+    if (BookReaderPrefsFooterLayout() == kBookReaderFooterCustom) {
+        uint32_t positions = BookReaderPrefsFooterPositions();
+        for (int i = 0; i < kBookInformationCount; ++i) {
+            if (b & kFooterInformationBits[i]) {
+                const int position = BookInformationPosition(positions, i) ? 0 : 5;
+                positions = BookInformationPlace(positions, i, position);
+            }
+        }
+        BookReaderPrefsSetFooterPositions(positions);
         return BookReaderPrefsFooterMask();
     }
     const int next = BookReaderPrefsFooterMask() ^ b;
@@ -970,6 +1059,7 @@ void BookReaderPrefsResetReading() {
     BookReaderPrefsSetParaGapPreset(kDefaultParaGapPreset);
     BookReaderPrefsSetMarginPreset(kDefaultMarginPreset);
     BookReaderPrefsSetFooterMask(kBookReaderFooterDefault);
+    s_footer_positions = -1;
     BookReaderPrefsSetFooterLayout(kBookReaderFooterBottom);
     BookReaderPrefsSetAntialias(BOARD_READER_AA_DEFAULT);
     BookReaderPrefsSetUnderlineMode(0);

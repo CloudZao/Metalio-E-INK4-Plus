@@ -5,6 +5,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <lvgl.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
@@ -19,6 +20,7 @@ struct ScreenCommonNavUiMessage {
     void (*callback)(void*);  // 仅由 UI 线程执行
     void* context;            // 接收成功后交给回调释放
     int64_t queued_us;        // 用于定位排队与执行两个阶段
+    bool cpu_activity;       // 后台例行检查不声明CPU活跃
 };
 
 struct ScreenCommonNavUiMailboxes {
@@ -39,6 +41,23 @@ struct ScreenCompletionQueue {
     ScreenUiCompletion* ready = nullptr; // 仅由UI任务持有
 };
 static ScreenCompletionQueue s_completions[2]; // 普通完成与资源收尾共用交付方式，分别保证推进
+
+static bool s_cpu_render_held = false; // 系统单显示器的渲染引用，仅由UI任务访问
+
+static void CpuRenderEvent(lv_event_t* event) {
+    const auto code = lv_event_get_code(event);
+    auto& policy = PowerPolicy::GetInstance();
+    if (code == LV_EVENT_RENDER_START && !s_cpu_render_held) {
+        policy.AcquireCpuWork(PowerCpuState::Active, s_cpu_render_held);
+    } else if ((code == LV_EVENT_RENDER_READY || code == LV_EVENT_DELETE) && s_cpu_render_held) {
+        s_cpu_render_held = false;
+        policy.ReleaseCpuWork(PowerCpuState::Active);
+    }
+}
+
+void ScreenBindCpuRendering(lv_display_t* display) {
+    lv_display_add_event_cb(display, CpuRenderEvent, LV_EVENT_ALL, nullptr);
+}
 
 void ScreenCompleteWork(ScreenUiCompletion* completion, bool urgent) {
     auto& pending = s_completions[urgent ? 1 : 0].pending;
@@ -62,6 +81,7 @@ static void DrainCompletion(ScreenCompletionQueue& queue) {
     if (ready != nullptr) {
         auto* completion = ready;
         ready = ready->next;
+        PowerCpuWorkHold cpu_work;
         try {
             completion->apply(completion);
         } catch (const std::bad_alloc&) {
@@ -86,32 +106,34 @@ void ScreenRequestHome() {
     s_home_requested.store(true, std::memory_order_release);
 }
 
-bool ScreenLvAsync(void (*cb)(void*), void* user_data) {
+static bool EnqueueUiCallback(void (*cb)(void*), void* user_data, bool urgent, bool cpu_activity) {
     if (cb == nullptr) {
         return false;
     }
     if (!ScreenAdapterReady()) {
-        ESP_LOGW(TAG, "ScreenLvAsync: adapter not ready");
+        ESP_LOGW(TAG, "adapter not ready");
         return false;
     }
-    const ScreenCommonNavUiMessage message{cb, user_data, esp_timer_get_time()};
-    return xQueueSend(Mailboxes().normal, &message, 0) == pdTRUE;
+    const ScreenCommonNavUiMessage message{cb, user_data, esp_timer_get_time(), cpu_activity};
+    auto& queues = Mailboxes();
+    return xQueueSend(urgent ? queues.urgent : queues.normal, &message, 0) == pdTRUE;
+}
+
+bool ScreenLvAsync(void (*cb)(void*), void* user_data, bool cpu_activity) {
+    return EnqueueUiCallback(cb, user_data, false, cpu_activity);
+}
+
+bool ScreenLvAsync(void (*cb)(void*), void* user_data) {
+    return ScreenLvAsync(cb, user_data, true);
 }
 
 bool ScreenLvAsyncUrgent(void (*cb)(void*), void* user_data) {
-    if (cb == nullptr) {
-        return false;
-    }
-    if (!ScreenAdapterReady()) {
-        ESP_LOGW(TAG, "ScreenLvAsyncUrgent: adapter not ready");
-        return false;
-    }
-    const ScreenCommonNavUiMessage message{cb, user_data, esp_timer_get_time()};
-    return xQueueSend(Mailboxes().urgent, &message, 0) == pdTRUE;
+    return EnqueueUiCallback(cb, user_data, true, true);
 }
 
 void ScreenLvAsyncDrain() {
     if (s_home_requested.exchange(false, std::memory_order_acq_rel)) {
+        PowerCpuWorkHold cpu_work;
         ScreenCommon_GoHomeAsync(nullptr);
     }
     DrainCompletion(s_completions[1]);
@@ -125,7 +147,12 @@ void ScreenLvAsyncDrain() {
             break;
         }
         const int64_t started = esp_timer_get_time();
-        message.callback(message.context);
+        if (message.cpu_activity) {
+            PowerCpuWorkHold cpu_work;
+            message.callback(message.context);
+        } else {
+            message.callback(message.context);
+        }
         const int64_t finished = esp_timer_get_time();
         if (finished - started > 20000 || started - message.queued_us > 200000) {
             static int64_t last_log = 0;

@@ -419,7 +419,12 @@ void VkKey_DrainTouch() {
             continue;
         }
         const BindingKey key = edge.key == 0 ? BindingKey::Home : edge.key == 1 ? BindingKey::Previous : BindingKey::Next;
-        if (edge.phase == VkTouchPhase::kDown) {
+        if (edge.phase == VkTouchPhase::kCancel) {
+            BindingDispatch(key, InputCancel);
+            if (held_key == edge.key) {
+                held_key = -1;
+            }
+        } else if (edge.phase == VkTouchPhase::kDown) {
             held_key = edge.key;
             held_epoch = edge.epoch;
             long_consumed = false;

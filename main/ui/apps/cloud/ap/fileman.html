@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>CloudZao文件管理</title>
+<title>@@WEB_FILEMAN_CLOUDZAO_FILE_MANAGER@@</title>
 <style>
 :root{--bg:#f5f5f5;--card:#fff;--ink:#202020;--muted:#707070;--line:#e7e7e7;--mark:#f0f0f0;--green:#C8F24D;--field:#f5f5f5;--press:#eeeeee;--accent:#303030;--on-green:#20240f;--danger:#b63f38;--error-bg:#fcf2f1;--shade:0 2px 8px rgba(0,0,0,.04)}
 html[data-theme="night"]{color-scheme:dark;--bg:#121212;--card:#1e1e1e;--ink:#eeeeee;--muted:#a4a4a4;--line:#333;--mark:#2b2b2b;--field:#282828;--press:#303030;--accent:#dedede;--danger:#f0a29a;--error-bg:#352725;--shade:none}
@@ -198,37 +198,37 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 <body>
 <header class="brand">
   <h1 class="logo"><img src="cloudzao-logo.png" alt="CLOUD ZAO" width="144" height="102"></h1>
-  <button type="button" id="theme" aria-label="切换外观"></button>
+  <button type="button" id="theme" aria-label="@@WEB_FILEMAN_SWITCH_THEME@@"></button>
 </header>
 <main>
 <div class="pathcard">
   <div class="pathhead"><nav id="crumb"></nav></div>
-  <div class="statusline"><span id="stat"></span><span id="storage" role="status" aria-live="polite">正在读取 SD 卡状态…</span></div>
+  <div class="statusline"><span id="stat"></span><span id="storage" role="status" aria-live="polite">@@WEB_FILEMAN_READING_SD_CARD_STATUS@@</span></div>
   <details class="hints" open>
-    <summary><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14c-.6.6-1.5 1.4-1.5 2.5h-4c0-1.1-.9-1.9-1.5-2.5z"/></svg>需注意上传的文件需放在指定目录下</summary>
+    <summary><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14c-.6.6-1.5 1.4-1.5 2.5h-4c0-1.1-.9-1.9-1.5-2.5z"/></svg>@@WEB_FILEMAN_UPLOAD_FILES_TO_THEIR_DESIGNATED_FOLDERS@@</summary>
     <div class="hintgrid">
-      <div class="hint"><span class="chip">书籍</span><span class="hintpath">metalio/e-ink/books</span></div>
-      <div class="hint"><span class="chip">壁纸</span><span class="hintpath">metalio/e-ink/wallpaper</span></div>
-      <div class="hint"><span class="chip">字体</span><span class="hintpath">metalio/e-ink/fonts</span></div>
-      <div class="hint"><span class="chip">待转换字体</span><span class="hintpath">metalio/e-ink/fonts_ttf</span></div>
+      <div class="hint"><span class="chip">@@WEB_FILEMAN_BOOKS@@</span><span class="hintpath">metalio/e-ink/books</span></div>
+      <div class="hint"><span class="chip">@@WEB_FILEMAN_WALLPAPERS@@</span><span class="hintpath">metalio/e-ink/wallpaper</span></div>
+      <div class="hint"><span class="chip">@@WEB_FILEMAN_FONTS@@</span><span class="hintpath">metalio/e-ink/fonts</span></div>
+      <div class="hint"><span class="chip">@@WEB_FILEMAN_FONTS_TO_CONVERT@@</span><span class="hintpath">metalio/e-ink/fonts_ttf</span></div>
     </div>
   </details>
-  <div class="autosw"><span>自动分类</span><button type="button" id="autoclass" role="switch" aria-checked="true" aria-label="自动分类"></button></div>
-  <p id="autoclass-note" class="autonote">开启后自动识别文件后缀，上传时自动保存到对应目录</p>
+  <div class="autosw"><span>@@WEB_FILEMAN_AUTO_SORT@@</span><button type="button" id="autoclass" role="switch" aria-checked="true" aria-label="@@WEB_FILEMAN_AUTO_SORT@@"></button></div>
+  <p id="autoclass-note" class="autonote">@@WEB_FILEMAN_DETECT_FILE_TYPES_AND_UPLOAD_THEM_TO_THEIR_DESIGNATED_FOLDERS@@</p>
 </div>
   <div id="list"></div>
   <p id="msg" class="notice" role="status" aria-live="polite"></p>
 </main>
 <div id="selbar" hidden>
-  <span id="selcount">已选 0 项</span>
-  <button type="button" id="sel-del">删除</button>
+  <span id="selcount">@@WEB_FILEMAN_SELECTED_0@@</span>
+  <button type="button" id="sel-del">@@WEB_FILEMAN_DELETE_2@@</button>
 </div>
 <div class="fabs">
-  <button type="button" id="upchip" hidden>上传</button>
-  <button type="button" id="refresh" aria-label="刷新">
+  <button type="button" id="upchip" hidden>@@WEB_FILEMAN_UPLOAD@@</button>
+  <button type="button" id="refresh" aria-label="@@WEB_FILEMAN_REFRESH@@">
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 12a8 8 0 1 1-2.2-5.5M20 4.5V9h-4.5"/></svg>
   </button>
-  <button type="button" id="add" aria-label="新建">+</button>
+  <button type="button" id="add" aria-label="@@WEB_FILEMAN_NEW@@">+</button>
 </div>
 <div id="sheet" hidden><div class="card" id="card"></div></div>
 <input id="file" type="file" multiple hidden>
@@ -270,9 +270,9 @@ const ICO = {
 };
 function enc(s) { return encodeURIComponent(s); }
 function nameError(name, dir) {
-  if (!name || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || name === "." || name === ".." || /[. ]$/.test(name)) return "文件名含无效字符";
-  if (new TextEncoder().encode(name).length > 246) return "文件名超过 246 字节，请缩短名称（中文通常占 3 字节）";
-  if (new TextEncoder().encode(childPath(dir,name)).length > 511) return "保存路径过长，请选择更浅的目录";
+  if (!name || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || name === "." || name === ".." || /[. ]$/.test(name)) return "@@WEB_FILEMAN_FILE_NAME_CONTAINS_INVALID_CHARACTERS@@";
+  if (new TextEncoder().encode(name).length > 246) return "@@WEB_FILEMAN_FILE_NAME_EXCEEDS_246_BYTES_SHORTEN_IT_A_CHINESE_CHARACTER_USUALL@@";
+  if (new TextEncoder().encode(childPath(dir,name)).length > 511) return "@@WEB_FILEMAN_SAVE_PATH_IS_TOO_LONG_CHOOSE_A_FOLDER_CLOSER_TO_THE_ROOT@@";
   return "";
 }
 function child(name) { return path === "/" ? "/" + name : path + "/" + name; }
@@ -286,9 +286,9 @@ function fmt(n) {
 function say(text, bad, pageOnly) {
   if (text && bad && !pageOnly && sheet.hidden) {
     sheetMode = "notice";
-    openCard('<h2 class="dialog-title" id="notice-title"></h2><p class="dialog-text" id="notice-text"></p><div class="dialog-actions"><button type="button" id="notice-ok">确定</button></div>');
+    openCard('<h2 class="dialog-title" id="notice-title"></h2><p class="dialog-text" id="notice-text"></p><div class="dialog-actions"><button type="button" id="notice-ok">@@WEB_FILEMAN_OK@@</button></div>');
     const lines = text.split("\n");
-    document.getElementById("notice-title").textContent = lines.length > 1 ? lines.shift() : "操作未完成";
+    document.getElementById("notice-title").textContent = lines.length > 1 ? lines.shift() : "@@WEB_FILEMAN_OPERATION_INCOMPLETE@@";
     document.getElementById("notice-text").textContent = lines.join("\n");
     document.getElementById("notice-ok").onclick = closeSheet;
     return;
@@ -304,7 +304,7 @@ function pickerError(boxId, buttonId, text, retry) {
   if (!box || !button) return;
   button.disabled = true;
   box.classList.remove("loading");
-  box.innerHTML = '<p class="notice bad">' + esc(text) + '</p><button type="button" class="op">重新加载</button>';
+  box.innerHTML = '<p class="notice bad">' + esc(text) + '</p><button type="button" class="op">@@WEB_FILEMAN_RELOAD@@</button>';
   box.querySelector("button").onclick = retry;
 }
 const ICON_HOME = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1Z"/></svg>';
@@ -313,7 +313,7 @@ function crumb() {
   el.replaceChildren();
   const root = document.createElement(path === "/" ? "span" : "a");
   root.className = "seg home";
-  root.setAttribute("aria-label", "根目录");
+  root.setAttribute("aria-label", "@@WEB_FILEMAN_ROOT_FOLDER@@");
   root.innerHTML = ICON_HOME;
   if (path !== "/") {
     root.href = "#";
@@ -359,7 +359,7 @@ function op(icon, label, id, danger) {
 function openAdd() {
   if (deleting) return;
   sheetMode = "add";
-  openCard('<div class="ops">' + op(ICO.up, "上传文件", "act-upload") + op(ICO.mk, "新建文件夹", "act-mkdir") + "</div>");
+  openCard('<div class="ops">' + op(ICO.up, "@@WEB_FILEMAN_UPLOAD_FILES@@", "act-upload") + op(ICO.mk, "@@WEB_FILEMAN_NEW_FOLDER@@", "act-mkdir") + "</div>");
   document.getElementById("act-upload").onclick = function () {
     if (autoClass) { closeSheet(); document.getElementById("file").click(); }
     else openUploadPick();
@@ -368,7 +368,7 @@ function openAdd() {
 }
 function openMkdir() {
   sheetMode = "mkdir";
-  openCard('<div class="stitle">新建文件夹</div><input class="field" id="folder-name" placeholder="文件夹名称" autocomplete="off"><div class="pair"><button type="button" id="mk-cancel">取消</button><button type="button" class="go" id="mk-ok" disabled>创建</button></div>');
+  openCard('<div class="stitle">@@WEB_FILEMAN_NEW_FOLDER@@</div><input class="field" id="folder-name" placeholder="@@WEB_FILEMAN_FOLDER_NAME@@" autocomplete="off"><div class="pair"><button type="button" id="mk-cancel">@@WEB_FILEMAN_CANCEL@@</button><button type="button" class="go" id="mk-ok" disabled>@@WEB_FILEMAN_CREATE@@</button></div>');
   const input = document.getElementById("folder-name");
   const ok = document.getElementById("mk-ok");
   input.oninput = function () { ok.disabled = !input.value.trim(); };
@@ -386,9 +386,9 @@ function openMkdir() {
 function openMenu(it, p) {
   if (deleting) return;
   sheetMode = "menu";
-  let html = '<div class="stitle">' + esc(it.name) + '</div><p class="detail">' + esc(p) + (it.dir ? " · 文件夹" : " · " + fmt(it.size || 0)) + '</p><div class="ops">';
-  if (!it.dir) html += op(ICO.dl, "下载", "m-dl");
-  html += op(ICO.ren, "重命名", "m-ren") + op(ICO.mv, "移动", "m-mv") + op(ICO.del, "删除", "m-del", true) + "</div>";
+  let html = '<div class="stitle">' + esc(it.name) + '</div><p class="detail">' + esc(p) + (it.dir ? " · @@WEB_FILEMAN_FOLDER@@" : " · " + fmt(it.size || 0)) + '</p><div class="ops">';
+  if (!it.dir) html += op(ICO.dl, "@@WEB_FILEMAN_DOWNLOAD@@", "m-dl");
+  html += op(ICO.ren, "@@WEB_FILEMAN_RENAME@@", "m-ren") + op(ICO.mv, "@@WEB_FILEMAN_MOVE@@", "m-mv") + op(ICO.del, "@@WEB_FILEMAN_DELETE_2@@", "m-del", true) + "</div>";
   openCard(html);
   const dl = document.getElementById("m-dl");
   if (dl) dl.onclick = function () {
@@ -401,7 +401,7 @@ function openMenu(it, p) {
 }
 function openRename(it, p) {
   sheetMode = "rename";
-  openCard('<div class="stitle">重命名</div><input class="field" id="new-name" autocomplete="off"><div class="pair"><button type="button" id="rn-cancel">取消</button><button type="button" class="go" id="rn-ok">重命名</button></div>');
+  openCard('<div class="stitle">@@WEB_FILEMAN_RENAME@@</div><input class="field" id="new-name" autocomplete="off"><div class="pair"><button type="button" id="rn-cancel">@@WEB_FILEMAN_CANCEL@@</button><button type="button" class="go" id="rn-ok">@@WEB_FILEMAN_RENAME@@</button></div>');
   const input = document.getElementById("new-name");
   const ok = document.getElementById("rn-ok");
   input.value = it.name;
@@ -433,7 +433,7 @@ async function openMove(it, p) {
 }
 async function paintMove() {
   if (sheetMode !== "move") return;
-  openCard('<div class="titleline"><span class="stitle">移动到</span><span class="aside" id="move-where"></span></div><div id="move-list" class="loading"><i class="ring"></i><span>载入中</span></div><div class="pair"><button type="button" id="mv-cancel">取消</button><button type="button" class="go" id="mv-ok">移动到此处</button></div>');
+  openCard('<div class="titleline"><span class="stitle">@@WEB_FILEMAN_MOVE_TO@@</span><span class="aside" id="move-where"></span></div><div id="move-list" class="loading"><i class="ring"></i><span>@@WEB_FILEMAN_LOADING@@</span></div><div class="pair"><button type="button" id="mv-cancel">@@WEB_FILEMAN_CANCEL@@</button><button type="button" class="go" id="mv-ok">@@WEB_FILEMAN_MOVE_HERE@@</button></div>');
   document.getElementById("mv-cancel").onclick = closeSheet;
   document.getElementById("move-where").textContent = moveAt;
   const ok = document.getElementById("mv-ok");
@@ -451,7 +451,7 @@ async function paintMove() {
     const r = await fetch("/api/files?path=" + enc(moveAt));
     if (!r.ok) throw Error(await r.text());
     data = await r.json();
-  } catch (e) { if (sheetMode === "move") pickerError("move-list", "mv-ok", e.message || "无法读取目录", paintMove); return; }
+  } catch (e) { if (sheetMode === "move") pickerError("move-list", "mv-ok", e.message || "@@WEB_FILEMAN_CANNOT_READ_FOLDER@@", paintMove); return; }
   if (sheetMode !== "move") return;
   ok.disabled = same;
   const box = document.getElementById("move-list");
@@ -462,7 +462,7 @@ async function paintMove() {
     const up = document.createElement("button");
     up.type = "button";
     up.className = "moverow";
-    up.innerHTML = ICON_UP + "<span>上级目录</span>";
+    up.innerHTML = ICON_UP + "<span>@@WEB_FILEMAN_PARENT_FOLDER@@</span>";
     up.onclick = function () { moveAt = parentOf(moveAt); paintMove(); };
     box.appendChild(up);
   }
@@ -486,7 +486,7 @@ function fillUploadCrumb(el) {
   const home = document.createElement("button");
   home.type = "button";
   home.className = "home";
-  home.setAttribute("aria-label", "根目录");
+  home.setAttribute("aria-label", "@@WEB_FILEMAN_ROOT_FOLDER@@");
   home.innerHTML = ICON_HOME;
   home.onclick = function () { if (uploadAt !== "/") { uploadAt = "/"; paintUploadPick(); } };
   el.appendChild(home);
@@ -507,7 +507,7 @@ function fillUploadCrumb(el) {
 }
 async function paintUploadPick() {
   if (sheetMode !== "updest") return;
-  openCard('<div class="savehead"><span class="stitle">保存到</span><nav id="up-where"></nav></div><div id="up-dirs" class="savebox loading"><i class="ring"></i><span>载入中</span></div><div class="pair"><button type="button" id="up-back">取消</button><button type="button" class="go" id="up-pick">选择文件</button></div>');
+  openCard('<div class="savehead"><span class="stitle">@@WEB_FILEMAN_SAVE_TO_2@@</span><nav id="up-where"></nav></div><div id="up-dirs" class="savebox loading"><i class="ring"></i><span>@@WEB_FILEMAN_LOADING@@</span></div><div class="pair"><button type="button" id="up-back">@@WEB_FILEMAN_CANCEL@@</button><button type="button" class="go" id="up-pick">@@WEB_FILEMAN_CHOOSE_FILES@@</button></div>');
   card.classList.add("savepick");
   document.getElementById("up-back").onclick = closeSheet;
   fillUploadCrumb(document.getElementById("up-where"));
@@ -518,7 +518,7 @@ async function paintUploadPick() {
     const r = await fetch("/api/files?path=" + enc(uploadAt));
     if (!r.ok) throw Error(await r.text());
     data = await r.json();
-  } catch (e) { if (sheetMode === "updest") pickerError("up-dirs", "up-pick", e.message || "无法读取目录", paintUploadPick); return; }
+  } catch (e) { if (sheetMode === "updest") pickerError("up-dirs", "up-pick", e.message || "@@WEB_FILEMAN_CANNOT_READ_FOLDER@@", paintUploadPick); return; }
   if (sheetMode !== "updest") return;
   document.getElementById("up-pick").disabled = false;
   const box = document.getElementById("up-dirs");
@@ -530,7 +530,7 @@ async function paintUploadPick() {
     const up = document.createElement("button");
     up.type = "button";
     up.className = "moverow";
-    up.innerHTML = ICON_UP + "<span>上级目录</span>";
+    up.innerHTML = ICON_UP + "<span>@@WEB_FILEMAN_PARENT_FOLDER@@</span>";
     up.onclick = function () { uploadAt = parentOf(uploadAt); paintUploadPick(); };
     box.appendChild(up);
   }
@@ -545,7 +545,7 @@ async function paintUploadPick() {
   if (!dirsOnly.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "已到底~";
+    empty.textContent = "@@WEB_FILEMAN_NO_MORE_FOLDERS@@";
     box.appendChild(empty);
   }
 }
@@ -556,10 +556,10 @@ async function act(url, fields) {
     const r = await fetch(url,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:body});
     if (!r.ok) throw Error(await r.text());
     await load();
-  } catch(e) { say(e.message || "操作失败，请刷新确认后重试",true); }
+  } catch(e) { say(e.message || "@@WEB_FILEMAN_OPERATION_FAILED_REFRESH_TO_CHECK_THEN_RETRY@@",true); }
 }
 function downloadFile(p) {
-  if (pumping) { say("上传期间暂不支持下载，请完成后重试", true); return; }
+  if (pumping) { say("@@WEB_FILEMAN_WAIT_FOR_THE_UPLOAD_TO_FINISH_BEFORE_DOWNLOADING@@", true); return; }
   location.href = "/download?path=" + enc(p);
 }
 function addRow(box, it, up) {
@@ -590,7 +590,7 @@ function addRow(box, it, up) {
   meta.className = "meta";
   const name = document.createElement("div");
   name.className = "name";
-  name.textContent = up ? "上级目录" : it.name;
+  name.textContent = up ? "@@WEB_FILEMAN_PARENT_FOLDER@@" : it.name;
   name.title = it.name;
   meta.appendChild(name);
   const size = document.createElement("div");
@@ -623,7 +623,7 @@ function paintSelect() {
   document.body.classList.toggle("picking", selectMode);
   const bar = document.getElementById("selbar");
   bar.hidden = !selectMode;
-  document.getElementById("selcount").textContent = "已选 " + selected.size + " 项";
+  document.getElementById("selcount").textContent = "@@WEB_FILEMAN_SELECTED@@" + selected.size + "@@WEB_FILEMAN_ITEMS@@";
   document.getElementById("sel-del").disabled = selected.size === 0;
 }
 function renderList() {
@@ -637,7 +637,7 @@ function renderList() {
   if (!lastItems.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "当前为空目录";
+    empty.textContent = "@@WEB_FILEMAN_THIS_FOLDER_IS_EMPTY@@";
     box.appendChild(empty);
   }
   paintSelect();
@@ -660,7 +660,7 @@ function showLoading() {
   box.replaceChildren();
   const el = document.createElement("div");
   el.className = "loading";
-  el.innerHTML = '<i class="ring"></i><span>载入中</span>';
+  el.innerHTML = '<i class="ring"></i><span>@@WEB_FILEMAN_LOADING@@</span>';
   box.appendChild(el);
 }
 function loadDone() {
@@ -673,8 +673,8 @@ async function refreshStorage() {
     const r = await fetch("/api/storage");
     if (!r.ok) throw Error(await r.text());
     const d = await r.json();
-    el.textContent = d.mounted ? "SD 卡剩余 " + fmt(d.free) + " / " + fmt(d.total) : "未检测到 SD 卡，请插卡后刷新";
-  } catch(e) { el.textContent = "SD 卡状态读取失败：" + (e.message || "请重试"); }
+    el.textContent = d.mounted ? "@@WEB_FILEMAN_SD_CARD_FREE@@" + fmt(d.free) + " / " + fmt(d.total) : "@@WEB_FILEMAN_NO_SD_CARD_INSERT_ONE_AND_REFRESH@@";
+  } catch(e) { el.textContent = "@@WEB_FILEMAN_CANNOT_READ_SD_CARD_STATUS@@" + (e.message || "@@WEB_FILEMAN_TRY_AGAIN@@"); }
 }
 async function load() {
   if (busy) { reloadPending = true; return; }
@@ -691,16 +691,16 @@ async function load() {
     data = await r.json();
   } catch (e) {
     document.getElementById("stat").textContent = "";
-    document.getElementById("list").innerHTML = '<div class="empty">目录未能加载，请刷新重试</div>';
+    document.getElementById("list").innerHTML = '<div class="empty">@@WEB_FILEMAN_CANNOT_LOAD_FOLDER_REFRESH_TO_RETRY@@</div>';
     loadDone();
     return;
   }
   const items = data.items || [];
   lastItems = items;
   const dirs = items.filter(function (it) { return it.dir; }).length;
-  document.getElementById("stat").textContent = dirs + " 个文件夹，" + (items.length - dirs) + " 个文件";
+  document.getElementById("stat").textContent = dirs + "@@WEB_FILEMAN_FOLDERS@@" + (items.length - dirs) + "@@WEB_FILEMAN_FILES@@";
   renderList();
-  if (data.truncated) say("只列出前 " + items.length + " 项", false, true);
+  if (data.truncated) say("@@WEB_FILEMAN_SHOWING_THE_FIRST@@" + items.length + "@@WEB_FILEMAN_ITEMS@@", false, true);
   loadDone();
 }
 function go(p) {
@@ -716,26 +716,26 @@ window.addEventListener("popstate", function () {
   load();
 });
 function labelOf(job) {
-  if (job.status === "saving") return "设备保存中";
-  if (job.status === "wait") return "等待中";
-  if (job.status === "done") return "已完成";
-  if (job.status === "cancel") return "已取消";
-  return job.err || "失败";
+  if (job.status === "saving") return "@@WEB_FILEMAN_SAVING_ON_DEVICE@@";
+  if (job.status === "wait") return "@@WEB_FILEMAN_WAITING@@";
+  if (job.status === "done") return "@@WEB_FILEMAN_COMPLETED@@";
+  if (job.status === "cancel") return "@@WEB_FILEMAN_CANCELLED@@";
+  return job.err || "@@WEB_FILEMAN_FAILED@@";
 }
 function updateChip() {
   const chip = document.getElementById("upchip");
   chip.hidden = queue.length === 0 && conflicts.length === 0;
   if (chip.hidden) return;
-  if (conflicts.length) { chip.textContent = "同名文件 · " + conflicts.length; return; }
+  if (conflicts.length) { chip.textContent = "@@WEB_FILEMAN_NAME_CONFLICTS@@" + conflicts.length; return; }
   const done = queue.filter(j => j.status === "done").length;
-  chip.textContent = pumping ? done + "/" + queue.length : "上传记录 " + queue.length;
+  chip.textContent = pumping ? done + "/" + queue.length : "@@WEB_FILEMAN_UPLOAD_HISTORY@@" + queue.length;
 }
 function paintUploads() {
   updateChip();
   if (sheetMode !== "upload") return;
   sheet.hidden = false;
   if (!document.getElementById("up-rows")) {
-    openCard('<div class="upload-head"><div class="titleline"><span class="stitle">上传</span><span class="aside" id="up-summary"></span></div><p id="up-note" class="detail"></p></div><div id="up-rows"></div><div id="up-controls"><button type="button" class="ulink" id="up-all">取消剩余上传</button><button type="button" class="ulink" id="up-clear">清除记录</button></div>');
+    openCard('<div class="upload-head"><div class="titleline"><span class="stitle">@@WEB_FILEMAN_UPLOAD@@</span><span class="aside" id="up-summary"></span></div><p id="up-note" class="detail"></p></div><div id="up-rows"></div><div id="up-controls"><button type="button" class="ulink" id="up-all">@@WEB_FILEMAN_CANCEL_REMAINING_UPLOADS@@</button><button type="button" class="ulink" id="up-clear">@@WEB_FILEMAN_CLEAR_HISTORY@@</button></div>');
     document.getElementById("up-all").onclick = function () { queue.forEach(cancelJob); paintUploads(); };
     document.getElementById("up-clear").onclick = function () {
       if (checkingSpace || enqueuing || conflicts.length) return;
@@ -751,14 +751,14 @@ function paintUploads() {
   }
   const counts = {done:0,fail:0,cancel:0};
   queue.forEach(j => { if (Object.hasOwn(counts,j.status)) counts[j.status]++; });
-  document.getElementById("up-summary").textContent = "完成 " + counts.done + " · 失败 " + counts.fail + " · 取消 " + counts.cancel;
-  document.getElementById("up-note").textContent = queue.some(j => j.status === "saving") ? "当前文件正在设备保存，无法取消；可取消后续等待任务。" : "依次上传并保存，传输期间请保持页面在前台。";
+  document.getElementById("up-summary").textContent = "@@WEB_FILEMAN_COMPLETED_2@@" + counts.done + "@@WEB_FILEMAN_FAILED_2@@" + counts.fail + "@@WEB_FILEMAN_CANCELLED_2@@" + counts.cancel;
+  document.getElementById("up-note").textContent = queue.some(j => j.status === "saving") ? "@@WEB_FILEMAN_THE_CURRENT_FILE_IS_BEING_SAVED_AND_CANNOT_BE_CANCELLED_QUEUED_UP@@" : "@@WEB_FILEMAN_FILES_UPLOAD_AND_SAVE_IN_ORDER_KEEP_THIS_PAGE_IN_THE_FOREGROUND@@";
   const rows = document.getElementById("up-rows");
   queue.forEach(function (j) {
     let row = document.getElementById("job-" + j.id);
     if (!row) {
       row = document.createElement("div"); row.className = "ufile"; row.id = "job-" + j.id;
-      row.innerHTML = '<div class="job-heading"><div class="nm">' + esc(j.name) + '</div><span class="job-size">' + fmt(j.file.size) + '</span></div><div class="job-main"><div class="job-info"><p class="detail job-path">保存到：' + esc(childPath(j.dest,j.name)) + '</p></div><div class="job-progress"><div class="chips"><span class="chip job-state"></span><span class="chip job-speed"></span></div><button type="button" class="job-action"></button></div></div><p class="job-progress-note" role="status" hidden>设备进度暂不可用，正在重试…</p><div class="ubar"><i></i></div><p class="notice bad job-error" hidden></p>';
+      row.innerHTML = '<div class="job-heading"><div class="nm">' + esc(j.name) + '</div><span class="job-size">' + fmt(j.file.size) + '</span></div><div class="job-main"><div class="job-info"><p class="detail job-path">@@WEB_FILEMAN_SAVE_TO@@' + esc(childPath(j.dest,j.name)) + '</p></div><div class="job-progress"><div class="chips"><span class="chip job-state"></span><span class="chip job-speed"></span></div><button type="button" class="job-action"></button></div></div><p class="job-progress-note" role="status" hidden>@@WEB_FILEMAN_DEVICE_PROGRESS_UNAVAILABLE_RETRYING@@</p><div class="ubar"><i></i></div><p class="notice bad job-error" hidden></p>';
       rows.prepend(row);
       row.querySelector("button").onclick = async function () {
         if (j.status === "fail") {
@@ -767,7 +767,7 @@ function paintUploads() {
           try {
             await requireSpace(j.file.size);
             j.status = "wait"; j.loaded = 0; j.err = "";
-          } catch(e) { j.err = e.message || "容量校验失败，请重试"; }
+          } catch(e) { j.err = e.message || "@@WEB_FILEMAN_CAPACITY_CHECK_FAILED_TRY_AGAIN@@"; }
           finally { checkingSpace = false; }
           paintUploads(); pump();
         } else { cancelJob(j); paintUploads(); }
@@ -777,12 +777,12 @@ function paintUploads() {
     row.dataset.status = j.status;
     const sending = j.status === "up", waiting = j.status === "wait";
     const pct = j.status === "saving" || j.status === "done" ? 100 : j.total ? Math.min(100,Math.round(j.loaded/j.total*100)) : 0;
-    row.querySelector(".job-state").textContent = sending ? j.cancelling ? "取消中" : j.noProgress ? "上传中" : pct + "%" : j.status === "fail" ? "上传失败" : labelOf(j);
+    row.querySelector(".job-state").textContent = sending ? j.cancelling ? "@@WEB_FILEMAN_CANCELLING@@" : j.noProgress ? "@@WEB_FILEMAN_UPLOADING@@" : pct + "%" : j.status === "fail" ? "@@WEB_FILEMAN_UPLOAD_FAILED@@" : labelOf(j);
     const speed = row.querySelector(".job-speed"); speed.hidden = !sending || j.noProgress;
     speed.textContent = fmt(Math.round(j.speed || 0)) + "/s";
     const action = row.querySelector("button");
     action.hidden = !j.dest || (!sending && !waiting && j.status !== "fail");
-    action.textContent = j.status === "fail" ? "重试" : "取消";
+    action.textContent = j.status === "fail" ? "@@WEB_FILEMAN_RETRY@@" : "@@WEB_FILEMAN_CANCEL@@";
     action.disabled = j.cancelling || j.status === "fail" && (checkingSpace || enqueuing || deleting || conflicts.length > 0);
     row.querySelector(".job-progress-note").hidden = !sending || !j.noProgress;
     row.querySelector(".ubar").hidden = sending ? !!j.noProgress : j.status !== "saving";
@@ -804,14 +804,14 @@ async function requireSpace(bytes, exclude) {
     if (!r.ok) throw Error(await r.text());
     d = await r.json();
   } catch (e) {
-    if (controller.signal.aborted) throw Error("容量检查超时，请确认已连接设备热点或传输页所示 WIFI 后重试");
-    if (e instanceof TypeError) throw Error("无法连接设备，请确认已连接设备热点或传输页所示 WIFI 后重试");
+    if (controller.signal.aborted) throw Error("@@WEB_FILEMAN_CAPACITY_CHECK_TIMED_OUT_CONNECT_TO_THE_DEVICE_HOTSPOT_OR_THE_WI@@");
+    if (e instanceof TypeError) throw Error("@@WEB_FILEMAN_CANNOT_CONNECT_TO_THE_DEVICE_CONNECT_TO_ITS_HOTSPOT_OR_THE_WI_FI@@");
     throw e;
   } finally { clearTimeout(timer); }
-  if (!d.mounted) throw Error("未检测到 SD 卡，请插卡后重试");
-  if (!Number.isFinite(d.free) || d.free < 0) throw Error("剩余容量读取失败，请重试");
+  if (!d.mounted) throw Error("@@WEB_FILEMAN_NO_SD_CARD_INSERT_ONE_AND_RETRY@@");
+  if (!Number.isFinite(d.free) || d.free < 0) throw Error("@@WEB_FILEMAN_CANNOT_READ_FREE_SPACE_TRY_AGAIN@@");
   const reserved = queue.filter(j => j !== exclude && (j.status === "wait" || j.status === "up" || j.status === "saving")).reduce((n,j) => n + j.file.size, 0);
-  if (bytes + reserved > d.free) throw Error("SD 卡空间不足\n所选文件：" + fmt(bytes) + "，队列预留：" + fmt(reserved) + "，剩余：" + fmt(d.free) + "。本次未开始上传，请减少文件或清理空间。");
+  if (bytes + reserved > d.free) throw Error("@@WEB_FILEMAN_NOT_ENOUGH_SD_CARD_SPACE_NSELECTED_FILES@@" + fmt(bytes) + "@@WEB_FILEMAN_RESERVED_FOR_QUEUE@@" + fmt(reserved) + "@@WEB_FILEMAN_FREE@@" + fmt(d.free) + "@@WEB_FILEMAN_UPLOAD_HAS_NOT_STARTED_SELECT_FEWER_FILES_OR_FREE_UP_SPACE@@");
 }
 function cancelJob(job) {
   if (job.status === "wait") job.status = "cancel";
@@ -835,7 +835,7 @@ function websocketUpload(job) {
     let last = 0, lastTime = performance.now(), lastPaint = 0, timer, heartbeat, awaitingPong = false;
     function armTimeout() {
       clearTimeout(timer);
-      timer = setTimeout(function () { finish("上传超时，保存结果未知，请重新连接后刷新目录确认"); }, 120000);
+      timer = setTimeout(function () { finish("@@WEB_FILEMAN_UPLOAD_TIMED_OUT_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH_THE@@"); }, 120000);
     }
     function finish(error) {
       if (settled) return;
@@ -850,7 +850,7 @@ function websocketUpload(job) {
     }
     async function sendFile() {
       try {
-        // 聚合压缩器的小段输出，凑满一块或到流尾才发送。
+        // 聚合压缩器的小段输出，凑满一块或到流尾才发送@@WEB_FILEMAN_TEXT@@
         while (!settled && !job.cancelling) {
           if (filled === chunk || eof) {
             if (filled) {
@@ -880,7 +880,7 @@ function websocketUpload(job) {
           ws.send(JSON.stringify({op:"finish", id:id}));
         }
       } catch (error) {
-        finish("上传连接中断，保存结果未知，请重新连接后刷新目录确认");
+        finish("@@WEB_FILEMAN_UPLOAD_DISCONNECTED_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH@@");
       }
     }
     job.stop = function () {
@@ -888,7 +888,7 @@ function websocketUpload(job) {
       job.cancelling = true;
       if (reader) reader.cancel().catch(function () {});
       paintUploads();
-      // 开始请求先入队，取消命令随后处理；不会再发送新的文件块。
+      // 开始请求先入队，@@WEB_FILEMAN_CANCEL@@命令随后处理；不会再发送新的文件块@@WEB_FILEMAN_TEXT@@
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({op:"cancel", id:id}));
     };
     ws.onopen = function () {
@@ -901,25 +901,25 @@ function websocketUpload(job) {
       try {
         const p = JSON.parse(event.data);
         if (p.event === "pong") { awaitingPong = false; return; }
-        if (p.event === "error") { finish(p.error || "无法开始上传"); return; }
+        if (p.event === "error") { finish(p.error || "@@WEB_FILEMAN_CANNOT_START_UPLOAD@@"); return; }
         if (p.id !== id || !["ready", "progress"].includes(p.event) ||
             !["receiving", "saving", "done", "failed", "cancelled"].includes(p.state) ||
             ![p.total, p.received, p.written].every(Number.isSafeInteger) || p.total !== job.total ||
             p.received < job.loaded || p.written < 0 || p.written > p.received || p.received > job.total ||
             !Number.isSafeInteger(p.wire) || p.wire < acknowledged || p.wire > offset ||
-            typeof p.active !== "boolean") throw Error("设备上传进度数据无效");
+            typeof p.active !== "boolean") throw Error("@@WEB_FILEMAN_INVALID_DEVICE_UPLOAD_PROGRESS@@");
         if (p.event === "ready") {
           if (p.encoding !== encoding || ready || p.state !== "receiving" || !p.active || p.received !== 0 ||
-              !Number.isSafeInteger(p.chunk) || p.chunk < 1 || p.chunk > 4096) throw Error("设备上传分块无效");
+              !Number.isSafeInteger(p.chunk) || p.chunk < 1 || p.chunk > 4096) throw Error("@@WEB_FILEMAN_INVALID_DEVICE_UPLOAD_CHUNK@@");
           chunk = p.chunk; ready = true;
           packet = new Uint8Array(chunk);
           heartbeat = setInterval(function () {
             if (settled || finishing || job.cancelling) return;
-            if (awaitingPong) { finish("心跳超时，保存结果未知，请重新连接后刷新目录确认"); return; }
+            if (awaitingPong) { finish("@@WEB_FILEMAN_HEARTBEAT_TIMED_OUT_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH@@"); return; }
             try {
               awaitingPong = true;
               ws.send(JSON.stringify({op:"ping", id:id}));
-            } catch (error) { finish("上传连接中断，保存结果未知，请重新连接后刷新目录确认"); }
+            } catch (error) { finish("@@WEB_FILEMAN_UPLOAD_DISCONNECTED_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH@@"); }
           }, 60000);
           let sourceOffset = 0;
           const source = new ReadableStream({
@@ -947,13 +947,13 @@ function websocketUpload(job) {
         if (!p.active) {
           if (p.state === "done" && p.written === job.total) { finish(); return; }
           if (p.state === "cancelled") { job.status = "cancel"; finish("cancel"); return; }
-          finish(p.error || "上传失败"); return;
+          finish(p.error || "@@WEB_FILEMAN_UPLOAD_FAILED@@"); return;
         }
         if (p.event === "ready") sendFile();
-      } catch (error) { finish(error.message || "设备响应无效，请刷新目录确认结果"); }
+      } catch (error) { finish(error.message || "@@WEB_FILEMAN_INVALID_DEVICE_RESPONSE_REFRESH_THE_FOLDER_TO_CHECK_THE_RESULT@@"); }
     };
-    ws.onerror = function () { finish("上传连接失败，请检查热点连接后重试"); };
-    ws.onclose = function () { finish("上传连接中断，保存结果未知，请重新连接后刷新目录确认"); };
+    ws.onerror = function () { finish("@@WEB_FILEMAN_UPLOAD_CONNECTION_FAILED_CHECK_THE_HOTSPOT_CONNECTION_AND_RETRY@@"); };
+    ws.onclose = function () { finish("@@WEB_FILEMAN_UPLOAD_DISCONNECTED_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH@@"); };
     armTimeout();
   });
 }
@@ -980,7 +980,7 @@ async function pump() {
       } catch (e) {
         if (job.status !== "cancel") {
           job.status = "fail";
-          job.err = (e && e.message) || "上传失败";
+          job.err = (e && e.message) || "@@WEB_FILEMAN_UPLOAD_FAILED@@";
         }
       }
       paintUploads();
@@ -1023,7 +1023,7 @@ function applyConflict(kind, all) {
     if (kind !== "skip") {
       const name = kind === "rename" ? numberedName(item.file.name,item.dest) : item.file.name;
       const error = nameError(name,item.dest);
-      if (error) { paintConflict(); say(error + "，请跳过或取消后缩短文件名。",true); return; }
+      if (error) { paintConflict(); say(error + "@@WEB_FILEMAN_SKIP_THIS_FILE_OR_CANCEL_AND_SHORTEN_ITS_NAME@@",true); return; }
       takenNames.add(nameKey(item.dest,name));
       pushJob(item.file,name,kind === "replace",item.dest);
     }
@@ -1039,17 +1039,17 @@ function paintConflict() {
   const next = numberedName(item.file.name, item.dest);
   const rest = conflicts.length - 1;
   const choices = [
-    ["rename", "保留两份", "新文件将保存为 " + next],
-    ["replace", "替换原文件", "新文件保存成功后替换原文件"],
-    ["skip", "跳过此文件", "保留设备上的原文件，不上传此文件"]
+    ["rename", "@@WEB_FILEMAN_KEEP_BOTH@@", "@@WEB_FILEMAN_NEW_FILE_WILL_BE_SAVED_AS@@" + next],
+    ["replace", "@@WEB_FILEMAN_REPLACE_ORIGINAL@@", "@@WEB_FILEMAN_REPLACE_THE_ORIGINAL_AFTER_THE_NEW_FILE_IS_SAVED_SUCCESSFULLY@@"],
+    ["skip", "@@WEB_FILEMAN_SKIP_FILE@@", "@@WEB_FILEMAN_KEEP_THE_ORIGINAL_ON_THE_DEVICE_AND_SKIP_THIS_UPLOAD@@"]
   ];
-  openCard('<div class="conflict-head"><div class="stitle">同名文件 <span class="detail">待处理 ' + conflicts.length + ' 项</span></div><button type="button" class="conflict-close" id="c-close" aria-label="收起同名文件处理">×</button></div>' +
-    '<div class="conflict-file">' + esc(item.file.name) + '<div class="detail">此位置已有同名项目 · ' + esc(item.dest) + '</div></div>' +
-    '<fieldset class="conflict-options" aria-label="同名文件处理方式">' + choices.map(function (choice) {
+  openCard('<div class="conflict-head"><div class="stitle">@@WEB_FILEMAN_NAME_CONFLICTS_2@@<span class="detail">@@WEB_FILEMAN_PENDING@@' + conflicts.length + '@@WEB_FILEMAN_ITEMS@@</span></div><button type="button" class="conflict-close" id="c-close" aria-label="@@WEB_FILEMAN_COLLAPSE_NAME_CONFLICTS@@">×</button></div>' +
+    '<div class="conflict-file">' + esc(item.file.name) + '<div class="detail">@@WEB_FILEMAN_AN_ITEM_WITH_THIS_NAME_ALREADY_EXISTS_HERE@@' + esc(item.dest) + '</div></div>' +
+    '<fieldset class="conflict-options" aria-label="@@WEB_FILEMAN_HOW_TO_HANDLE_NAME_CONFLICTS@@">' + choices.map(function (choice) {
       return '<label class="conflict-choice"><input type="radio" name="conflict-choice" value="' + choice[0] + '"' + (conflictChoice === choice[0] ? ' checked' : '') + '><span><strong>' + choice[1] + '</strong><span class="detail">' + esc(choice[2]) + '</span></span></label>';
     }).join('') + '</fieldset>' +
-    (rest ? '<label class="conflict-all"><input type="checkbox" id="c-all"' + (conflictApplyAll ? ' checked' : '') + '>也应用于其余 ' + rest + ' 个同名文件</label>' : '') +
-    '<div class="conflict-footer"><div class="pair"><button type="button" id="c-cancel">取消本次添加</button><button type="button" class="go" id="c-apply">继续</button></div></div>');
+    (rest ? '<label class="conflict-all"><input type="checkbox" id="c-all"' + (conflictApplyAll ? ' checked' : '') + '>@@WEB_FILEMAN_ALSO_APPLY_TO_THE_REMAINING@@' + rest + '@@WEB_FILEMAN_CONFLICTING_FILES@@</label>' : '') +
+    '<div class="conflict-footer"><div class="pair"><button type="button" id="c-cancel">@@WEB_FILEMAN_CANCEL_THIS_BATCH@@</button><button type="button" class="go" id="c-apply">@@WEB_FILEMAN_CONTINUE@@</button></div></div>');
   document.getElementById("c-close").onclick = closeSheet;
   card.querySelectorAll('[name="conflict-choice"]').forEach(function (input) {
     input.onchange = function () { conflictChoice = input.value; };
@@ -1082,7 +1082,7 @@ function setAutoClass(on) {
   try { localStorage.setItem("fileman-autoclass", autoClass ? "1" : "0"); } catch (e) {}
 }
 async function enqueue(files) {
-  if (deleting || enqueuing || checkingSpace || conflicts.length) { say("请先完成当前操作", true); return; }
+  if (deleting || enqueuing || checkingSpace || conflicts.length) { say("@@WEB_FILEMAN_FINISH_THE_CURRENT_OPERATION_FIRST@@", true); return; }
   enqueuing = true;
   try {
     const skipped = [];
@@ -1100,13 +1100,13 @@ async function enqueue(files) {
     skipped.forEach(function (file) {
       const job = pushJob(file, file.name, false, "");
       job.status = "fail";
-      job.err = "文件类型不支持，此文件无法进行分类";
+      job.err = "@@WEB_FILEMAN_UNSUPPORTED_FILE_TYPE_CANNOT_AUTO_SORT_THIS_FILE@@";
     });
     takenNames = new Set(queue.filter(j => j.dest && j.status !== "cancel").map(j => nameKey(j.dest,j.name)));
     const dests = Object.keys(groups);
     if (!dests.length) { finishConflicts(); return; }
     const bytes = Object.values(groups).flat().reduce((n,listFile) => n + listFile.size,0);
-    try { await requireSpace(bytes); } catch(e) { say(e.message || "容量校验失败",true); return; }
+    try { await requireSpace(bytes); } catch(e) { say(e.message || "@@WEB_FILEMAN_CAPACITY_CHECK_FAILED@@",true); return; }
     const listings = {};
     for (let i = 0; i < dests.length; i++) {
       const dest = dests[i];
@@ -1115,10 +1115,10 @@ async function enqueue(files) {
         const r = await fetch("/api/files?path=" + enc(dest));
         if (!r.ok) { say(await r.text(), true); return; }
         const data = await r.json();
-        if (data.truncated) throw Error("目录列表不完整，请更换目录后重试");
+        if (data.truncated) throw Error("@@WEB_FILEMAN_FOLDER_LISTING_IS_INCOMPLETE_CHOOSE_ANOTHER_FOLDER_AND_RETRY@@");
         names = new Set((data.items || []).map(function (it) { return it.name; }));
       } catch (e) {
-        say(e.message || "无法读取目录", true);
+        say(e.message || "@@WEB_FILEMAN_CANNOT_READ_FOLDER@@", true);
         return;
       }
       listings[dest] = names;
@@ -1144,14 +1144,14 @@ async function enqueue(files) {
 function askDeleteSelected() { confirmDelete(Array.from(selected)); }
 function confirmDelete(paths) {
   if (!paths.length || deleting) return;
-  if (enqueuing || checkingSpace || conflicts.length) { say("请先完成文件选择或冲突处理",true); return; }
+  if (enqueuing || checkingSpace || conflicts.length) { say("@@WEB_FILEMAN_FINISH_CHOOSING_FILES_OR_RESOLVING_NAME_CONFLICTS_FIRST@@",true); return; }
   sheetMode = "delete";
-  openCard('<div class="delete-box"><h2 class="dialog-title" id="delete-title">删除 ' + paths.length + ' 项？</h2><div class="dialog-text"><div class="delete-paths">' + paths.map(p => {
+  openCard('<div class="delete-box"><h2 class="dialog-title" id="delete-title">@@WEB_FILEMAN_DELETE@@' + paths.length + '@@WEB_FILEMAN_ITEMS_2@@</h2><div class="dialog-text"><div class="delete-paths">' + paths.map(p => {
     const name = p.slice(p.lastIndexOf("/") + 1);
     const chars = Array.from(name), dot = name.lastIndexOf(".");
     const keep = dot > 0 ? Math.min(12, Math.max(8, Array.from(name.slice(dot)).length)) : 8;
-    return '<div class="delete-item" title="' + esc(p) + '"><button type="button" class="delete-name" aria-expanded="false"><span class="delete-start">' + esc(chars.slice(0, -keep).join("")) + '</span><span class="delete-end">' + esc(chars.slice(-keep).join("")) + '</span></button><button type="button" class="delete-remove" aria-label="取消选中 ' + esc(name) + '"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>';
-  }).join("") + '</div><p class="delete-warning">文件夹及全部子项将一并删除，无法恢复。中途失败时，已删除内容无法撤销。</p></div></div><div class="dialog-actions"><button type="button" class="secondary" id="del-cancel">取消</button><button type="button" class="danger" id="del-ok">删除</button></div>');
+    return '<div class="delete-item" title="' + esc(p) + '"><button type="button" class="delete-name" aria-expanded="false"><span class="delete-start">' + esc(chars.slice(0, -keep).join("")) + '</span><span class="delete-end">' + esc(chars.slice(-keep).join("")) + '</span></button><button type="button" class="delete-remove" aria-label="@@WEB_FILEMAN_DESELECT@@' + esc(name) + '"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>';
+  }).join("") + '</div><p class="delete-warning">@@WEB_FILEMAN_FOLDERS_AND_ALL_THEIR_CONTENTS_WILL_BE_PERMANENTLY_DELETED_IF_DEL@@</p></div></div><div class="dialog-actions"><button type="button" class="secondary" id="del-cancel">@@WEB_FILEMAN_CANCEL@@</button><button type="button" class="danger" id="del-ok">@@WEB_FILEMAN_DELETE_2@@</button></div>');
   card.querySelectorAll(".delete-name").forEach(function (button) {
     button.onclick = function () {
       const expanded = button.parentElement.classList.toggle("expanded");
@@ -1164,7 +1164,7 @@ function confirmDelete(paths) {
       paths = paths.filter(item => item !== p);
       selected.delete(p);
       button.parentElement.remove();
-      document.getElementById("delete-title").textContent = "删除 " + paths.length + " 项？";
+      document.getElementById("delete-title").textContent = "@@WEB_FILEMAN_DELETE@@" + paths.length + "@@WEB_FILEMAN_ITEMS_2@@";
       if (!paths.length) {
         closeSheet();
         if (!selected.size) selectMode = false;
@@ -1179,25 +1179,25 @@ function confirmDelete(paths) {
     let deleted = 0, error = "", finished = 0, unknown = false;
     try {
       for (const p of paths) {
-        openCard('<div class="delete-box"><h2 class="dialog-title">正在删除</h2><div class="dialog-text"><div class="loading" role="status" aria-live="polite"><i class="ring" aria-hidden="true"></i><span>处理所选项目 ' + (finished+1) + ' / ' + paths.length + '</span><p class="detail">' + esc(p) + '</p></div><p class="delete-warning">请保持页面在前台，删除期间请勿断开设备。</p></div></div>');
+        openCard('<div class="delete-box"><h2 class="dialog-title">@@WEB_FILEMAN_DELETING@@</h2><div class="dialog-text"><div class="loading" role="status" aria-live="polite"><i class="ring" aria-hidden="true"></i><span>@@WEB_FILEMAN_PROCESSING_SELECTED_ITEM@@' + (finished+1) + ' / ' + paths.length + '</span><p class="detail">' + esc(p) + '</p></div><p class="delete-warning">@@WEB_FILEMAN_KEEP_THIS_PAGE_IN_THE_FOREGROUND_AND_STAY_CONNECTED_DURING_DELETI@@</p></div></div>');
         unknown = true;
         const r = await fetch("/delete", {method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"path="+enc(p)+"&recursive=1"});
         if (!r.ok) throw Error(await r.text());
         const result = await r.json();
         unknown = false;
         deleted += result.deleted || 0;
-        if (result.error || result.remaining) throw Error(result.error || "部分项目未删除");
+        if (result.error || result.remaining) throw Error(result.error || "@@WEB_FILEMAN_SOME_ITEMS_WERE_NOT_DELETED@@");
         finished++;
       }
     } catch(e) {
-      error = e.message || "操作失败";
-      if (unknown) error += "。当前操作结果未知，请刷新确认。";
+      error = e.message || "@@WEB_FILEMAN_OPERATION_FAILED@@";
+      if (unknown) error += "@@WEB_FILEMAN_THE_RESULT_IS_UNKNOWN_REFRESH_TO_CHECK@@";
     }
     finally { deleting = false; }
     selectMode = false; selected.clear(); paintSelect();
     await load();
     sheetMode = "delete-result";
-    openCard('<div class="delete-box"><h2 class="dialog-title">' + (error ? "删除未全部完成" : "删除完成") + '</h2><div class="dialog-text">已删除 ' + deleted + ' 个文件或文件夹，已处理 ' + finished + ' / ' + paths.length + '。' + (error ? '<p class="delete-error">' + esc(error) + '</p>' : '') + '</div></div><div class="dialog-actions"><button type="button" id="del-close">确定</button></div>');
+    openCard('<div class="delete-box"><h2 class="dialog-title">' + (error ? "@@WEB_FILEMAN_DELETION_INCOMPLETE@@" : "@@WEB_FILEMAN_DELETION_COMPLETE@@") + '</h2><div class="dialog-text">@@WEB_FILEMAN_DELETED@@' + deleted + '@@WEB_FILEMAN_FILES_OR_FOLDERS_PROCESSED@@' + finished + ' / ' + paths.length + '@@WEB_FILEMAN_TEXT@@' + (error ? '<p class="delete-error">' + esc(error) + '</p>' : '') + '</div></div><div class="dialog-actions"><button type="button" id="del-close">@@WEB_FILEMAN_OK@@</button></div>');
     document.getElementById("del-close").onclick = closeSheet;
   };
 }

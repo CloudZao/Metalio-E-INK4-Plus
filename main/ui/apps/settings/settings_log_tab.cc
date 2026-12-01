@@ -41,10 +41,6 @@ static UiPageLifecycle s_page;
 static std::shared_ptr<SettingsLogMetadata> s_metadata;
 static uint32_t s_last_metadata = 0;
 
-static const char* LogText(const char* zh, const char* en) {
-    return std::strcmp(LangCode, "zh-CN") == 0 ? zh : en;
-}
-
 static void PollLogMetadata() {
     if (s_metadata && s_metadata->done.load(std::memory_order_acquire)) {
         char count[32];
@@ -159,14 +155,14 @@ void SettingsLogTab_Build(lv_obj_t* page) {
 
     s_last_metadata = 0;
     s_page.Bind(page, {PollLogMetadata, nullptr, SettingsLogTab_Reset, 200}, true);
-    auto* section = SettingsCreateSection(page, LogText("日志设置", "Log settings"));
+    auto* section = SettingsCreateSection(page, LangString_SETTINGS_LOG_LOG_SETTINGS);
     auto* group = SettingsCreateListGroup(section);
-    s_ui.toggle = SettingsCreateToggle(group, LogText("采集运行日志", "Collect logs"), OnOptionClicked);
-    auto* count = SettingsCreateListRow(group, LogText("本地日志", "Local logs"), "—");
+    s_ui.toggle = SettingsCreateToggle(group, LangString_SETTINGS_LOG_COLLECT_LOGS, OnOptionClicked);
+    auto* count = SettingsCreateListRow(group, LangString_SETTINGS_LOG_LOCAL_LOGS, "—");
     s_ui.count = lv_obj_get_child(count, 1);
-    auto* updated = SettingsCreateListRow(group, LogText("最近更新时间", "Last updated"), "—");
+    auto* updated = SettingsCreateListRow(group, LangString_SETTINGS_LOG_LAST_UPDATED, "—");
     s_ui.updated = lv_obj_get_child(updated, 1);
-    auto* operation = SettingsCreateSection(page, LogText("日志操作", "Log actions"));
+    auto* operation = SettingsCreateSection(page, LangString_SETTINGS_LOG_LOG_ACTIONS);
     auto* actions = SettingsCreateListGroup(operation);
     s_ui.upload_btn = SettingsCreateListRow(actions, LangString_SETTINGS_LOG_UPLOAD, "", OnUploadClicked);
     s_ui.clear_btn = SettingsCreateListRow(actions, LangString_SETTINGS_LOG_CLEAR, "", OnClearClicked);

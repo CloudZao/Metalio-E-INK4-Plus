@@ -50,6 +50,16 @@ set(EBOOK_EMULATOR_SRC
 )
 
 function(ebook_emulator_target target_name main_src)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(language_header "${CMAKE_CURRENT_BINARY_DIR}/generated/lang_literals.h")
+    if(NOT TARGET ebook_language_literals)
+        add_custom_command(OUTPUT "${language_header}"
+            COMMAND "${Python3_EXECUTABLE}" "${ESP_MAIN}/../tools/assets/gen_lang.py"
+                --source "${ESP_MAIN}/assets/lang_home.cc" --output "${language_header}"
+            DEPENDS "${ESP_MAIN}/../tools/assets/gen_lang.py" "${ESP_MAIN}/assets/lang_home.cc"
+            VERBATIM)
+        add_custom_target(ebook_language_literals DEPENDS "${language_header}")
+    endif()
     add_executable(${target_name}
         ${main_src}
         ${EBOOK_EMULATOR_SRC}
@@ -57,6 +67,8 @@ function(ebook_emulator_target target_name main_src)
         ${EBOOK_READER_SRC}
     )
     target_include_directories(${target_name} PRIVATE ${EBOOK_INCLUDES})
+    target_include_directories(${target_name} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    add_dependencies(${target_name} ebook_language_literals)
     target_compile_definitions(${target_name} PRIVATE EBOOK_EMULATOR=1)
     target_link_libraries(${target_name} lvgl_linux lvgl m z pthread)
 endfunction()

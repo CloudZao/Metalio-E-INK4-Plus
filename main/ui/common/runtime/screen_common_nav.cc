@@ -1,6 +1,7 @@
 #include <cstring>
 #include <lvgl.h>
 #include <esp_log.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/page_lifecycle.h"
@@ -51,7 +52,10 @@ struct ScreenCommonPendingNavigation {
 static lv_timer_t* navigation_retry = nullptr;
 static ScreenCommonPendingNavigation pending_navigation;
 
-static void ClearPendingNavigation() {
+static void ClearPendingNavigation(bool resume_refresh = true) {
+    if (resume_refresh) {
+        EpdSetNavigationPending(false);
+    }
     pending_navigation = {};
     if (navigation_retry != nullptr) {
         lv_timer_pause(navigation_retry);
@@ -72,6 +76,7 @@ static void GoHomeNow() {
 }
 
 static void ExecuteNavigation(const ScreenCommonPendingNavigation& target) {
+    PowerCpuWorkHold cpu_work;
     if (s_navigation.prepare != nullptr) {
         s_navigation.prepare();
     }
@@ -119,13 +124,15 @@ static void ProcessPendingNavigation(lv_timer_t*) {
     } guard;
 
     const ScreenCommonPendingNavigation target = pending_navigation;
-    ClearPendingNavigation();
+    // 目标页首帧提交前保留交接，避免旧帧抢先起波。
+    ClearPendingNavigation(false);
     ExecuteNavigation(target);
 }
 
 static void RequestNavigation(ScreenCommonNavigationKind kind, ScreenFactory factory = nullptr, bool next_tick = false,
                               ScreenFactory return_to = nullptr) {
-    // 先取消旧翻页，再等待落墨结束；合并期间不创建页面或修改返回栈。
+    // 完成当前波形后优先交接导航，未上屏的旧页提交由目标页合并。
+    EpdSetNavigationPending(true);
     EpdCancelPageTurn();
     pending_navigation = {kind, factory, return_to, lv_screen_active(),
                           s_navigation.is_standby != nullptr && s_navigation.is_standby()};
@@ -241,6 +248,7 @@ bool ScreenIsHome() {
 }
 
 void ScreenLoadReplace(lv_obj_t* new_scr) {
+    PowerCpuWorkHold cpu_work;
     ScreenFrontlightHide();
     lv_obj_t* old_scr = lv_screen_active();
     EpdCancelPageTurn();

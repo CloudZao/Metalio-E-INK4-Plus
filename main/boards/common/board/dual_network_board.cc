@@ -118,10 +118,6 @@ NetworkStatus DualNetworkBoard::GetNetworkStatus() {
     return current_board_->GetNetworkStatus();
 }
 
-void DualNetworkBoard::SetPowerSaveMode(bool enabled) {
-    current_board_->SetPowerSaveMode(enabled);
-}
-
 std::string DualNetworkBoard::GetBoardJson() {
     return current_board_->GetBoardJson();
 }

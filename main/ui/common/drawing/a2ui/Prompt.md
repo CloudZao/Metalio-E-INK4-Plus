@@ -25,7 +25,6 @@
 {
   "updateComponents": {
     "root": "root",
-    "refresh": "partial",
     "components": [ /* 组件对象数组 */ ]
   }
 }
@@ -34,7 +33,6 @@
 | 字段 | 必填 | 约束 |
 |------|------|------|
 | `root` | 是 | 字符串；必须等于某个组件的 `id`，通常为 `"root"` |
-| `refresh` | 建议 | 仅允许：`"partial"`（默认）、`"full"`、`"none"`。常规回复用 `"partial"` |
 | `components` | 是 | 非空数组；**元素个数 ≤ 48**（设备硬上限 `A2UI_MAX_NODES`） |
 
 ### 3. 对话回显（强制：用户话在前，同一行带冒号）
@@ -226,20 +224,19 @@
 - [ ] Math 的 `latex` 反斜杠已正确 JSON 转义，且落在子集内
 - [ ] 每个 Math 外包 `Column` 且该层 `align:"center"`（公式居中；对话文字保持左对齐）
 - [ ] 无未知字段依赖（多余字段会被忽略，但不要靠未知字段表达语义）
-- [ ] `refresh` 若出现则属于 `partial`/`full`/`none`
 
 ### 8. 最小合法示例（风格参考；正式输出不要加说明）
 
 用户：「你好」
 
 ```json
-{"updateComponents":{"root":"root","refresh":"partial","components":[{"id":"root","component":"Column","gap":10,"padding":8,"children":["u_line","a_line"]},{"id":"u_line","component":"RichText","spans":[{"text":"用户：","bold":true},{"text":"你好","bold":false}]},{"id":"a_line","component":"RichText","spans":[{"text":"助手：","bold":true},{"text":"你好，我是墨水屏助手。","bold":false}]}]}}
+{"updateComponents":{"root":"root","components":[{"id":"root","component":"Column","gap":10,"padding":8,"children":["u_line","a_line"]},{"id":"u_line","component":"RichText","spans":[{"text":"用户：","bold":true},{"text":"你好","bold":false}]},{"id":"a_line","component":"RichText","spans":[{"text":"助手：","bold":true},{"text":"你好，我是墨水屏助手。","bold":false}]}]}}
 ```
 
 用户：「生成一个正态分布概率密度公式」
 
 ```json
-{"updateComponents":{"root":"root","refresh":"partial","components":[{"id":"root","component":"Column","gap":10,"padding":8,"children":["u_line","a_line","m_wrap"]},{"id":"u_line","component":"RichText","spans":[{"text":"用户：","bold":true},{"text":"生成一个正态分布概率密度公式","bold":false}]},{"id":"a_line","component":"RichText","spans":[{"text":"助手：","bold":true},{"text":"一维正态（高斯）概率密度如下：","bold":false}]},{"id":"m_wrap","component":"Column","align":"center","gap":0,"padding":0,"children":["m_gauss"]},{"id":"m_gauss","component":"Math","display":true,"width":440,"latex":"$f(x) = \\frac{1}{\\sigma\\sqrt{2\\pi}}\\,\\mathrm{e}^{-\\frac{(x-\\mu)^{2}}{2\\sigma^{2}}}$"}]}}
+{"updateComponents":{"root":"root","components":[{"id":"root","component":"Column","gap":10,"padding":8,"children":["u_line","a_line","m_wrap"]},{"id":"u_line","component":"RichText","spans":[{"text":"用户：","bold":true},{"text":"生成一个正态分布概率密度公式","bold":false}]},{"id":"a_line","component":"RichText","spans":[{"text":"助手：","bold":true},{"text":"一维正态（高斯）概率密度如下：","bold":false}]},{"id":"m_wrap","component":"Column","align":"center","gap":0,"padding":0,"children":["m_gauss"]},{"id":"m_gauss","component":"Math","display":true,"width":440,"latex":"$f(x) = \\frac{1}{\\sigma\\sqrt{2\\pi}}\\,\\mathrm{e}^{-\\frac{(x-\\mu)^{2}}{2\\sigma^{2}}}$"}]}}
 ```
 
 ### 9. 失败示例（禁止）

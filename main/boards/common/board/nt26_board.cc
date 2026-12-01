@@ -395,10 +395,6 @@ NetworkInterface* Nt26Board::GetNetwork() {
     return &network;
 }
 
-void Nt26Board::SetPowerSaveMode(bool enabled) {
-    (void)enabled;
-}
-
 NetworkStatus Nt26Board::GetNetworkStatus() {
     NetworkStatus status{NetworkKind::Cellular, NetworkPhase::Idle, -1};
     if (!IsNetworkReady()) {
@@ -423,75 +419,27 @@ NetworkStatus Nt26Board::GetNetworkStatus() {
 }
 
 std::string Nt26Board::GetDeviceStatusJson() try {
-    const auto failed = []() {
-        ESP_LOGE(TAG, "operation=device_status stage=encode result=no_memory");
-        return std::string{};
-    };
-    auto& board = Board::GetInstance();
-    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_CreateObject(), cJSON_Delete);
-    if (!root) {
-        return failed();
-    }
-    auto* speaker = cJSON_AddObjectToObject(root.get(), "audio_speaker");
-    auto* codec = board.GetAudioCodec();
-    if (!speaker || (codec && !cJSON_AddNumberToObject(speaker, "volume", codec->output_volume()))) {
-        return failed();
-    }
-    auto* screen = cJSON_AddObjectToObject(root.get(), "screen");
-    auto* backlight = board.GetBacklight();
-    if (!screen || (backlight && !cJSON_AddNumberToObject(screen, "brightness", backlight->brightness()))) {
-        return failed();
-    }
-    auto* display = board.GetDisplay();
-    if (display && display->height() > 64) {
-        auto* theme = display->GetTheme();
-        if (theme && !cJSON_AddStringToObject(screen, "theme", theme->name().c_str())) {
-            return failed();
-        }
-    }
-    int level = 0;
-    bool charging = false;
-    bool discharging = false;
-    if (board.GetBatteryLevel(level, charging, discharging)) {
-        auto* battery = cJSON_AddObjectToObject(root.get(), "battery");
-        if (!battery || !cJSON_AddNumberToObject(battery, "level", level) ||
-            !cJSON_AddBoolToObject(battery, "charging", charging)) {
-            return failed();
-        }
-    }
-    auto* network = cJSON_AddObjectToObject(root.get(), "network");
-    if (!network || !cJSON_AddStringToObject(network, "type", "cellular")) {
-        return failed();
-    }
     std::shared_ptr<UartEthModem> modem;
     {
         std::lock_guard<std::mutex> lock(lifecycle_mu_);
         modem = modem_;
     }
-    if (modem) {
-        if (!cJSON_AddStringToObject(network, "carrier", modem->GetCarrierName().c_str())) {
-            return failed();
-        }
-        const int csq = modem->GetSignalStrength();
-        const char* signal = nullptr;
-        if (csq == 99 || csq == -1) {
-            signal = "unknown";
-        } else if (csq >= 0 && csq <= 14) {
-            signal = "weak";
-        } else if (csq >= 15 && csq <= 24) {
-            signal = "medium";
-        } else if (csq >= 25 && csq <= 31) {
-            signal = "strong";
-        }
-        if (signal && !cJSON_AddStringToObject(network, "signal", signal)) {
-            return failed();
-        }
+    if (!modem) {
+        return EncodeDeviceStatusJson("cellular", nullptr, nullptr, nullptr, false);
     }
-    std::unique_ptr<char, decltype(&cJSON_free)> encoded(cJSON_PrintUnformatted(root.get()), cJSON_free);
-    if (!encoded) {
-        return failed();
+    const std::string carrier = modem->GetCarrierName();
+    const int csq = modem->GetSignalStrength();
+    const char* signal = nullptr;
+    if (csq == 99 || csq == -1) {
+        signal = "unknown";
+    } else if (csq >= 0 && csq <= 14) {
+        signal = "weak";
+    } else if (csq >= 15 && csq <= 24) {
+        signal = "medium";
+    } else if (csq >= 25 && csq <= 31) {
+        signal = "strong";
     }
-    return std::string(encoded.get());
+    return EncodeDeviceStatusJson("cellular", "carrier", carrier.c_str(), signal, false);
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "operation=device_status stage=allocate result=no_memory");
     return {};

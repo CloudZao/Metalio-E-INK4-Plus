@@ -10,6 +10,7 @@
 #include "boards/common/camera/camera.h"
 #include "boards/common/board/board.h"
 #include "infra/platform/system_info.h"
+#include "lang_literals.h"
 
 static const char* TAG = "CameraVision";
 static constexpr const char* kBoundary = "----ESP32_CAMERA_BOUNDARY";
@@ -19,7 +20,7 @@ static void WriteAll(Http& http, const char* data, size_t length) {
         const size_t chunk = std::min(length, size_t(4096));
         const int written = http.Write(data, chunk);
         if (written <= 0 || size_t(written) > chunk) {
-            throw std::runtime_error("Photo upload failed / 照片上传失败，请重试");
+            throw std::runtime_error(LangLiteral_VISION_PHOTO_UPLOAD_FAILED);
         }
         data += written;
         length -= size_t(written);
@@ -43,14 +44,14 @@ std::string CameraVision::TakePhoto(Camera& camera, const std::string& question)
         token = token_;
     }
     if (url.empty()) {
-        return "Vision service is not configured / 未配置视觉服务";
+        return LangLiteral_VISION_SERVICE_NOT_CONFIGURED;
     }
     uint8_t* data = nullptr;
     size_t length = 0;
     const bool captured = camera.CaptureStillJpeg(&data, &length);
     std::unique_ptr<uint8_t, decltype(&std::free)> jpeg(data, std::free);
     if (!captured || !jpeg || length == 0) {
-        return "Camera capture unavailable: retry / 无法拍摄，请重试";
+        return LangLiteral_VISION_CAMERA_CAPTURE_UNAVAILABLE_RETRY;
     }
     const char* stage = "network";
     int status = 0;
@@ -59,7 +60,7 @@ std::string CameraVision::TakePhoto(Camera& camera, const std::string& question)
         auto network = board.GetNetwork();
         auto http = network ? network->CreateHttp(3) : nullptr;
         if (!http) {
-            throw std::runtime_error("Network is unavailable / 网络不可用，请重试");
+            throw std::runtime_error(LangLiteral_VISION_NETWORK_IS_UNAVAILABLE);
         }
         stage = "connect";
         http->SetTimeout(30000);
@@ -72,7 +73,7 @@ std::string CameraVision::TakePhoto(Camera& camera, const std::string& question)
         http->SetHeader("Content-Type", std::string("multipart/form-data; boundary=") + kBoundary);
         http->SetHeader("Transfer-Encoding", "chunked");
         if (!http->Open("POST", url)) {
-            throw std::runtime_error("Cannot connect to vision service / 无法连接视觉服务");
+            throw std::runtime_error(LangLiteral_VISION_CANNOT_CONNECT_TO_VISION_SERVICE);
         }
         const std::string header = std::string("--") + kBoundary +
                                    "\r\n"
@@ -88,11 +89,11 @@ std::string CameraVision::TakePhoto(Camera& camera, const std::string& question)
         const std::string footer = std::string("\r\n--") + kBoundary + "--\r\n";
         WriteAll(*http, footer.data(), footer.size());
         if (http->Write("", 0) < 0) {
-            throw std::runtime_error("Photo upload failed / 照片上传失败，请重试");
+            throw std::runtime_error(LangLiteral_VISION_PHOTO_UPLOAD_FAILED);
         }
         status = http->GetStatusCode();
         if (status != 200) {
-            throw std::runtime_error("Vision service HTTP error / 视觉服务 HTTP 错误: " + std::to_string(status));
+            throw std::runtime_error(LangLiteral_VISION_HTTP_ERROR + std::to_string(status));
         }
         // 持续消费接收队列，避免较长识别结果触发 HTTP 接收背压。
         stage = "response";
@@ -101,18 +102,18 @@ std::string CameraVision::TakePhoto(Camera& camera, const std::string& question)
         int received;
         while ((received = http->Read(buffer, sizeof(buffer))) > 0) {
             if (result.size() + size_t(received) > 64 * 1024) {
-                throw std::runtime_error("Vision response is too large / 视觉识别结果过长");
+                throw std::runtime_error(LangLiteral_VISION_RESPONSE_TOO_LARGE);
             }
             result.append(buffer, size_t(received));
         }
         const size_t expected = http->GetBodyLength();
         if (received < 0 || result.empty() || (expected && expected != result.size())) {
-            throw std::runtime_error("Vision response failed / 未能获取视觉识别结果，请重试");
+            throw std::runtime_error(LangLiteral_VISION_RESPONSE_FAILED);
         }
         http->Close();
         return result;
     } catch (...) {
         ESP_LOGE(TAG, "request failed: stage=%s status=%d", stage, status);
-        throw std::runtime_error("Vision request failed / 视觉请求失败，请重试");
+        throw std::runtime_error(LangLiteral_VISION_REQUEST_FAILED);
     }
 }

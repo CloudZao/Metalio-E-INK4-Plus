@@ -1,6 +1,6 @@
 /*
  * power_policy 目录内部头：调度层与子模块共享状态与 API。
- * 仅 power_policy.cc / power_policy_standby_lp.cc 包含。
+ * 仅电源策略目录内部使用。
  */
 #pragma once
 
@@ -16,8 +16,7 @@
 enum class PowerPolicyMode : uint8_t {
     Full = 0,   // 电话/BT：满频 + PA
     NetActive,  // 满频 + 保 WiFi（PA 另算）
-    KeepNet,    // 保留档位（评估暂不选用）
-    AppIdle,    // 关 PA + 关 WiFi + 空闲降频
+    AppIdle,    // 关PA和WiFi，CPU允许活跃或空闲调频
     StandbyUi,  // 浅睡待机
 };
 
@@ -38,8 +37,6 @@ extern bool power_policy_main_rail_on_pending;                              // �
 extern bool power_policy_standby_show_pending;                              // 待锁外排队 StandbyPresentation::Show
 extern bool power_policy_restore_provisioning_ui_pending;                   // 待锁外恢复配网/激活 UI
 extern bool power_policy_touch_asleep;                                      // 触摸芯片是否已写深睡
-extern int power_policy_idle_cpu_mhz;                                       // AppIdle 目标 CPU MHz
-extern int power_policy_queued_cpu_mhz;                                     // 最近投递/应用的目标 MHz；0=未知
 extern int power_policy_net_grace_sec;                                      // 断网前暂留（秒）；0=永不因空闲断网
 extern int power_policy_standby_to_shutdown_sec;                            // 待机累计自动关机时长，秒
 extern int64_t power_policy_last_user_activity_us;                          // 最近用户活动时间戳
@@ -73,12 +70,17 @@ const char* PowerPolicyModeName(PowerPolicyMode m);
 /** @brief 持锁重算并 Apply */
 void PowerPolicyReevaluateLocked();
 
-/** @brief 释放锁后投递/执行待改 CPU 频，并执行待 Pause/Resume WiFi */
-void PowerPolicyFlushCpuFreqOutsideLock();
+/** @brief 释放策略锁后串行执行待处理网络及电源操作。 */
+void PowerPolicyFlushHardwareOutsideLock();
 
+/** @brief 初始化CPU模式和活动超时定时器，不写入配置。 */
+void PowerPolicyCpuInit(PowerCpuMode mode);
 
-/** @brief 持锁登记目标 CPU MHz（同值跳过） */
-void PowerPolicyQueueCpuMhzLocked(int mhz);
+/** @brief 同步更新CPU模式，返回是否发生变化。 */
+bool PowerPolicyCpuSetMode(PowerCpuMode mode);
+
+/** @brief 在策略锁内更新网络及业务场景需求，CPU模块不反向取得策略锁。 */
+void PowerPolicyCpuSetPolicyScene(bool held);
 
 /** @brief 持锁发起硬关机（幂等） */
 void PowerPolicyBeginPowerOffLocked();

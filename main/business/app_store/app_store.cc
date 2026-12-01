@@ -68,6 +68,7 @@ struct AppStoreFileSource {
 
 static const std::string kAppStoreRoot = SD_PATH_APPS;
 static std::mutex app_store_s_storage;
+static std::atomic<uint32_t> app_store_s_change_count{1}; // 已安装列表变更次数，从1开始以区别首页尚未加载
 
 static bool AppStoreIsValidAppId(const std::string& s) {
     if (s.empty() || s.size() > 48 || s[0] < 'a' || s[0] > 'z') {
@@ -1313,6 +1314,10 @@ static bool AppStoreFindAssetSection(FILE* file, size_t length, size_t& offset, 
     return found;
 }
 
+uint32_t AppStoreInstalledAppsChangeCount() {
+    return app_store_s_change_count.load() + SdAccessMountGeneration();
+}
+
 bool AppStoreScan(std::vector<AppStoreItem>& items, std::string& error) {
     std::lock_guard<std::mutex> lock(app_store_s_storage);
     items.clear();
@@ -1746,6 +1751,7 @@ bool AppStoreInstall(const std::string& server, const AppStoreItem& requested, s
         error = LangString_STORE_SD_ERROR;
         return false;
     }
+    ++app_store_s_change_count;
     AppStoreClearWork(work);
     AppStoreCleanVersions(dir, item.installed_name + ".elf");
     ESP_LOGI(TAG, "operation=install result=success bytes=%zu elapsed_ms=%lld", item.size,
@@ -1788,6 +1794,7 @@ bool AppStoreRemove(const AppStoreItem& item, std::string& error) {
         error = LangString_STORE_SD_ERROR;
         return false;
     }
+    ++app_store_s_change_count;
     if (unlink(AppStoreImagePath(item).c_str()) != 0 && errno != ENOENT) {
         ESP_LOGE(TAG, "operation=remove stage=image_delete result=failed errno=%d", errno);
         error = LangString_STORE_SD_ERROR;

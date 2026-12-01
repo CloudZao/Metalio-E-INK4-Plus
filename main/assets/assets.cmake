@@ -59,14 +59,26 @@ spiffs_create_partition_assets(
 add_dependencies(${COMPONENT_LIB} assets_resources_bin)
 
 # 设备页面压缩并嵌入 Flash。
+set(LANG_LITERALS_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/lang_literals.h")
+add_custom_command(OUTPUT "${LANG_LITERALS_HEADER}"
+    COMMAND "${PYTHON}" "${PROJECT_DIR}/tools/assets/gen_lang.py"
+        --source "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang_home.cc"
+        --output "${LANG_LITERALS_HEADER}"
+    DEPENDS "${PROJECT_DIR}/tools/assets/gen_lang.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang_home.cc"
+    VERBATIM)
+add_custom_target(language_literals DEPENDS "${LANG_LITERALS_HEADER}")
+add_dependencies(${COMPONENT_LIB} language_literals)
+
 add_custom_command(OUTPUT "${AP_FILEMAN_GZ}" "${AP_FILEMAN_EN_GZ}" "${AP_FILEMAN_JS_GZ}"
     COMMAND "${PYTHON}" "${PROJECT_DIR}/tools/assets/pack_ap_fileman.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/fileman.html"
         "${CMAKE_CURRENT_BINARY_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/fileman.en.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang_home.cc"
     DEPENDS "${PROJECT_DIR}/tools/assets/pack_ap_fileman.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/fileman.html"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/fileman.en.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang_home.cc"
+        "${PROJECT_DIR}/tools/assets/gen_lang.py"
     VERBATIM)
 
 target_add_binary_data(${COMPONENT_LIB} "${AP_FILEMAN_GZ}" BINARY)

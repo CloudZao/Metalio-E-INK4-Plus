@@ -1,10 +1,3 @@
-#include "book_bookmarks.h"
-#include "book_storage_paths.h"
-
-#ifndef EBOOK_EMULATOR
-#include "assets/lang_config.h"
-
-#endif
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -13,20 +6,16 @@
 #include <new>
 #include <sys/stat.h>
 #include <unistd.h>
-
 #ifdef _WIN32
 #include <io.h>
-
 #endif
-
-static const char* BookmarkText(const char* zh, const char* en) {
 #ifndef EBOOK_EMULATOR
-    return std::strcmp(LangCurrent(), "zh-CN") == 0 ? zh : en;
+#include "assets/lang_config.h"
 #else
-    (void)zh;
-    return en;
+#include "lang_literals.h"
 #endif
-}
+#include "book_bookmarks.h"
+#include "book_storage_paths.h"
 
 using BookBookmarksBytes = std::vector<uint8_t>;
 
@@ -86,7 +75,7 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
     FILE* file = std::fopen(path.c_str(), "rb");
     if (!file) {
         missing = errno == ENOENT;
-        error = BookmarkText("无法读取书签文件", "Cannot read bookmarks");
+        error = LangString_BOOK_BOOKMARK_CANNOT_READ_BOOKMARKS;
         return false;
     }
     missing = false;
@@ -96,7 +85,7 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
     if (length < 36 ||
         length > long(36 + BookBookmarkStore::kMaxBookmarks * (44 + BookBookmarkStore::kMaxExcerptBytes))) {
         std::fclose(file);
-        error = BookmarkText("书签文件损坏", "Bookmark file is damaged");
+        error = LangString_BOOK_BOOKMARK_BOOKMARK_FILE_IS_DAMAGED;
         return false;
     }
     BookBookmarksBytes bytes;
@@ -109,13 +98,13 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
     const bool read_ok = std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size();
     std::fclose(file);
     if (!read_ok || std::memcmp(bytes.data(), "BKM1", 4)) {
-        error = BookmarkText("书签文件损坏", "Bookmark file is damaged");
+        error = LangString_BOOK_BOOKMARK_BOOKMARK_FILE_IS_DAMAGED;
         return false;
     }
     BookBookmarksCursor crc{bytes};
     crc.pos = bytes.size() - 4;
     if (crc.U32() != Checksum(bytes, bytes.size() - 4)) {
-        error = BookmarkText("书签文件校验失败", "Bookmark verification failed");
+        error = LangString_BOOK_BOOKMARK_BOOKMARK_VERIFICATION_FAILED;
         return false;
     }
     BookBookmarksCursor cursor{bytes};
@@ -125,12 +114,12 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
     const uint32_t saved_format = cursor.U32();
     const uint32_t count = cursor.U32();
     if (version != 1 || count > BookBookmarkStore::kMaxBookmarks) {
-        error = BookmarkText("不支持的书签文件", "Unsupported bookmark file");
+        error = LangString_BOOK_BOOKMARK_UNSUPPORTED_BOOKMARK_FILE;
         return false;
     }
     if (saved_size != size || saved_format != format || (saved_mtime && mtime && saved_mtime != mtime)) {
         error =
-            BookmarkText("书籍已变更，原书签无法定位", "The book has changed. Original bookmarks cannot be located.");
+            LangString_BOOK_BOOKMARK_THE_BOOK_HAS_CHANGED_ORIGINAL_BOOKMARKS_CANNOT_BE_LOCATED;
         return false;
     }
     std::vector<BookBookmark> loaded;
@@ -147,7 +136,7 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
             cursor.pos + len > bytes.size() - 4 || !SourceBefore(entry.start, entry.end) ||
             std::any_of(loaded.begin(), loaded.end(),
                         [&](const BookBookmark& other) { return other.id == entry.id; })) {
-            error = BookmarkText("书签文件损坏", "Bookmark file is damaged");
+            error = LangString_BOOK_BOOKMARK_BOOKMARK_FILE_IS_DAMAGED;
             return false;
         }
         entry.excerpt.assign(reinterpret_cast<const char*>(bytes.data() + cursor.pos), len);
@@ -155,7 +144,7 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
         loaded.push_back(std::move(entry));
     }
     if (!cursor.ok || cursor.pos != bytes.size() - 4) {
-        error = BookmarkText("书签文件损坏", "Bookmark file is damaged");
+        error = LangString_BOOK_BOOKMARK_BOOKMARK_FILE_IS_DAMAGED;
         return false;
     }
     std::sort(loaded.begin(), loaded.end(), [](const BookBookmark& a, const BookBookmark& b) { return a.id > b.id; });
@@ -187,7 +176,7 @@ void BookBookmarkStore::Load(const std::string& book_path, uint64_t size, int64_
         error_ = missing && temp_missing ? "" : missing ? error_ : primary_error;
     } catch (const std::bad_alloc&) {
         entries_.clear();
-        error_ = BookmarkText("内存不足，无法读取书签", "Not enough memory to read bookmarks");
+        error_ = LangString_BOOK_BOOKMARK_NOT_ENOUGH_MEMORY_TO_READ_BOOKMARKS;
     }
 }
 
@@ -218,7 +207,7 @@ bool BookBookmarkStore::Save(const std::vector<BookBookmark>& entries, std::stri
     const std::string temporary = path_ + ".tmp";
     FILE* file = std::fopen(temporary.c_str(), "wb");
     if (!file) {
-        error = BookmarkText("书签保存失败，请检查 SD 卡", "Cannot save bookmarks. Check the SD card.");
+        error = LangString_BOOK_BOOKMARK_CANNOT_SAVE_BOOKMARKS_CHECK_THE_SD_CARD;
         return false;
     }
     bool ok = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
@@ -237,7 +226,7 @@ bool BookBookmarkStore::Save(const std::vector<BookBookmark>& entries, std::stri
     }
     if (!ok) {
         std::remove(temporary.c_str());
-        error = BookmarkText("书签保存失败，请检查 SD 卡", "Cannot save bookmarks. Check the SD card.");
+        error = LangString_BOOK_BOOKMARK_CANNOT_SAVE_BOOKMARKS_CHECK_THE_SD_CARD;
         return false;
     }
     int renamed = std::rename(temporary.c_str(), path_.c_str());
@@ -250,7 +239,7 @@ bool BookBookmarkStore::Save(const std::vector<BookBookmark>& entries, std::stri
         }
     }
     if (renamed != 0) {
-        error = BookmarkText("书签保存失败，请检查 SD 卡", "Cannot save bookmarks. Check the SD card.");
+        error = LangString_BOOK_BOOKMARK_CANNOT_SAVE_BOOKMARKS_CHECK_THE_SD_CARD;
         return false;
     }
     return true;
@@ -259,11 +248,11 @@ bool BookBookmarkStore::Save(const std::vector<BookBookmark>& entries, std::stri
 bool BookBookmarkStore::Add(BookBookmark entry, std::string& error) {
     try {
         if (!SourceBefore(entry.start, entry.end) || entry.excerpt.size() > kMaxExcerptBytes) {
-            error = BookmarkText("无有效正文位置", "No valid text position");
+            error = LangString_BOOK_BOOKMARK_NO_VALID_TEXT_POSITION;
             return false;
         }
         if (entries_.size() >= kMaxBookmarks) {
-            error = BookmarkText("书签已满（最多256条）", "Bookmark limit reached (256)");
+            error = LangString_BOOK_BOOKMARK_BOOKMARK_LIMIT_REACHED_256;
             return false;
         }
         uint32_t last = 0;
@@ -271,7 +260,7 @@ bool BookBookmarkStore::Add(BookBookmark entry, std::string& error) {
             last = std::max(last, other.id);
         }
         if (last == std::numeric_limits<uint32_t>::max()) {
-            error = BookmarkText("书签编号已满", "No more bookmark IDs available");
+            error = LangString_BOOK_BOOKMARK_NO_MORE_BOOKMARK_IDS_AVAILABLE;
             return false;
         }
         entry.id = last + 1;
@@ -285,7 +274,7 @@ bool BookBookmarkStore::Add(BookBookmark entry, std::string& error) {
         entries_.swap(updated);
         return true;
     } catch (const std::bad_alloc&) {
-        error = BookmarkText("内存不足，无法保存书签", "Not enough memory to save bookmarks");
+        error = LangString_BOOK_BOOKMARK_NOT_ENOUGH_MEMORY_TO_SAVE_BOOKMARKS;
         return false;
     }
 }
@@ -304,7 +293,7 @@ bool BookBookmarkStore::Remove(const std::vector<uint32_t>& ids, std::string& er
         entries_.swap(updated);
         return true;
     } catch (const std::bad_alloc&) {
-        error = BookmarkText("内存不足，无法移除书签", "Not enough memory to remove bookmarks");
+        error = LangString_BOOK_BOOKMARK_NOT_ENOUGH_MEMORY_TO_REMOVE_BOOKMARKS;
         return false;
     }
 }

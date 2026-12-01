@@ -75,10 +75,14 @@ bool power_hw_main_rail_is_known(void);
 
 /**
  * @brief CPU 定频（MHz），并关闭自动浅睡
- * @param mhz 目标频率；刷屏满频保护期间暂存，释放后应用最新请求
+ * @param mhz 目标频率，由电源策略统一仲裁
+ * @note 仅由CPU策略执行器在调频锁内调用。
  * @return ESP_OK 成功；未开 CONFIG_PM_ENABLE 时返回 ESP_ERR_NOT_SUPPORTED
  */
 esp_err_t power_hw_cpu_freq_set(int mhz);
+
+/** @brief 读取当前硬件CPU频率，单位MHz。 */
+int power_hw_cpu_freq_get(void);
 
 /**
  * @brief 使用当前板型的唤醒输入阻塞浅睡一次
@@ -113,15 +117,4 @@ uint32_t power_hw_take_key_wake_latch(void);
 #ifdef __cplusplus
 }
 
-/** @brief 扫描及恢复期间保持默认满频，离开作用域后恢复最新策略频率。 */
-class PowerHwCpuFreqHold {
-public:
-    /** @brief 申请当前作用域的默认满频保持 */
-    PowerHwCpuFreqHold();
-
-    /** @brief 释放满频保持，恢复当前电源策略允许的频率 */
-    ~PowerHwCpuFreqHold();
-    PowerHwCpuFreqHold(const PowerHwCpuFreqHold&) = delete;
-    PowerHwCpuFreqHold& operator=(const PowerHwCpuFreqHold&) = delete;
-};
 #endif

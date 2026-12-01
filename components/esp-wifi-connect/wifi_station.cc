@@ -411,10 +411,6 @@ bool WifiStation::IsScanning() {
     return IsLinkInProgress() && scanning_;
 }
 
-void WifiStation::SetPowerSaveMode(bool /*enabled*/) {
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-}
-
 // Static event handler functions
 void WifiStation::WifiEventHandler(void* arg, esp_event_base_t /*event_base*/, int32_t event_id, void* /*event_data*/) {
     auto* this_ = static_cast<WifiStation*>(arg);

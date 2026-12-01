@@ -39,6 +39,9 @@ extern const char* LangString_SETTINGS_SCREEN_MARGIN_TOP;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_BOTTOM;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_LEFT;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_RIGHT;
+extern const char* LangString_SETTINGS_SCREEN_PAGE_EFFECT;
+extern const char* LangString_SETTINGS_SCREEN_PAGE_WIPE;
+extern const char* LangString_SETTINGS_SCREEN_PAGE_DIRECT;
 extern const char* LangString_SETTINGS_SCREEN_REFRESH_CLEAR;
 extern const char* LangString_SETTINGS_SCREEN_REFRESH_CLEAR_HINT;
 extern const char* LangString_SETTINGS_SCREEN_REFRESH_BALANCED_HINT;
@@ -105,7 +108,3 @@ extern const char* LangString_AUDIO_MODULE_INIT_FAILED;
 extern const char* LangString_AUDIO_MODULE_NOT_READY;
 extern const char* LangString_AUDIO_SERVICE_START_FAILED;
 extern const char* LangString_ASSISTANT_AI_PREFIX;
-
-extern const char* LangString_SETTINGS_APPEARANCE_MODE;
-extern const char* LangString_SETTINGS_APPEARANCE_LIGHT;
-extern const char* LangString_SETTINGS_APPEARANCE_DARK;

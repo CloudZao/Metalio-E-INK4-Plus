@@ -324,7 +324,7 @@ static void StandbyLpTask(void* /*arg*/) {
             power_policy_lp_session_active = false;
             PowerPolicyReevaluateLocked();
             xSemaphoreGive(power_policy_mu);
-            PowerPolicyFlushCpuFreqOutsideLock();
+            PowerPolicyFlushHardwareOutsideLock();
             continue;
         }
 

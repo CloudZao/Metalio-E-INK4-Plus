@@ -16,9 +16,10 @@
 
 | 源文件 | 职责 |
 |---|---|
-| [power_policy.cc](power_policy.cc) | 档位评估、需求引用、计时、NVS，以及网络、CPU、共享电源请求的调度 |
+| [power_policy.cc](power_policy.cc) | 档位评估、需求引用、计时、NVS，以及网络、共享电源请求的调度 |
+| [power_policy_cpu.cc](power_policy_cpu.cc) | CPU模式、三态仲裁、输入边沿、持续工作引用和同步调频 |
 | [power_policy_standby_lp.cc](power_policy_standby_lp.cc) | 等待收尾、显示定格、浅睡眠切片、按键判断和退出待机调度 |
-| [power_hw.cc](../../../boards/common/power/power_hw.cc) | 公共调频保持与系统协作回调 |
+| [power_hw.cc](../../../boards/common/power/power_hw.cc) | 公共CPU定频与系统协作回调 |
 | [eink4_plus_power_hw.cc](../../../boards/common/power/topology/eink4_plus_power_hw.cc) | SD、供电、引脚保持、唤醒与关机脉冲 |
 | [power_lifecycle.cc](../power_lifecycle.cc) | 联网暂停与恢复、业务暂停恢复顺序、低电保护关机及失败回退 |
 | [standby_screen.cc](../../../ui/apps/standby/standby_screen.cc) | 待机覆盖层、变体显示与绘制生命周期 |
@@ -87,6 +88,8 @@ Wi-Fi 暂停恢复与传输热点占用共用 `infra/network/wifi_radio.*`。空
 `StandbyPresentation::EnterEpdSleep()` 通过 LVGL 队列执行 `ParkEpdForStandby()`：冻结后续 UI 提交，将完整目标画面提交给刷新任务，并用 `EpdWait()` 等待物理完成。刷屏成功后才执行 `Frontlight::ForceAllLow()`。
 
 物理刷新失败时保持清醒并重试，不进入浅睡眠。显示清屏和波形细节见[屏幕显示说明](../../../ui/README.md)。刷屏与 Flash 日志写入互斥；显示定格必须发生在屏幕电源和总线停放之前。
+
+普通刷新结束关屏时，SPV 输出低，XSTL 从 LCD DE 切回 GPIO 输出低；下一次扫描前恢复 XSTL 的 LCD DE 连接。
 
 启用浅睡眠时，待机画面定格完成后，首次停放时休眠屏幕和总线，停止蜂窝驱动并关闭 P5；后续定时唤醒继续保持停放。进出待机保留 P14 共享供电状态，不执行电机放电，也不发送音频掉电/恢复通知。每个浅睡切片前确认 P5 已关闭，失败时重试并检查退出请求。退出待机时恢复 P5 和屏幕总线。
 
@@ -202,32 +205,59 @@ Key scanning resumes only after input configuration and baseline sampling succee
 
 ## 功耗档位与设置
 
-`PowerPolicy` 每秒评估一次，并在需求、状态或配置变化时触发重评估。`KeepNet` 是保留档，当前不被选用。
+`PowerPolicy` 每秒评估一次，并在需求、状态或配置变化时触发重评估。
 
 | 档位 | 主要条件与动作 |
 |---|---|
 | `Full` | 电话或蓝牙音频需求：运行频率、PA；这些需求优先于普通无操作待机。 |
 | `NetActive` | 硬网络需求、前台软保网、配网/激活、断网暂留或本地播放：运行频率并按需保网。Connecting/Listening 不拉 PA，Speaking/AudioTesting/LocalPlayback 可开 PA。 |
-| `AppIdle` | Idle 且无保网需求、无本地播放、暂留已满：关 PA、暂停 STA，CPU 使用设置的空闲频率。共享电源这里只改策略状态。 |
+| `AppIdle` | Idle 且无保网需求、无本地播放、暂留已满：关 PA、暂停 STA，CPU 根据工作引用及活动保持时间选择活跃或空闲频率。共享电源这里只改策略状态。 |
 | `StandbyUi` | 无操作达到阈值或请求待机：显示 Overlay，执行上述收尾及浅睡眠流程。 |
 
 `AudioTesting` 由产测音频持有，保网、按需启用 PA 并阻止自动待机，不修改会话状态；其占用及音频线程完成收尾后才能断电。`LocalPlayback` 由 ELF 应用本地播放持有：保持运行频率与 PA，不要求联网；播放会话同时持有 `StandbyInhibit` 阻止无操作待机，电源键待机仍会打断播放并在唤醒后由应用决定是否继续。`PeripheralReset` 抑制 PA；`UiKeepNet` 持有时策略不改 PA。`ForegroundNetwork` 只软保网，不刷新无操作时间、不影响 PA、不阻止自动待机。实际录音、OTA/下载、Connecting/Listening/Speaking/Upgrading 等硬需求阻止自动待机；`UsbVirtualDisk`、`StandbyInhibit` 只禁止无操作待机，不额外强占网络或开启 PA。硬需求、USB 占用或禁待机需求释放后会刷新无操作时间，避免立即进入待机。
 
-入口：设置 → 电源。无操作进入待机时长由板级 `config.h` 的 `BOARD_IDLE_TO_STANDBY_SECONDS` 配置，默认 5 分钟；设置页读取同一值，不提供运行期调节。自动关机可选择待机累计 30 分钟、1 小时、3 小时或 24 小时，默认 30 分钟。空闲频率、断网暂留和自动关机设置由内部 RAM 栈任务异步保存至 NVS `power` 命名空间。后两项共用存储工作任务，合并待保存值；写入失败保留待保存值并限频重试。
+入口：设置 → 电源。无操作进入待机时长由板级 `config.h` 的 `BOARD_IDLE_TO_STANDBY_SECONDS` 配置，默认 5 分钟；设置页读取同一值，不提供运行期调节。自动关机可选择待机累计 30 分钟、1 小时、3 小时或 24 小时，默认 30 分钟。CPU模式、断网暂留和自动关机设置由内部 RAM 栈任务异步保存至 NVS `power` 命名空间。三项共用存储工作任务，合并待保存值；写入失败保留待保存值并限频重试。
 
 断网暂留及自动关机的可选档位与默认值由所选板型 `config.h` 的 `BOARD_NET_GRACE_OPTIONS_SECONDS`、`BOARD_NET_GRACE_SECONDS`、`BOARD_STANDBY_OFF_OPTIONS_SECONDS` 和 `BOARD_STANDBY_OFF_SECONDS` 配置。下表为随仓配置；已有NVS值仍在新档位内时保留，否则使用板级默认值。
 
 | 设置 | NVS 键 | 可选值 | 默认值 |
 |---|---|---|---|
-| 空闲 CPU 频率 | `idle_mhz` | 160 / 240 / 320 MHz | 320 MHz |
+| CPU模式 | `cpu_mode` | 性能（0）/正常（1）/省电（2） | 正常模式 |
 | 无操作进入待机 | 不保存 | 板级 `BOARD_IDLE_TO_STANDBY_SECONDS`，不开放运行期选项 | 300 秒 |
 | 断网暂留 | `net_grace_s` | 0 / 30 / 60 / 120 秒；0 为永不因空闲断网 | 30 秒 |
 | 待机累计自动关机 | `standby_off_s` | 1800 / 3600 / 10800 / 86400 秒，其他值恢复默认 | 1800 秒 |
 
-- 默认空闲频率为 320 MHz，不应描述为默认已降到低频。仅 `AppIdle` 采用此设置；其他档位请求 `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ`。定频需要 `CONFIG_PM_ENABLE`，本层关闭 SDK 自动浅睡眠，由待机任务显式控制浅睡眠；`PowerHwCpuFreqHold` 可在关键工作期间暂时保持运行频率。
+- CPU定频需要 `CONFIG_PM_ENABLE`。SDK自动浅睡保持关闭，由现有待机任务显式控制。CPU模式使用独立的 `cpu_mode` 配置；旧空闲频率配置不再参与调频决策，其他已保存设置保留。
 - 普通 Idle 的断网暂留与进待机时间从最近用户活动并行计时；配网/激活有独立评估，满足无操作阈值后再考虑暂留。软保网页面可以维持网络，但仍遵循自动待机规则。
 - “永不因空闲断网”不禁止待机停网；手动关闭 Wi-Fi 不会被软保网或用户唤醒自动覆盖。STA 暂停停止扫描、重连定时器和射频，保留 netif/事件上下文，避免重复销毁重建。
 - 自动关机累计当前待机会话中的清醒收尾时间与已完成的定时浅睡眠切片，退出待机后清零，不跨重启保存；不能解释为只累计 CPU 实际睡眠时间。
+
+### CPU模式与三态仲裁
+
+用户模式与CPU工作状态分别维护。频率只在所选板型的 `config.h` 配置，三个数组的顺序均为特定场景、活跃、空闲：
+
+| 板型 | 模式 | 特定场景 | 活跃 | 空闲 |
+|---|---|---|---|---|
+| 470 | 性能 | 320 MHz | 320 MHz | 320 MHz |
+| 470 | 正常 | 320 MHz | 320 MHz | 53 MHz |
+| 470 | 省电 | 320 MHz | 160 MHz | 53 MHz |
+| 397 | 性能 | 240 MHz | 240 MHz | 240 MHz |
+| 397 | 正常 | 240 MHz | 240 MHz | 80 MHz |
+| 397 | 省电 | 240 MHz | 80 MHz | 80 MHz |
+
+`BOARD_CPU_PERFORMANCE_MHZ`、`BOARD_CPU_NORMAL_MHZ`、`BOARD_CPU_SAVING_MHZ` 提供频率，`BOARD_CPU_MODE_DEFAULT` 指定默认模式。397的空闲频率下限为80 MHz；470使用ESP32-S31的53 MHz档。
+
+优先级为特定场景高于活跃，活跃高于空闲。性能模式仍进行状态仲裁，三个状态的目标频率相同。
+
+- **特定场景**：现有 `Full`、`NetActive`、保网需求及断网暂留期间保持最高频率；音频采集、播放、通话、连接、下载、升级和外设复位沿用已有需求。物理刷屏额外持有特定场景引用，覆盖清屏、波形输出和失败恢复。397的异步局刷保持到真实BUSY完成；ISR只发布完成，显示任务归还引用。
+- **活跃**：实体按键按下、触摸按住、有效翻页器输入，以及实际执行的界面回调、导航、LVGL脏区渲染、阅读排版、字体加载和图片解码。按下与松开使用状态位，重复采样不叠加引用；持续工作使用 `PowerCpuWorkHold`，异常或取消后的实际收尾完成才归还。任务必须在自删除前离开引用作用域。
+- **空闲**：网络策略已允许降频，没有特定场景引用、按住输入或活跃工作，且活动保持时间已结束。空队列轮询、无脏区的LVGL Tick和普通后台状态采样不声明CPU活动。每秒状态栏检查通过UI队列执行，但不续期活跃时间；检查引起界面变化时，由实际渲染和物理刷屏按需升频。
+
+活动脉冲和最后一个活跃工作结束后，按 `BOARD_CPU_ACTIVE_HOLD_MS` 延长活跃期限，默认3000毫秒；独立一次性定时器在期限结束时重新评估；定时器不可用时由每秒策略周期评估，实际时机受任务调度影响。策略周期也会重试失败的调频。特定场景结束不额外延长活跃期，而是按当时的输入、工作引用和期限重新判断。网络暂停、恢复操作实际完成前也保持特定场景频率。保网时间保持原有规则；设置为永不因空闲断网时，相应网络性能约束也持续有效。
+
+输入采样先同步申请频率，再投递界面事件；CPU升频不依赖UI队列或每秒策略节拍。模式变更、状态仲裁和硬件定频串行执行，旧降频不会覆盖更新的输入升频。硬件层只执行目标频率，不再另设刷屏满频覆盖。调频失败保留已应用频率并记录错误，申请刷屏所需频率失败时不上屏。
+
+`GetCpuSnapshot()` 返回模式、状态、目标及当前硬件频率。模式变更及成功应用的新频率记录INFO；频率日志包含状态名称、目标MHz和实际MHz，同频率请求不重复打印。仅状态变化记录默认关闭的DEBUG，不逐次记录触摸采样或空轮询。
 
 ## 硬关机路径
 

@@ -9,6 +9,7 @@
 #include <esp_log.h>
 #include <esp_app_desc.h>
 #include "mcp_server.h"
+#include "lang_literals.h"
 
 #define TAG "MCP"
 
@@ -303,7 +304,7 @@ void McpServer::DoToolCall(int id, const std::string& tool_name, const cJSON* to
         throw;
     } catch (const std::exception&) {
         ESP_LOGD(TAG, "tool call rejected id=%d stage=arguments", id);
-        ReplyError(id, "工具参数无效，请检查请求。Invalid tool arguments.");
+        ReplyError(id, LangLiteral_MCP_ERROR_INVALID_TOOL_ARGUMENTS);
         return;
     }
 
@@ -313,7 +314,7 @@ void McpServer::DoToolCall(int id, const std::string& tool_name, const cJSON* to
                 ReplyResult(id, (*tool_iter)->Call(arguments));
             } catch (const std::exception&) {
                 ESP_LOGE(TAG, "tool call failed id=%d stage=execute", id);
-                ReplyError(id, "工具执行失败，请重试。Tool execution failed. Please retry.");
+                ReplyError(id, LangLiteral_MCP_ERROR_TOOL_EXECUTION_FAILED_PLEASE_RETRY);
             }
         })) {
         ReplyError(id, "Device is busy. Please retry.");

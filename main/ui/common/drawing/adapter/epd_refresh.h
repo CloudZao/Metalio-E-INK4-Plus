@@ -46,6 +46,12 @@ enum class EpdEffect : int {
     Wipe,    // 按翻页方向推白
 };
 
+/** @brief 读取 EPDiy 页面刷新方式，适用于应用切换、开关机及待机，默认推白。 */
+EpdEffect EpdGetScreenEffect();
+
+/** @brief 设置 EPDiy 页面刷新方式并请求保存，仅支持推白和直接刷新。 */
+bool EpdSetScreenEffect(EpdEffect effect);
+
 enum class EpdPattern : int {
     White,    // 白底
     Black,    // 黑底
@@ -101,6 +107,9 @@ EpdRefreshStats EpdGetStats();
 
 /** @brief 尝试进入 UI 构建/绘制区；同任务允许嵌套，失败时保留请求稍后重试。 */
 bool EpdTryBeginUiRender();
+
+/** @brief 通知后端有页面切换请求；EPDiy 暂缓旧页刷新，目标页提交或取消请求后恢复。 */
+void EpdSetNavigationPending(bool pending);
 
 /** @brief 结束本任务的一层构建/绘制；全部退出后才可等待物理刷新。 */
 void EpdEndUiRender();

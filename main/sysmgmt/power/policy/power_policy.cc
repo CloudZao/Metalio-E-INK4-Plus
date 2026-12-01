@@ -20,11 +20,10 @@
 
 static const char* TAG = "PowerPolicy";
 
-constexpr const char* kPowerNvsNs = "power";
-constexpr const char* kIdleMhzNvsKey = "idle_mhz";
-constexpr const char* kNetGraceNvsKey = "net_grace_s";
-constexpr const char* kStandbyOffNvsKey = "standby_off_s";
-constexpr int kIdleMhzDefault = BOARD_IDLE_CPU_MHZ;
+static constexpr const char* kPowerNvsNs = "power";
+static constexpr const char* kCpuModeNvsKey = "cpu_mode";
+static constexpr const char* kNetGraceNvsKey = "net_grace_s";
+static constexpr const char* kStandbyOffNvsKey = "standby_off_s";
 
 Board* power_policy_board = nullptr;
 SemaphoreHandle_t power_policy_mu = nullptr;
@@ -40,8 +39,6 @@ bool power_policy_main_rail_on_pending = false;
 bool power_policy_standby_show_pending = false;  // 锁外 lv_async Show（对齐电源键）
 bool power_policy_restore_provisioning_ui_pending = false;
 bool power_policy_touch_asleep = false;
-int power_policy_idle_cpu_mhz = kIdleMhzDefault;
-int power_policy_queued_cpu_mhz = 0;
 int power_policy_net_grace_sec = kPowerPolicyNetGraceSecDefault;
 int power_policy_standby_to_shutdown_sec = kPowerPolicyStandbyOffSecDefault;
 int64_t power_policy_last_user_activity_us = 0;
@@ -54,14 +51,12 @@ TaskHandle_t power_policy_lp_task = nullptr;
 bool power_policy_lp_session_active = false;
 bool power_policy_standby_wake_exit = false;
 
-static std::atomic<int> s_cpu_mhz_pending{0};
 static std::atomic<int> s_net_grace_pending{-1};
 static std::atomic<int> s_standby_off_pending{-1};
-static std::atomic<int> s_idle_mhz_pending{-1};
+static std::atomic<int> s_cpu_mode_pending{-1};
 static std::atomic<bool> s_settings_writer_running{false};
 static std::atomic<int64_t> s_settings_retry_at{0}; // 存储或投递失败后的限频重试时刻
 static bool s_hw_flushing = false;  // 策略锁保护的硬件串行执行标记
-static std::atomic<bool> s_cpu_freq_async_queued{false};
 static std::atomic<bool> s_foreground_flush_queued{false};  // 合并前台保网变化，避免 UI 等待网络硬件
 
 static bool NeedHeld(PowerNeed n) {
@@ -269,13 +264,6 @@ static PowerPolicyMode EvaluateLocked() {
     return PowerPolicyMode::AppIdle;
 }
 
-static int NormalizeIdleMhz(int mhz) {
-    if (mhz == BOARD_IDLE_CPU_LOW_MHZ || mhz == BOARD_IDLE_CPU_MID_MHZ || mhz == BOARD_IDLE_CPU_HIGH_MHZ) {
-        return mhz;
-    }
-    return kIdleMhzDefault;
-}
-
 static int NormalizeNetGraceSec(int sec) {
     for (int option : kPowerPolicyNetGraceOptionsSec) {
         if (sec == option) {
@@ -296,11 +284,16 @@ static int NormalizeStandbyOffSec(int sec) {
 
 static void LoadPowerPrefsFromNvs() {
     Settings settings(kPowerNvsNs, false);
-    power_policy_idle_cpu_mhz = NormalizeIdleMhz(settings.GetInt(kIdleMhzNvsKey, kIdleMhzDefault));
+    const int saved_cpu_mode = settings.GetInt(kCpuModeNvsKey, BOARD_CPU_MODE_DEFAULT);
+    const auto cpu_mode = saved_cpu_mode >= 0 && saved_cpu_mode <= static_cast<int>(PowerCpuMode::Saving)
+                              ? static_cast<PowerCpuMode>(saved_cpu_mode)
+                              : static_cast<PowerCpuMode>(BOARD_CPU_MODE_DEFAULT);
+    PowerPolicyCpuInit(cpu_mode);
     power_policy_net_grace_sec = NormalizeNetGraceSec(settings.GetInt(kNetGraceNvsKey, kPowerPolicyNetGraceSecDefault));
     power_policy_standby_to_shutdown_sec =
         NormalizeStandbyOffSec(settings.GetInt(kStandbyOffNvsKey, kPowerPolicyStandbyOffSecDefault));
-    ESP_LOGI(TAG, "power config idle_mhz=%d idle_stb_s=%d net_grace_s=%d stb_off_s=%d", power_policy_idle_cpu_mhz,
+    ESP_LOGI(TAG, "power config cpu_mode=%u idle_stb_s=%d net_grace_s=%d stb_off_s=%d",
+             static_cast<unsigned>(cpu_mode),
              BOARD_IDLE_TO_STANDBY_SECONDS, power_policy_net_grace_sec, power_policy_standby_to_shutdown_sec);
 }
 
@@ -308,10 +301,10 @@ static void PersistPowerSettings() {
     struct PowerSettingsWriterGuard {
         int net = -1; // 尚未成功提交的断网暂留时长
         int off = -1; // 尚未成功提交的自动关机时长
-        int idle = -1; // 尚未成功提交的空闲CPU频率
+        int cpu_mode = -1; // 尚未成功提交的CPU模式
 
         ~PowerSettingsWriterGuard() {
-            if (net >= 0 || off >= 0 || idle >= 0) {
+            if (net >= 0 || off >= 0 || cpu_mode >= 0) {
                 int empty = -1;
                 if (net >= 0) {
                     s_net_grace_pending.compare_exchange_strong(empty, net);
@@ -321,8 +314,8 @@ static void PersistPowerSettings() {
                     s_standby_off_pending.compare_exchange_strong(empty, off);
                 }
                 empty = -1;
-                if (idle >= 0) {
-                    s_idle_mhz_pending.compare_exchange_strong(empty, idle);
+                if (cpu_mode >= 0) {
+                    s_cpu_mode_pending.compare_exchange_strong(empty, cpu_mode);
                 }
                 s_settings_retry_at.store(esp_timer_get_time() + 5LL * 1000000);
             }
@@ -332,24 +325,24 @@ static void PersistPowerSettings() {
     for (;;) {
         guard.net = s_net_grace_pending.exchange(-1);
         guard.off = s_standby_off_pending.exchange(-1);
-        guard.idle = s_idle_mhz_pending.exchange(-1);
-        if (guard.net < 0 && guard.off < 0 && guard.idle < 0) {
+        guard.cpu_mode = s_cpu_mode_pending.exchange(-1);
+        if (guard.net < 0 && guard.off < 0 && guard.cpu_mode < 0) {
             return;
         }
         Settings settings(kPowerNvsNs, true);
         const bool net_ok = guard.net < 0 || settings.SetInt(kNetGraceNvsKey, guard.net);
         const bool off_ok = guard.off < 0 || settings.SetInt(kStandbyOffNvsKey, guard.off);
-        const bool idle_ok = guard.idle < 0 || settings.SetInt(kIdleMhzNvsKey, guard.idle);
-        if (!net_ok || !off_ok || !idle_ok || !settings.Commit()) {
+        const bool cpu_ok = guard.cpu_mode < 0 || settings.SetInt(kCpuModeNvsKey, guard.cpu_mode);
+        if (!net_ok || !off_ok || !cpu_ok || !settings.Commit()) {
             return;
         }
-        ESP_LOGI(TAG, "power settings saved net_grace_s=%d standby_off_s=%d idle_mhz=%d", guard.net, guard.off, guard.idle);
-        guard.net = guard.off = guard.idle = -1;
+        ESP_LOGI(TAG, "power settings saved net_grace_s=%d standby_off_s=%d cpu_mode=%d", guard.net, guard.off, guard.cpu_mode);
+        guard.net = guard.off = guard.cpu_mode = -1;
     }
 }
 
 static void StartPowerSettingsWriter() {
-    if ((s_net_grace_pending.load() < 0 && s_standby_off_pending.load() < 0 && s_idle_mhz_pending.load() < 0) ||
+    if ((s_net_grace_pending.load() < 0 && s_standby_off_pending.load() < 0 && s_cpu_mode_pending.load() < 0) ||
         esp_timer_get_time() < s_settings_retry_at.load() || s_settings_writer_running.exchange(true)) {
         return;
     }
@@ -357,33 +350,6 @@ static void StartPowerSettingsWriter() {
     if (!TaskExecutor::Schedule(PersistPowerSettings, TaskDomain::Storage)) {
         s_settings_retry_at.store(esp_timer_get_time() + 5LL * 1000000);
         s_settings_writer_running.store(false);
-    }
-}
-
-static bool ApplyPendingCpuFrequency() {
-    const int mhz = s_cpu_mhz_pending.exchange(0);
-    if (mhz == 0) {
-        return true;
-    }
-    const auto result = power_hw_cpu_freq_set(mhz);
-    if (result == ESP_OK || result == ESP_ERR_NOT_SUPPORTED) {
-        return true;
-    }
-    int empty = 0;
-    s_cpu_mhz_pending.compare_exchange_strong(empty, mhz);
-    return false;
-}
-
-static void CpuFreqAsyncCb(void* /*arg*/) {
-    s_cpu_freq_async_queued.store(false, std::memory_order_release);
-    if (!ApplyPendingCpuFrequency()) {
-        return;
-    }
-    if (s_cpu_mhz_pending.load() != 0 && !s_cpu_freq_async_queued.exchange(true, std::memory_order_acq_rel)) {
-        if (!ScreenLvAsync(CpuFreqAsyncCb)) {
-            s_cpu_freq_async_queued.store(false, std::memory_order_release);
-            ESP_LOGW(TAG, "cpu freq re-queue failed");
-        }
     }
 }
 
@@ -399,7 +365,7 @@ static void TickCb(void* /*arg*/) {
         PowerPolicyRequestShutdownLocked();
     }
     xSemaphoreGive(power_policy_mu);
-    PowerPolicyFlushCpuFreqOutsideLock();
+    PowerPolicyFlushHardwareOutsideLock();
 }
 
 static void FlushForegroundNetworkAsync() {
@@ -409,7 +375,7 @@ static void FlushForegroundNetworkAsync() {
     if (!TaskExecutor::Schedule(
             []() {
                 // 硬件执行器会重读最新 pending 状态，快速离页或再次待机不会重放旧需求。
-                PowerPolicyFlushCpuFreqOutsideLock();
+                PowerPolicyFlushHardwareOutsideLock();
                 s_foreground_flush_queued.store(false);
             },
             TaskDomain::Network)) {
@@ -430,8 +396,6 @@ const char* PowerPolicyModeName(PowerPolicyMode m) {
             return "Full";
         case PowerPolicyMode::NetActive:
             return "NetActive";
-        case PowerPolicyMode::KeepNet:
-            return "KeepNet";
         case PowerPolicyMode::AppIdle:
             return "AppIdle";
         case PowerPolicyMode::StandbyUi:
@@ -441,25 +405,16 @@ const char* PowerPolicyModeName(PowerPolicyMode m) {
     }
 }
 
-void PowerPolicyQueueCpuMhzLocked(int mhz) {
-    if (mhz == power_policy_queued_cpu_mhz) {
-        return;
-    }
-    power_policy_queued_cpu_mhz = mhz;
-    s_cpu_mhz_pending.store(mhz);
+static void UpdateCpuSceneLocked() {
+    const bool held = power_policy_mode == PowerPolicyMode::Full || power_policy_mode == PowerPolicyMode::NetActive ||
+                      NeedHeld(PowerNeed::LocalPlayback) ||
+                      DeviceWantsPerf(power_policy_device_state) || s_hw_flushing ||
+                      power_policy_wifi_stop_pending || power_policy_wifi_start_pending ||
+                      power_policy_main_rail_on_pending || power_policy_main_rail_off_pending;
+    PowerPolicyCpuSetPolicyScene(held);
 }
 
-void PowerPolicyFlushCpuFreqOutsideLock() {
-    if (s_cpu_mhz_pending.load() != 0) {
-        // 优先投递 UI 队列；失败则本任务直接定频
-        if (!s_cpu_freq_async_queued.exchange(true, std::memory_order_acq_rel)) {
-            if (!ScreenLvAsync(CpuFreqAsyncCb)) {
-                s_cpu_freq_async_queued.store(false, std::memory_order_release);
-                ApplyPendingCpuFrequency();
-            }
-        }
-    }
-
+void PowerPolicyFlushHardwareOutsideLock() {
     // 网络操作可能阻塞；单个执行方在锁外串行执行，每步重读最新请求。
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
     if (s_hw_flushing) {
@@ -491,9 +446,11 @@ void PowerPolicyFlushCpuFreqOutsideLock() {
         }
         if (action == Action::None) {
             s_hw_flushing = false;
+            UpdateCpuSceneLocked();
             xSemaphoreGive(power_policy_mu);
             break;
         }
+        UpdateCpuSceneLocked();
         xSemaphoreGive(power_policy_mu);
         esp_err_t result = ESP_OK;
         switch (action) {
@@ -528,6 +485,7 @@ void PowerPolicyFlushCpuFreqOutsideLock() {
                 power_policy_wifi_start_pending = true;
             }
             s_hw_flushing = false;
+            UpdateCpuSceneLocked();
             xSemaphoreGive(power_policy_mu);
             break;
         }
@@ -621,9 +579,6 @@ void PowerPolicyApplyLocked(PowerPolicyMode next) {
             power_policy_wifi_stopped_by_policy = false;
             power_policy_wifi_stop_pending = false;
             power_policy_wifi_start_pending = true;
-            if (next == PowerPolicyMode::KeepNet) {
-                ESP_LOGI(TAG, "WiFi kept for soft session (KeepNet)");
-            }
         }
     }
 
@@ -668,14 +623,11 @@ void PowerPolicyApplyLocked(PowerPolicyMode next) {
         PowerPolicyWakeTouchLocked();
     }
 
-    const int want_mhz =
-        (next == PowerPolicyMode::AppIdle) ? power_policy_idle_cpu_mhz : CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
     const bool want_pa = !NeedHeld(PowerNeed::PeripheralReset) && !NeedHeld(PowerNeed::UiKeepNet) &&
                          ((next == PowerPolicyMode::Full) ||
                           (next == PowerPolicyMode::NetActive &&
                            (DeviceWantsPa(power_policy_device_state) || NeedHeld(PowerNeed::AudioTesting))) ||
                           (next != PowerPolicyMode::StandbyUi && NeedHeld(PowerNeed::LocalPlayback)));
-    PowerPolicyQueueCpuMhzLocked(want_mhz);
 
     if (!NeedHeld(PowerNeed::UiKeepNet)) {
         power_hw_pa_set(want_pa);
@@ -687,6 +639,7 @@ void PowerPolicyApplyLocked(PowerPolicyMode next) {
 
 void PowerPolicyReevaluateLocked() {
     PowerPolicyApplyLocked(EvaluateLocked());
+    UpdateCpuSceneLocked();
 }
 
 PowerPolicy& PowerPolicy::GetInstance() {
@@ -709,6 +662,9 @@ void PowerPolicy::Init(Board* board) {
     if (power_policy_mu == nullptr) {
         power_policy_mu = xSemaphoreCreateMutex();
     }
+    InputSetActivityCallback([](InputKey key, InputAction action) {
+        PowerPolicy::GetInstance().NotifyKeyActivity(key, action);
+    });
     PowerPolicyStartStandbyLpTask();
     if (power_policy_tick == nullptr) {
         const esp_timer_create_args_t args = {
@@ -721,9 +677,9 @@ void PowerPolicy::Init(Board* board) {
         ESP_ERROR_CHECK(esp_timer_create(&args, &power_policy_tick));
         ESP_ERROR_CHECK(esp_timer_start_periodic(power_policy_tick, 1 * 1000 * 1000));
     }
-    ESP_LOGI(TAG, "init ok (user-idle %d s -> standby, net_grace %d s, LP shutdown %d s, idle_mhz=%d, light_sleep=%d)",
+    ESP_LOGI(TAG, "init ok (user-idle %d s -> standby, net_grace %d s, LP shutdown %d s, light_sleep=%d)",
              BOARD_IDLE_TO_STANDBY_SECONDS, power_policy_net_grace_sec, power_policy_standby_to_shutdown_sec,
-             power_policy_idle_cpu_mhz, kPowerPolicyStandbyLpUseLightSleep ? 1 : 0);
+             kPowerPolicyStandbyLpUseLightSleep ? 1 : 0);
 }
 
 void PowerPolicy::Acquire(PowerNeed need) {
@@ -731,10 +687,6 @@ void PowerPolicy::Acquire(PowerNeed need) {
         return;
     }
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
-    if (need == PowerNeed::PhoneCall || need == PowerNeed::BtAudio || need == PowerNeed::AudioSession ||
-        need == PowerNeed::LocalMic || need == PowerNeed::OtaDownload || need == PowerNeed::UiKeepNet ||
-        need == PowerNeed::PeripheralReset || need == PowerNeed::ForegroundNetwork) {
-    }
     uint8_t& ref = power_policy_need_ref[static_cast<int>(need)];
     if (ref < 255) {
         ++ref;
@@ -749,7 +701,7 @@ void PowerPolicy::Acquire(PowerNeed need) {
     if (need == PowerNeed::ForegroundNetwork) {
         FlushForegroundNetworkAsync();
     } else {
-        PowerPolicyFlushCpuFreqOutsideLock();
+        PowerPolicyFlushHardwareOutsideLock();
     }
 }
 
@@ -780,7 +732,7 @@ void PowerPolicy::Release(PowerNeed need) {
     if (need == PowerNeed::ForegroundNetwork) {
         FlushForegroundNetworkAsync();
     } else {
-        PowerPolicyFlushCpuFreqOutsideLock();
+        PowerPolicyFlushHardwareOutsideLock();
     }
 }
 
@@ -807,7 +759,7 @@ void PowerPolicy::NotifyDeviceState(DeviceState state) {
     }
     PowerPolicyReevaluateLocked();
     xSemaphoreGive(power_policy_mu);
-    PowerPolicyFlushCpuFreqOutsideLock();
+    PowerPolicyFlushHardwareOutsideLock();
 }
 
 void PowerPolicy::NotifyUserActivity() {
@@ -832,6 +784,7 @@ void PowerPolicy::NotifyUserActivity() {
     power_policy_last_user_activity_us = now;
 
     xSemaphoreGive(power_policy_mu);
+    NotifyCpuActivity();
 }
 
 bool PowerPolicy::IsTouchAsleep() const {
@@ -851,7 +804,7 @@ void PowerPolicy::RequestReevaluate() {
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
     PowerPolicyReevaluateLocked();
     xSemaphoreGive(power_policy_mu);
-    PowerPolicyFlushCpuFreqOutsideLock();
+    PowerPolicyFlushHardwareOutsideLock();
 }
 
 void PowerPolicy::OnStandbyOverlayDismissed() {
@@ -867,7 +820,7 @@ void PowerPolicy::OnStandbyOverlayDismissed() {
     PowerPolicyReevaluateLocked();
     power_policy_standby_wake_exit = false;
     xSemaphoreGive(power_policy_mu);
-    PowerPolicyFlushCpuFreqOutsideLock();
+    PowerPolicyFlushHardwareOutsideLock();
 }
 
 void PowerPolicy::RequestPowerOff() {
@@ -898,31 +851,16 @@ void PowerPolicy::OnPowerOffFailed() {
     RequestReevaluate();
 }
 
-int PowerPolicy::GetIdleCpuMhz() const {
-    return power_policy_idle_cpu_mhz;
-}
-
-void PowerPolicy::SetIdleCpuMhz(int mhz) {
-    mhz = NormalizeIdleMhz(mhz);
-    if (power_policy_mu == nullptr) {
-        if (power_policy_idle_cpu_mhz == mhz) {
-            return;
-        }
-        power_policy_idle_cpu_mhz = mhz;
-    } else {
+void PowerPolicy::SetCpuMode(PowerCpuMode mode) {
+    if (power_policy_mu != nullptr) {
         xSemaphoreTake(power_policy_mu, portMAX_DELAY);
-        if (power_policy_idle_cpu_mhz == mhz) {
-            xSemaphoreGive(power_policy_mu);
-            return;
-        }
-        power_policy_idle_cpu_mhz = mhz;
-        if (power_policy_mode == PowerPolicyMode::AppIdle) {
-            PowerPolicyQueueCpuMhzLocked(mhz);
-        }
-        xSemaphoreGive(power_policy_mu);
-        PowerPolicyFlushCpuFreqOutsideLock();
     }
-    s_idle_mhz_pending.store(mhz);
+    if (PowerPolicyCpuSetMode(mode)) {
+        s_cpu_mode_pending.store(static_cast<int>(GetCpuMode()));
+    }
+    if (power_policy_mu != nullptr) {
+        xSemaphoreGive(power_policy_mu);
+    }
     StartPowerSettingsWriter();
 }
 
@@ -951,7 +889,7 @@ void PowerPolicy::SetNetGraceSec(int sec) {
     }
     if (power_policy_mu != nullptr) {
         xSemaphoreGive(power_policy_mu);
-        PowerPolicyFlushCpuFreqOutsideLock();
+        PowerPolicyFlushHardwareOutsideLock();
     }
     StartPowerSettingsWriter();
 }

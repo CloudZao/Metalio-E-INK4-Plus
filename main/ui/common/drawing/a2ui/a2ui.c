@@ -40,7 +40,3 @@ void a2ui_dispatch_action(const char* name) {
 esp_err_t a2ui_handle_json(const char* json) {
     return a2ui_render_handle_json(json);
 }
-
-a2ui_refresh_t a2ui_take_pending_refresh(void) {
-    return a2ui_render_take_pending_refresh();
-}

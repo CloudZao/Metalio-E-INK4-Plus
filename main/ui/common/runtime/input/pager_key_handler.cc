@@ -33,6 +33,9 @@ static PagerKeyHandlerMailbox& Events() {
 }
 
 void PagerKey_Receive(PagerKeyHandlerAction action, PagerKeyHandlerPhase phase) {
+    if (phase == PagerKeyHandlerPhase::kClick) {
+        PowerPolicy::GetInstance().NotifyUserActivity();
+    }
     auto& mailbox = Events();
     const auto generation =
         phase == PagerKeyHandlerPhase::kCancel ? mailbox.generation.fetch_add(1) + 1 : mailbox.generation.load();

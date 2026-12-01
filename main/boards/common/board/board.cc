@@ -1,8 +1,12 @@
+#include <memory>
+#include <new>
+#include <cJSON.h>
 #include <esp_chip_info.h>
 #include <esp_log.h>
 #include <esp_ota_ops.h>
 #include <esp_random.h>
 #include "board.h"
+#include "boards/common/audio/audio_codec.h"
 #include "assets/lang_config.h"
 #include "infra/storage/settings.h"
 #include "infra/platform/system_info.h"
@@ -57,6 +61,60 @@ Camera* Board::GetCamera() {
 
 bool Board::GetBatteryLevel(int& level, bool& charging, bool& discharging) {
     return false;
+}
+
+std::string Board::EncodeDeviceStatusJson(const char* network_type, const char* name_key, const char* name,
+                                        const char* signal, bool include_temperature) try {
+    const auto failed = []() {
+        ESP_LOGE(TAG, "operation=device_status stage=encode result=no_memory");
+        return std::string{};
+    };
+    auto& board = Board::GetInstance();
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root) {
+        return failed();
+    }
+    auto* speaker = cJSON_AddObjectToObject(root.get(), "audio_speaker");
+    auto* codec = board.GetAudioCodec();
+    if (!speaker || (codec && !cJSON_AddNumberToObject(speaker, "volume", codec->output_volume()))) {
+        return failed();
+    }
+    auto* screen = cJSON_AddObjectToObject(root.get(), "screen");
+    auto* backlight = board.GetBacklight();
+    if (!screen || (backlight && !cJSON_AddNumberToObject(screen, "brightness", backlight->brightness()))) {
+        return failed();
+    }
+    int level = 0;
+    bool charging = false;
+    bool discharging = false;
+    if (board.GetBatteryLevel(level, charging, discharging)) {
+        auto* battery = cJSON_AddObjectToObject(root.get(), "battery");
+        if (!battery || !cJSON_AddNumberToObject(battery, "level", level) ||
+            !cJSON_AddBoolToObject(battery, "charging", charging)) {
+            return failed();
+        }
+    }
+    auto* network = cJSON_AddObjectToObject(root.get(), "network");
+    if (!network || !cJSON_AddStringToObject(network, "type", network_type) ||
+        (name_key && !cJSON_AddStringToObject(network, name_key, name)) ||
+        (signal && !cJSON_AddStringToObject(network, "signal", signal))) {
+        return failed();
+    }
+    float temperature = 0.0f;
+    if (include_temperature && board.GetTemperature(temperature)) {
+        auto* chip = cJSON_AddObjectToObject(root.get(), "chip");
+        if (!chip || !cJSON_AddNumberToObject(chip, "temperature", temperature)) {
+            return failed();
+        }
+    }
+    std::unique_ptr<char, decltype(&cJSON_free)> encoded(cJSON_PrintUnformatted(root.get()), cJSON_free);
+    if (!encoded) {
+        return failed();
+    }
+    return std::string(encoded.get());
+} catch (const std::bad_alloc&) {
+    ESP_LOGE(TAG, "operation=device_status stage=allocate result=no_memory");
+    return {};
 }
 
 std::string Board::GetSystemInfoJson() {

@@ -81,6 +81,7 @@ enum class VkTouchPhase {
     kDown,  // 按下
     kLong,  // 达到长按阈值
     kUp,    // 抬起
+    kCancel, // 取消当前按住，不生成点击
 };
 
 /** @brief 触摸采样任务投递盖板键边沿；不访问 LVGL，也不等待 UI。 */

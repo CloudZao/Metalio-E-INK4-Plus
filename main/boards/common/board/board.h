@@ -60,6 +60,17 @@ protected:
     Board();
     std::string GenerateUuid();
 
+    /**
+     * @brief 编码公共设备状态及当前网络字段，失败返回空字符串。
+     * @param network_type 网络类型。
+     * @param name_key 网络名称字段，为空时不写入名称。
+     * @param name 网络名称，由调用方持有。
+     * @param signal 信号描述，为空时不写入。
+     * @param include_temperature 是否附加芯片温度。
+     */
+    std::string EncodeDeviceStatusJson(const char* network_type, const char* name_key, const char* name,
+                                      const char* signal, bool include_temperature);
+
     // 软件生成的设备唯一标识
     std::string uuid_;
 
@@ -150,9 +161,6 @@ public:
 
     /** @brief 生成系统信息快照，板级信息生成失败时返回空字符串。 */
     virtual std::string GetSystemInfoJson();
-
-    /** @brief 调整当前联网方式的节能设置。 */
-    virtual void SetPowerSaveMode(bool enabled) = 0;
 
     /** @brief 生成板级信息快照，分配或编码失败时返回空字符串。 */
     virtual std::string GetBoardJson() = 0;

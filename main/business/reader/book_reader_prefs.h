@@ -34,7 +34,8 @@ extern "C" {
 // - margin / margin_px：旧成套边距及统一像素值，供未单独设置的边继承
 // - margin_top / margin_bottom / margin_left / margin_right：四边独立像素值
 // - foot_msk：正文底栏展示位图（0=整条隐藏；兼容旧 hide_prog）
-// - foot_layout：信息布局，0 全部底部、1 上下分栏
+// - foot_layout：信息布局，0 全部底部、1 上下分栏、2 自定义
+// - foot_positions：低十五位保存五项位置，高十五位保存信息排列顺序
 // - aa：阅读真 4 灰抗锯齿（L8 sidecar + 灰 LUT）
 // - underline：正文下划线 0关 / 1实线 / 2虚线
 // - shelf_view：书架封面网格 / 文件夹列表
@@ -53,18 +54,78 @@ enum {
     kBookReaderUnderlineDashed = 2,
     kBookReaderUnderlineModeCount = 3,
     kBookReaderFooterTitle = 1 << 0,     // 章节名称
-    kBookReaderFooterProgress = 1 << 1,  // 百分比 + 页码
+    kBookReaderFooterLegacyProgress = 1 << 1, // 旧进度位，仅用于读取已发布设置
     kBookReaderFooterBattery = 1 << 2,   // 电量
     kBookReaderFooterTime = 1 << 3,      // 时间
-    kBookReaderFooterAll = kBookReaderFooterTitle | kBookReaderFooterProgress | kBookReaderFooterBattery |
-        kBookReaderFooterTime,
-    kBookReaderFooterDefault = BOARD_READER_FOOTER_MASK_DEFAULT,
+    kBookReaderFooterPercent = 1 << 4, // 百分比进度
+    kBookReaderFooterPages = 1 << 5, // 页码
+    kBookReaderFooterAll = kBookReaderFooterTitle | kBookReaderFooterPercent | kBookReaderFooterPages |
+        kBookReaderFooterBattery | kBookReaderFooterTime,
+    kBookReaderFooterDefault = (BOARD_READER_FOOTER_MASK_DEFAULT & ~kBookReaderFooterLegacyProgress) |
+        ((BOARD_READER_FOOTER_MASK_DEFAULT & kBookReaderFooterLegacyProgress)
+             ? kBookReaderFooterPercent | kBookReaderFooterPages : 0),
 };
 
 enum {
     kBookReaderFooterBottom = 0, // 信息全部置于底部
     kBookReaderFooterSplit = 1, // 章节与百分比在顶部，时间、电量与页数在底部
+    kBookReaderFooterCustom = 2, // 独立配置每项信息的位置
 };
+
+enum {
+    kBookInformationTitle, // 章节名
+    kBookInformationPercent, // 百分比进度
+    kBookInformationPages, // 页码
+    kBookInformationTime, // 时间
+    kBookInformationBattery, // 电量
+    kBookInformationCount,
+};
+
+/** @brief 从布局快照读取信息位置，返回零表示隐藏，1–6 表示顶部及底部的左中右。 */
+inline int BookInformationPosition(uint32_t positions, int item) {
+    return item >= 0 && item < kBookInformationCount ? (positions >> (item * 3)) & 7u : 0;
+}
+
+/** @brief 按排列索引读取信息项，排列顺序在每个位置内独立生效。 */
+inline int BookInformationItemAt(uint32_t positions, int index) {
+    return (positions >> ((kBookInformationCount + index) * 3)) & 7u;
+}
+
+/** @brief 生成章节名、百分比进度、页码、时间、电量的默认顺序。 */
+inline constexpr uint32_t BookInformationDefaultOrder() {
+    uint32_t order = 0;
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        order |= static_cast<uint32_t>(i) << ((kBookInformationCount + i) * 3);
+    }
+    return order;
+}
+
+/** @brief 设置或取消信息位置；新连接插入目标组最左侧，其他信息的相对顺序保持不变。 */
+inline uint32_t BookInformationPlace(uint32_t positions, int item, int position) {
+    if (item < 0 || item >= kBookInformationCount || position < 0 || position > 6) {
+        return positions;
+    }
+    const int shift = item * 3;
+    positions = (positions & ~(7u << shift)) | (static_cast<uint32_t>(position) << shift);
+    if (!position) {
+        return positions;
+    }
+    uint32_t order = static_cast<uint32_t>(item) << (kBookInformationCount * 3);
+    int next = 1;
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        const int previous = BookInformationItemAt(positions, i);
+        if (previous != item) {
+            order |= static_cast<uint32_t>(previous) << ((kBookInformationCount + next++) * 3);
+        }
+    }
+    return (positions & ((1u << (kBookInformationCount * 3)) - 1)) | order;
+}
+
+/** @brief 获取自定义位置快照；current_layout 为真时返回当前生效布局的位置。 */
+uint32_t BookReaderPrefsFooterPositions(bool current_layout = false);
+
+/** @brief 应用自定义位置并异步保存完整快照，失败时保留当前配置。 */
+bool BookReaderPrefsSetFooterPositions(uint32_t positions);
 
 enum {
     kBookReaderShelfViewCover = 0,  // 封面网格
@@ -150,7 +211,7 @@ void BookReaderPrefsSetFooterMask(int mask);
 /** @brief 获取阅读信息布局，默认全部底部。 */
 int BookReaderPrefsFooterLayout(void);
 
-/** @brief 设置阅读信息布局并异步保存。 */
+/** @brief 设置阅读信息预设并异步保存；自定义通过位置快照应用。 */
 void BookReaderPrefsSetFooterLayout(int layout);
 
 /** @brief 切换单比特；返回最新 mask */

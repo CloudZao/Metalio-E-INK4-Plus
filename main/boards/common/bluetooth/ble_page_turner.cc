@@ -514,7 +514,8 @@ static int Referenced(uint16_t connection, const ble_gatt_error* error, ble_gatt
                 Fail(BLE_HS_EBADDATA);
             } else {
                 s_reports[s_subscribing].buttons =
-                    (s_model == BlePageTurnerModel::kFree2 && Free2ButtonsIsButtonReport(reference[0], reference[1])) ||
+                    ((s_model == BlePageTurnerModel::kFree2 || s_model == BlePageTurnerModel::kFree2R) &&
+                     Free2ButtonsIsButtonReport(reference[0], reference[1])) ||
                     (s_model == BlePageTurnerModel::kFree3R &&
                      Free3RButtonsIsButtonReport(reference[0], reference[1])) ||
                     (s_model == BlePageTurnerModel::kSmart1E &&
@@ -1067,7 +1068,8 @@ static int GapEvent(ble_gap_event* event, void*) {
             if (index == s_active_button_report) {
                 InputLocked(key);
                 // 单字节方向指令没有松开通知，立即结束内部按压状态以保留连续同向短按。
-                if ((s_model == BlePageTurnerModel::kFree2 && s_reports[index].id == kFree2ButtonsClickReportId) ||
+                if (((s_model == BlePageTurnerModel::kFree2 || s_model == BlePageTurnerModel::kFree2R) &&
+                     s_reports[index].id == kFree2ButtonsClickReportId) ||
                     (s_model == BlePageTurnerModel::kSmart1E && s_reports[index].id == kSmart1EButtonsClickReportId)) {
                     InputLocked(0);
                 }

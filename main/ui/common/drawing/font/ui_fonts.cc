@@ -227,8 +227,7 @@ static bool PublishFont(const UiFontResourcePtr& resource, uint32_t revision, bo
         }
         ESP_LOGI("UiFont", "operation=%s result=ready source=%s reused=%d", restore ? "restore" : "apply",
                  resource->file[0] ? "sd_ttf" : "builtin", reused ? 1 : 0);
-        ScreenShowToast(std::strcmp(LangCode, "zh-CN") == 0 ? "系统字体应用成功"
-                                                         : "System font applied successfully");
+        ScreenShowToast(LangString_SETTINGS_SYSTEM_FONT_APPLIED_SUCCESSFULLY);
     }
     return applied;
 }
@@ -290,11 +289,8 @@ static void RefreshFontSource(unsigned generation) {
         lv_obj_invalidate(lv_screen_active());
     }
     if (failed && !paused) {
-        const bool chinese = std::strcmp(LangCode, "zh-CN") == 0;
-        ScreenDialogAction actions[] = {{chinese ? "确定" : "OK", {}}};
-        if (ScreenShowChoiceDialog(lv_screen_active(), chinese
-                ? "系统字体恢复失败，已使用默认字体。请检查 SD 卡和字体文件。"
-                : "Could not restore the system font. Using the default font. Check the SD card and font file.",
+        ScreenDialogAction actions[] = {{LangString_SETTINGS_OK, {}}};
+        if (ScreenShowChoiceDialog(lv_screen_active(), LangString_SETTINGS_FONT_RESTORE_FAILED,
                 actions, 1)) {
             std::lock_guard<std::mutex> lock(s_font_mutex);
             s_restore_failed = false;

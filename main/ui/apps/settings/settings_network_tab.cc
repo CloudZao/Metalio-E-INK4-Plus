@@ -309,7 +309,7 @@ static void OnSimIntClicked(lv_event_t* /*e*/) {
 }
 
 static void BuildWifiConfigSection(lv_obj_t* page) {
-    s_ui.wifi_power_btn = SettingsCreateToggle(page, "Wi-Fi", OnWifiPowerClicked);
+    s_ui.wifi_power_btn = SettingsCreateToggle(page, LangString_COMMON_WIFI, OnWifiPowerClicked);
     s_ui.wifi_cfg_box = lv_obj_get_parent(s_ui.wifi_power_btn);
 
     RefreshWifiPower(nullptr);
@@ -343,7 +343,7 @@ void SettingsNetworkTab_Reset() {
 }
 
 const char* SettingsNetworkTab_CurrentName() {
-    return IsCellNetwork() ? "4G" : "WiFi";
+    return IsCellNetwork() ? LangString_COMMON_CELLULAR_4G : LangString_COMMON_WIFI;
 }
 
 void SettingsNetworkTab_Build(lv_obj_t* page) {
@@ -354,10 +354,10 @@ void SettingsNetworkTab_Build(lv_obj_t* page) {
     #if CONFIG_PRODUCT_GLOBAL
     s_request = NetworkSettingsCurrent();
     auto* group = SettingsCreateListGroup(page);
-    SettingsCreateListRow(group, std::strcmp(LangCode, "zh-CN") == 0 ? "连接方式" : "Connection mode", "Wi-Fi");
+    SettingsCreateListRow(group, LangString_SETTINGS_CONNECTION_MODE, LangString_COMMON_WIFI);
     RefreshNetworkOptions();
     #else
-    auto* mode_section = SettingsCreateSection(page, std::strcmp(LangCode, "zh-CN") == 0 ? "连接方式" : "Connection mode");
+    auto* mode_section = SettingsCreateSection(page, LangString_SETTINGS_CONNECTION_MODE);
     auto* modes = SettingsCreateListGroup(mode_section);
     s_ui.wifi_btn = SettingsCreateListRow(modes, LangString_SETTINGS_NET_MODE_WIFI, "", OnNetworkOptionClicked,
                                          static_cast<intptr_t>(NetworkType::WIFI), false);
@@ -369,6 +369,6 @@ void SettingsNetworkTab_Build(lv_obj_t* page) {
     ScheduleSimSlotQuery();
     RefreshNetworkOptions();
     #endif
-    auto* info = SettingsCreateSection(page, std::strcmp(LangCode, "zh-CN") == 0 ? "网络信息" : "Network information");
+    auto* info = SettingsCreateSection(page, LangString_SETTINGS_NETWORK_INFORMATION);
     SettingsNetworkSignal_Build(info, true);
 }

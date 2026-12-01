@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <new>
+#include "assets/lang_bluetooth.h"
 #include "ui/common/widgets/screen_keyboard.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -160,7 +161,7 @@ void ScreenKeyboardKeyboard::Fill(ScreenKeyboardKbKeyDesc out[kKbKeysCap]) {
             language_label ? ScreenKeyboardKbAction::kLanguage : ScreenKeyboardKbAction::kShift);
         put(28, "", ScreenKeyboardKbAction::kBackspace);
         put(30, "?123", ScreenKeyboardKbAction::kModeSym);
-        put(31, "Space", ScreenKeyboardKbAction::kSpace);
+        put(31, LangString_BT_HID_SPACE, ScreenKeyboardKbAction::kSpace);
         put(32, "", ScreenKeyboardKbAction::kConfirm);
     } else {
         const bool more = mode == ScreenKeyboardKbMode::kMore;
@@ -170,7 +171,7 @@ void ScreenKeyboardKeyboard::Fill(ScreenKeyboardKbKeyDesc out[kKbKeysCap]) {
         put(27, "", ScreenKeyboardKbAction::kBackspace);
         put(30, "abc", ScreenKeyboardKbAction::kModeEn);
         put(31, more ? "123" : "#+=", more ? ScreenKeyboardKbAction::kModeSym : ScreenKeyboardKbAction::kModeMore);
-        put(32, "Space", ScreenKeyboardKbAction::kSpace);
+        put(32, LangString_BT_HID_SPACE, ScreenKeyboardKbAction::kSpace);
         put(33, "", ScreenKeyboardKbAction::kConfirm);
     }
 }

@@ -10,11 +10,13 @@
 - `generate_quick_control_icons.py`：生成快捷控制图标数据，由同一 CMake 文件调用。
 - `compress_binary.py`：将二进制保存为长度与 zlib 数据，构建用于内置关机图。输入源文件和输出路径为两个位置参数。
 - `compress_lvgl_font.py`：将 LVGL `fmt_txt` 位图重编码为原生压缩格式，固件字体构建使用它；同时向像素字体生成器提供编码函数。
-- `gen_lang.py`：由资源构建生成中英文运行时字符串表及提示音嵌入；原始语言资源在 `main/assets/`。
-- `pack_ap_fileman.py`：生成本地文件管理页面资源，输入 HTML、翻译及输出目录由构建指定。
+- `gen_lang.py`：从 `main/assets/lang_home.cc` 导出编译期文案头，供固件和阅读模拟器构建使用；固件运行时语言表仍直接编译该源文件。
+- `pack_ap_fileman.py`：从同一文案源读取网页中英文翻译，将 HTML 中的资源标识替换为语言表后压缩打包；输入 HTML、文案源及输出目录由构建指定。
 - `attach_upgrade_resources.py`：固件构建后的资源附加步骤，由根 CMake 调用；它修改指定输出镜像，不修改原始图片。
 
 参数以对应脚本的 `--help` 和 CMake 调用为准。图像与字体生成需要 Pillow；其余依赖由脚本实际导入决定。构建会写入输出路径，不能把输出指向原始素材。
+
+界面文案统一维护在 `main/assets/lang_home.cc`：`LANG_STRING_LIST` 用于随设备语言切换的文案，`LANG_WEB_STRING_LIST` 用于网页翻译，`LANG_EXTERNAL_LITERAL_LIST` 用于双语文件及协议消息的编译期常量。天气名称与识别映射也在该文件维护。生成头和压缩网页属于构建产物，不单独编辑或纳入 Git。
 
 ## 手工再生成
 

@@ -37,7 +37,7 @@ static void OnAgingTestClicked(lv_event_t* /*e*/) {
 }
 
 void SettingsTestTab_Build(lv_obj_t* page) {
-    auto* tests = SettingsCreateSection(page, std::strcmp(LangCode, "zh-CN") == 0 ? "测试模式" : "Test modes");
+    auto* tests = SettingsCreateSection(page, LangString_SETTINGS_TEST_MODES);
     auto* group = SettingsCreateListGroup(tests);
     SettingsCreateListRow(group, LangString_SETTINGS_TEST_AUTO, "", OnAutoTestClicked);
     SettingsCreateListRow(group, LangString_SETTINGS_TEST_TOUCH, "", OnTouchTestClicked);
@@ -47,7 +47,7 @@ void SettingsTestTab_Build(lv_obj_t* page) {
                           [](lv_event_t*) { ScreenNavigateTo(SettingsTestDisplayScreen::Create); });
     SettingsCreateListRow(group, LangString_SETTINGS_TEST_MARGIN, "",
                           [](lv_event_t*) { ScreenNavigateTo(SettingsTestMarginScreen::Create); });
-    auto* operations = SettingsCreateSection(page, std::strcmp(LangCode, "zh-CN") == 0 ? "系统操作" : "System actions");
+    auto* operations = SettingsCreateSection(page, LangString_SETTINGS_SYSTEM_ACTIONS);
     auto* actions = SettingsCreateListGroup(operations);
     SettingsCreateListRow(actions, LangString_SETTINGS_TEST_POWER_OFF, "",
                           [](lv_event_t*) { PowerPolicy::GetInstance().RequestPowerOff(); });

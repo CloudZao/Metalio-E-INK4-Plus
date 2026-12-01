@@ -30,7 +30,7 @@ static void Refresh(lv_timer_t*) {
     lv_label_set_text(s_state, state.timed_out ? LangString_PAGER_AUTO_TIMEOUT : LangString_PAGER_AUTO_HINT);
     const bool connected = state.state == BlePageTurnerState::kConnected;
     lv_label_set_text(s_current, connected ? BlePageTurnerModelName(state.target_model) :
-        std::strcmp(LangCode, "zh-CN") == 0 ? "未连接" : "Not connected");
+        LangString_SETTINGS_NOT_CONNECTED);
 }
 
 static void Deleted(lv_event_t* event) {
@@ -50,7 +50,7 @@ void SettingsPagerTab_Build(lv_obj_t* page) {
     lv_obj_set_style_pad_row(s_root, kSettingsSectionGap, 0);
     lv_obj_add_event_cb(s_root, Deleted, LV_EVENT_DELETE, nullptr);
     auto* auto_section = SettingsCreateSection(s_root,
-        std::strcmp(LangCode, "zh-CN") == 0 ? "翻页器设置" : "Page turner settings");
+        LangString_SETTINGS_PAGE_TURNER_SETTINGS);
     auto* automatic = SettingsCreateListGroup(auto_section);
     s_switch = SettingsCreateToggle(automatic, LangString_PAGER_AUTO, [](lv_event_t* event) {
         const bool enabled = lv_obj_has_state(lv_event_get_current_target_obj(event), LV_STATE_CHECKED);

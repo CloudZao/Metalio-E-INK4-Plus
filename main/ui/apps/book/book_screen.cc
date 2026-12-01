@@ -58,6 +58,8 @@ static std::atomic<unsigned> s_recent_generation{0};
 struct RecentProgressWork : ScreenUiCompletion {
     unsigned generation = 0;         // 阅读首页代次
     lv_obj_t* screen = nullptr;      // 仅在 UI 回调中比较，不由后台访问
+    int initial_progress[kBookHomeSnapshotRecentDisplayMax]{}; // 首帧已显示的百分比，未知为 -1
+    bool changed = false; // 后台结果是否改变首帧数据
     std::vector<std::string> paths;  // 最多两本可见最近阅读
 };
 
@@ -67,11 +69,14 @@ static void LoadRecentProgress(void* arg) {
     try {
         SdAccessTransaction transaction;
         if (transaction) {
-            for (const auto& path : work->paths) {
+            for (size_t i = 0; i < work->paths.size(); ++i) {
+                const auto& path = work->paths[i];
                 if (work->generation != s_recent_generation.load() || SdAccessIsQuiescing()) {
                     break;
                 }
-                BookProgressCacheUpsert(path.c_str(), BookSession::PeekProgress(path.c_str()));
+                const auto loaded = BookSession::PeekProgress(path.c_str());
+                work->changed |= work->initial_progress[i] != loaded.progress_x10;
+                BookProgressCacheUpsert(path.c_str(), loaded);
             }
         }
     } catch (const std::bad_alloc&) {
@@ -79,8 +84,8 @@ static void LoadRecentProgress(void* arg) {
     }
     work->apply = [](ScreenUiCompletion* completion) {
         std::unique_ptr<RecentProgressWork> owner(static_cast<RecentProgressWork*>(completion));
-        if (owner->generation == s_recent_generation.load() && Book_State().shelf.list_scr == owner->screen &&
-            lv_screen_active() == owner->screen) {
+        if (owner->changed && owner->generation == s_recent_generation.load() &&
+            Book_State().shelf.list_scr == owner->screen && lv_screen_active() == owner->screen) {
             RenderReadingHome();
         }
     };
@@ -212,6 +217,9 @@ static lv_obj_t* CreateBookHome(bool continue_latest, const std::string& resume_
             work->screen = scr;
             work->generation = s_recent_generation.load();
             for (const auto& info : st.shelf.books) {
+                BookSession::ProgressPeek initial;
+                BookProgressCacheTryGet(info.path.c_str(), initial);
+                work->initial_progress[work->paths.size()] = initial.progress_x10;
                 work->paths.push_back(info.path);
             }
             if (!TaskExecutor::Schedule([work]() { LoadRecentProgress(work); }, TaskDomain::Storage)) {

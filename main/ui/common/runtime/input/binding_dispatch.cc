@@ -242,6 +242,7 @@ void BindingDispatch(BindingKey key, InputAction action) {
     if (long_press && mask == 0) {
         mask = KeyBindingsGet(key, false) & (BindingBit(BindingAction::Previous) | BindingBit(BindingAction::Next));
     }
+    PowerCpuWorkHold cpu_work;
     Execute(key, mask, long_press);
     if (reader_volume_key && action == InputDoubleClick) {
         Execute(key, mask, long_press);

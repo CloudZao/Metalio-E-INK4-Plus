@@ -16,6 +16,7 @@
 #define DISPLAY_CONTENT_H (DISPLAY_HEIGHT - DISPLAY_CONTENT_TOP_INSET - DISPLAY_CONTENT_BOTTOM_INSET)
 #define DISPLAY_TOUCH_OFFSET_X 0  // 内缩后的触点 X 偏移
 #define DISPLAY_TOUCH_OFFSET_Y 0  // 内缩后的触点 Y 偏移，负值向上
+#define EPD_TPS_WAKEUP_DELAY_US 4000  // WAKEUP 到 I2C 访问的等待时间，单位 us；TPS65185 要求至少 1800us
 #define EPD_VCOM_MV 1200
 #define EPD_VCOM_MIN_MV 1000  // 屏幕校准电压绝对值下限，毫伏
 #define EPD_VCOM_MAX_MV 3000  // 屏幕校准电压绝对值上限，毫伏
@@ -172,10 +173,11 @@
 #define BOARD_CHARGE_CURRENT_DEFAULT_MA 1000               // 默认充电电流，毫安
 
 // CPU与超时策略
-#define BOARD_IDLE_CPU_MHZ 320                  // 默认空闲频率
-#define BOARD_IDLE_CPU_LOW_MHZ 160              // 空闲低频档
-#define BOARD_IDLE_CPU_MID_MHZ 240              // 空闲中频档
-#define BOARD_IDLE_CPU_HIGH_MHZ 320             // 空闲高频档
+#define BOARD_CPU_PERFORMANCE_MHZ {320, 320, 320} // 性能模式：特定场景、活跃、空闲，MHz
+#define BOARD_CPU_NORMAL_MHZ {320, 320, 53}       // 正常模式：特定场景、活跃、空闲，MHz
+#define BOARD_CPU_SAVING_MHZ {320, 160, 53}       // 省电模式：特定场景、活跃、空闲，MHz
+#define BOARD_CPU_MODE_DEFAULT 1                // 默认正常模式；0性能、1正常、2省电
+#define BOARD_CPU_ACTIVE_HOLD_MS 1500            // 最后一次活动结束后保持活跃的时长，毫秒
 #define BOARD_IDLE_TO_STANDBY_SECONDS (5 * 60) // 无操作进入浅睡待机的秒数
 #define BOARD_NET_GRACE_OPTIONS_SECONDS {30, 60, 120, 0} // 空闲保网档位，秒；0表示永不因空闲断网
 #define BOARD_NET_GRACE_SECONDS 30                    // 默认空闲保网时长，秒；0表示永不自动断网

@@ -27,53 +27,7 @@ static std::mutex s_fetch_mutex;
 static std::atomic<bool> s_refresh_requested{false};
 static void (*s_refresh_completed)() = nullptr;
 
-static const WeatherPhenom kPhenoms[] = {
-    {"00", "晴", "Sunny", "Clear"},
-    {"01", "多云", "Cloudy", "Cloudy"},
-    {"02", "阴", "Overcast", "Overcast"},
-    {"03", "阵雨", "Shower", "Shower"},
-    {"04", "雷阵雨", "Thundershower", "Thundershower"},
-    {"05", "雷阵雨伴有冰雹", "Thundershower with hail", "Thundershower with hail"},
-    {"06", "雨夹雪", "Sleet", "Sleet"},
-    {"07", "小雨", "Light rain", "Light rain"},
-    {"08", "中雨", "Moderate rain", "Moderate rain"},
-    {"09", "大雨", "Heavy rain", "Heavy rain"},
-    {"10", "暴雨", "Storm", "Storm"},
-    {"11", "大暴雨", "Heavy storm", "Heavy storm"},
-    {"12", "特大暴雨", "Severe storm", "Severe storm"},
-    {"13", "阵雪", "Snow flurry", "Snow flurry"},
-    {"14", "小雪", "Light snow", "Light snow"},
-    {"15", "中雪", "Moderate snow", "Moderate snow"},
-    {"16", "大雪", "Heavy snow", "Heavy snow"},
-    {"17", "暴雪", "Snowstorm", "Snowstorm"},
-    {"18", "雾", "Fog", "Fog"},
-    {"19", "冻雨", "Ice rain", "Ice rain"},
-    {"20", "沙尘暴", "Duststorm", "Duststorm"},
-    {"21", "小到中雨", "Light to moderate rain", "Light to moderate rain"},
-    {"22", "中到大雨", "Moderate to heavy rain", "Moderate to heavy rain"},
-    {"23", "大到暴雨", "Heavy rain to storm", "Heavy rain to storm"},
-    {"24", "暴雨到大暴雨", "Storm to heavy storm", "Storm to heavy storm"},
-    {"25", "大暴雨到特大暴雨", "Heavy to severe storm", "Heavy to severe storm"},
-    {"26", "小到中雪", "Light to moderate snow", "Light to moderate snow"},
-    {"27", "中到大雪", "Moderate to heavy snow", "Moderate to heavy snow"},
-    {"28", "大到暴雪", "Heavy snow to snowstorm", "Heavy snow to snowstorm"},
-    {"29", "浮尘", "Dust", "Dust"},
-    {"30", "扬沙", "Sand", "Sand"},
-    {"31", "强沙尘暴", "Sandstorm", "Sandstorm"},
-    {"32", "浓雾", "Dense fog", "Dense fog"},
-    {"33", "龙卷风", "Tornado", "Tornado"},
-    {"34", "弱高吹雪", "Weak high blow snow", "Weak high blow snow"},
-    {"35", "轻雾", "Mist", "Mist"},
-    {"49", "强浓雾", "Heavy dense fog", "Heavy dense fog"},
-    {"53", "霾", "Haze", "Haze"},
-    {"54", "中度霾", "Moderate haze", "Moderate haze"},
-    {"55", "重度霾", "Severe haze", "Severe haze"},
-    {"56", "严重霾", "Hazardous haze", "Hazardous haze"},
-    {"57", "大雾", "Heavy fog", "Heavy fog"},
-    {"58", "特强浓雾", "Extra-heavy dense fog", "Extra-heavy dense fog"},
-    {"301", "雨", "Rain", "Rain"},
-    {"302", "雪", "Snow", "Snow"},
-};
+
 
 static void WeatherStoreCache(const WeatherSnap& snap, const char* day) {
     std::lock_guard<std::mutex> lock(s_cache_mutex);
@@ -267,42 +221,6 @@ void WeatherEnsureCached() {
     }
     WeatherSaveNvs(snapshot, today);
     WeatherStoreCache(snapshot, today);
-}
-
-bool WeatherCodeKnown(const char* code) {
-    if (code == nullptr || code[0] == '\0') {
-        return false;
-    }
-    for (const auto& p : kPhenoms) {
-        if (std::strcmp(p.code, code) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-const char* WeatherMapTextToCode(const char* text) {
-    if (text == nullptr || text[0] == '\0') {
-        return nullptr;
-    }
-    for (const auto& p : kPhenoms) {
-        if (std::strcmp(text, p.zh) == 0 || std::strcmp(text, p.en_day) == 0 || std::strcmp(text, p.en_night) == 0) {
-            return p.code;
-        }
-    }
-    return nullptr;
-}
-
-const WeatherPhenom* WeatherFindPhenom(const char* code) {
-    if (code == nullptr || code[0] == '\0') {
-        return nullptr;
-    }
-    for (const auto& p : kPhenoms) {
-        if (std::strcmp(p.code, code) == 0) {
-            return &p;
-        }
-    }
-    return nullptr;
 }
 
 void WeatherFormatCode(char* out, size_t out_len, int n) {

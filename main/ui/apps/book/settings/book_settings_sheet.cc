@@ -25,6 +25,7 @@
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/drawing/screen_draw.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/apps/book/book_font_runtime.h"
 #include "ui/apps/book/book_geom.h"
 #include "ui/apps/book/book_nav.h"
@@ -60,6 +61,8 @@
 
 void BuildReadingBottomSheet();
 static void OnSheetFooterLayout(lv_event_t* event);
+static void ApplyInformationGeometry(const lv_area_t& previous_area);
+static void SetLiveSheetButton(lv_obj_t* button, bool active);
 
 static constexpr int kDurationTab = 4;
 static constexpr int kReadingCardSideInset = 4;    // 主卡片左右内收的物理像素
@@ -368,7 +371,7 @@ static void PlaceSettingsCaption(lv_obj_t* label, int column) {
 
 static lv_obj_t* SettingsRow(lv_obj_t* parent, const char* title, int count, const char* const* names,
                              lv_event_cb_t event, const int* values, int selected, bool mask = false, int slots = 0,
-                             int column = 0, int row_height = 0) {
+                             int column = 0, int row_height = 0, int first_row_count = 0) {
     const int w = ScreenContentSize(parent).width;
     const int h = std::max<int>(row_height, SettingsRowHeight());
     const int start = column > 0 ? column : SettingsColumn(parent, {title});
@@ -377,21 +380,29 @@ static lv_obj_t* SettingsRow(lv_obj_t* parent, const char* title, int count, con
     for (int i = 0; i < count; ++i) {
         minimum_width = std::max<int>(minimum_width, ScreenMeasureTextWidth(Book_ItemFont(), names[i]) + UiSx(16));
     }
-    const int wanted = slots > count ? slots : count;
+    const int wanted = slots > 0 ? slots : count;
     const int columns = UiLayoutCount(w - start, minimum_width, gap, wanted);
-    const int rows = (count + columns - 1) / columns;
+    const int rows = first_row_count > 0 ? 2 : (count + columns - 1) / columns;
     auto* row = SheetBox(parent, w, h * rows);
+    lv_obj_t* caption = nullptr;
     if (title && *title) {
-        auto* label = SheetLabel(row, title);
-        PlaceSettingsCaption(label, start);
+        caption = SheetLabel(row, title);
+        PlaceSettingsCaption(caption, start);
     }
-    const int bw = std::max<int>(1, (static_cast<int>(w) - start - static_cast<int>(gap) * (columns - 1)) / columns);
     for (int i = 0; i < count; ++i) {
+        const int row_index = first_row_count > 0 ? (i < first_row_count ? 0 : 1) : i / columns;
+        const int row_columns = first_row_count > 0 ? (row_index == 0 ? first_row_count : count - first_row_count) : columns;
+        const int row_item = first_row_count > 0 ? (row_index == 0 ? i : i - first_row_count) : i % columns;
+        const int bw = std::max<int>(1, (w - start - gap * (row_columns - 1)) / row_columns);
         const bool on = mask ? (selected & values[i]) != 0 : selected == values[i];
         const int button_h = h - UiSy(12);
         auto* btn = SheetButton(row, names[i], bw, button_h, event, values[i], on, UiSx(7));
-        lv_obj_set_pos(btn, start + i % columns * (bw + gap), i / columns * h + (h - button_h) / 2);
+        lv_obj_set_pos(btn, start + row_item * (bw + gap), row_index * h + (h - button_h) / 2);
         s_sheet_bindings.push_back({btn, event, values[i], mask});
+    }
+    if (caption) {
+        lv_obj_update_layout(row);
+        lv_obj_align(caption, LV_ALIGN_LEFT_MID, 0, 0);
     }
     return row;
 }
@@ -406,13 +417,27 @@ enum BookSettingsSheetSettingsPage {
     kSettingsAntialias,
     kSettingsSpacing,
     kSettingsUnderline,
-    kSettingsTurning
+    kSettingsTurning,
+    kSettingsFooterCustom,
 };
 
 static constexpr int kAdjustFont = 100;
 static constexpr int kAdjustAutoTurn = 101;
 static constexpr int kAdjustShake = 102;
 static BookTextOption s_margin_option = BookTextOption::MarginTop;  // 当前选中的阅读边距
+
+static uint32_t s_custom_footer_draft = 0; // 仅应用后提交阅读偏好
+static int s_custom_footer_selected = -1; // 当前正在编辑的信息，-1 为未选中
+
+struct BookSettingsFooterWidgets {
+    lv_obj_t* owner = nullptr; // 所属面板，删除时清空控件引用
+    lv_obj_t* items[kBookInformationCount] = {};
+    lv_obj_t* positions[6] = {};
+    lv_obj_t* board = nullptr; // 在主绘制阶段绘制连接，避免浅灰线在单色屏消失
+    BookInformationView preview;
+};
+
+static BookSettingsFooterWidgets s_custom_footer_widgets;
 
 struct BookSettingsSheetNumericRow {
     int option = 0, value = 0, original = 0, minimum = 0, maximum = 0, step = 1;  // 手势内的参数快照
@@ -480,6 +505,8 @@ static const char* SettingsPageTitle(int page) {
             return LangString_BOOK_ORIENT_TITLE;
         case kSettingsFooter:
             return LangString_BOOK_CHAPTER_PROGRESS;
+        case kSettingsFooterCustom:
+            return LangString_BOOK_CUSTOM_LAYOUT;
         case kSettingsTapZones:
             return LangString_BOOK_TAP_ZONES_TITLE;
         case kSettingsBackground:
@@ -670,6 +697,8 @@ static void SettingsBack(lv_event_t* event) {
     if (st.settings.reader_tab == 3 && st.settings.reader_settings_page != kSettingsHome) {
         if (st.settings.reader_settings_page == kSettingsTapZones && TapZonePickOpen()) {
             st.tap.tap_zone_pick_cell = -1;
+        } else if (st.settings.reader_settings_page == kSettingsFooterCustom) {
+            st.settings.reader_settings_page = kSettingsFooter;
         } else {
             st.settings.reader_settings_page = kSettingsHome;
             st.tap.tap_zone_pick_cell = -1;
@@ -923,15 +952,177 @@ static const char* SheetTurnSummary() {
     return LangString_BOOK_TURN_SLIDE;
 }
 
+static void DrawFooterConnections(lv_event_t* event) {
+    auto& widgets = s_custom_footer_widgets;
+    auto* layer = lv_event_get_layer(event);
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = UiColorForeground();
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < kBookInformationCount; ++i) {
+            const int position = BookInformationPosition(s_custom_footer_draft, i) - 1;
+            const bool active = s_custom_footer_selected == i;
+            if (position < 0 || position >= 6 || active != (pass == 1)) {
+                continue;
+            }
+            lv_area_t from, to;
+            lv_obj_get_coords(widgets.items[i], &from);
+            lv_obj_get_coords(widgets.positions[position], &to);
+            const int x = from.x2 + 1, y = (from.y1 + from.y2) / 2;
+            const int dx = to.x1 - x, dy = (to.y1 + to.y2) / 2 - y;
+            const int distance = std::max(std::abs(dx), std::abs(dy));
+            if (!distance) {
+                continue;
+            }
+            line.width = active ? 3 : 1;
+            // 单色面板以稀疏短线表现淡连接，斜线不依赖仅支持横纵线的虚线样式。
+            const int step = active ? distance : UiSx(8);
+            const int length = active ? distance : UiSx(3);
+            for (int offset = 0; offset < distance; offset += step) {
+                const int end = std::min(offset + length, distance);
+                line.p1 = {x + dx * offset / distance, y + dy * offset / distance};
+                line.p2 = {x + dx * end / distance, y + dy * end / distance};
+                lv_draw_line(layer, &line);
+            }
+        }
+    }
+}
+
+static void RefreshFooterCustom() {
+    auto& widgets = s_custom_footer_widgets;
+    if (!widgets.owner) {
+        return;
+    }
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        const bool active = s_custom_footer_selected == i;
+        SetLiveSheetButton(widgets.items[i], active);
+    }
+    for (int position = 0; position < 6; ++position) {
+        const bool active = s_custom_footer_selected >= 0 &&
+            BookInformationPosition(s_custom_footer_draft, s_custom_footer_selected) == position + 1;
+        SetLiveSheetButton(widgets.positions[position], active);
+    }
+    lv_obj_invalidate(widgets.board);
+    const char* sample[] = {LangString_BOOK_FOOTER_TITLE, "36.5%", "128 / 350", "12:30", "82%"};
+    const auto* font = Book_ListFont();
+    UpdateBookInformationView(widgets.preview, s_custom_footer_draft, sample, font,
+                              UiSx(8), UiSx(8));
+}
+
+static void FooterCustomSelect(lv_event_t* event) {
+    lv_event_stop_bubbling(event);
+    const int item = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    s_custom_footer_selected = s_custom_footer_selected == item ? -1 : item;
+    RefreshFooterCustom();
+    EpdRequestBlackEqualization();
+}
+
+static void FooterCustomPlace(lv_event_t* event) {
+    lv_event_stop_bubbling(event);
+    if (s_custom_footer_selected < 0) {
+        return;
+    }
+    const int position = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    const int next = BookInformationPosition(s_custom_footer_draft, s_custom_footer_selected) == position ? 0 : position;
+    s_custom_footer_draft = BookInformationPlace(s_custom_footer_draft, s_custom_footer_selected, next);
+    RefreshFooterCustom();
+    EpdRequestBlackEqualization();
+}
+
+static void FooterCustomApply(lv_event_t* event) {
+    lv_event_stop_bubbling(event);
+    const auto area = ReadContentArea();
+    const bool applied = BookReaderPrefsSetFooterPositions(s_custom_footer_draft);
+    if (applied) {
+        ApplyInformationGeometry(area);
+    }
+    ScreenShowToast(applied ? LangString_BOOK_APPLY_SUCCEEDED : LangString_BOOK_APPLY_FAILED);
+}
+
+static void BuildFooterCustom(lv_obj_t* body, int width) {
+    s_custom_footer_widgets = {};
+    auto& widgets = s_custom_footer_widgets;
+    widgets.owner = body;
+    lv_obj_add_event_cb(body, [](lv_event_t* event) {
+        if (s_custom_footer_widgets.owner == lv_event_get_target_obj(event)) {
+            s_custom_footer_widgets = {};
+        }
+    }, LV_EVENT_DELETE, nullptr);
+    const auto* preview_font = Book_ListFont();
+    const int row_height = std::max<int>(UiSy(42), ScreenTextHeight(Book_ItemFont()) + UiSy(16));
+    const int row_gap = UiSy(10), button_width = width * 36 / 100;
+    const int section_gap = UiSy(16);
+    const int preview_height = preview_font->line_height * 4 + UiSy(32);
+    auto* preview = SheetBox(body, width, preview_height);
+    lv_obj_set_style_border_width(preview, 1, 0);
+    lv_obj_set_style_border_color(preview, UiColorForeground(), 0);
+    lv_obj_set_style_radius(preview, UiSx(7), 0);
+    for (int row = 0; row < 2; ++row) {
+        widgets.preview.rows[row] = SheetBox(preview, width - 2, preview_font->line_height);
+        lv_obj_set_pos(widgets.preview.rows[row], 1, row == 0 ? UiSy(8) : preview_height - preview_font->line_height - UiSy(8));
+    }
+    CreateBookInformationLabels(widgets.preview);
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        auto* label = widgets.preview.labels[i];
+        lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        HapticAttachClick(label);
+        lv_obj_add_event_cb(label, FooterCustomSelect, LV_EVENT_CLICKED, reinterpret_cast<void*>(i));
+    }
+    auto* sample_body = SheetLabel(preview, LangString_BOOK_PREVIEW_BODY, preview_font);
+    lv_obj_set_size(sample_body, width - UiSx(32), preview_font->line_height * 2);
+    lv_label_set_long_mode(sample_body, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(sample_body, UiSx(16), preview_font->line_height + UiSy(16));
+    const int heading_height = ScreenTextHeight(Book_ItemFont());
+    auto* headings = SheetBox(body, width, section_gap + heading_height + UiSy(8));
+    auto* info_title = SheetLabel(headings, LangString_BOOK_INFO_SELECT, UiFont(UiFontRole::Emphasis));
+    auto* position_title = SheetLabel(headings, LangString_BOOK_POSITION_SELECT, UiFont(UiFontRole::Emphasis));
+    lv_obj_set_width(info_title, button_width);
+    lv_obj_set_width(position_title, button_width);
+    lv_obj_set_style_text_align(info_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(position_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(info_title, 0, section_gap);
+    lv_obj_set_pos(position_title, width - button_width, section_gap);
+    const int board_height = 6 * row_height + 5 * row_gap;
+    auto* board = SheetBox(body, width, board_height);
+    widgets.board = board;
+    lv_obj_add_event_cb(board, DrawFooterConnections, LV_EVENT_DRAW_MAIN, nullptr);
+    const char* items[] = {LangString_BOOK_FOOTER_TITLE, LangString_BOOK_INFO_PERCENT, LangString_BOOK_INFO_PAGES,
+                           LangString_BOOK_FOOTER_TIME, LangString_BOOK_FOOTER_BATTERY};
+    const char* positions[] = {LangString_BOOK_POSITION_TOP_LEFT, LangString_BOOK_POSITION_TOP_CENTER,
+                               LangString_BOOK_POSITION_TOP_RIGHT, LangString_BOOK_POSITION_BOTTOM_LEFT,
+                               LangString_BOOK_POSITION_BOTTOM_CENTER, LangString_BOOK_POSITION_BOTTOM_RIGHT};
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        const int y = i * (board_height - row_height) / (kBookInformationCount - 1);
+        widgets.items[i] = SheetButton(board, items[i], button_width, row_height, FooterCustomSelect, i, false, UiSx(7));
+        lv_obj_set_pos(widgets.items[i], 0, y);
+    }
+    for (int i = 0; i < 6; ++i) {
+        widgets.positions[i] = SheetButton(board, positions[i], button_width, row_height, FooterCustomPlace, i + 1,
+                                           false, UiSx(7));
+        lv_obj_set_pos(widgets.positions[i], width - button_width, i * (row_height + row_gap));
+    }
+    auto* actions = SheetBox(body, width, row_height + section_gap);
+    auto* apply = SheetButton(actions, LangString_BOOK_APPLY_SETTINGS, button_width, row_height, FooterCustomApply, 0,
+                              true, UiSx(7));
+    lv_obj_set_pos(apply, width - button_width, section_gap);
+    RefreshFooterCustom();
+}
+
 static void BuildSheetSettings(lv_obj_t* body) {
     auto& settings = Book_State().settings;
     const int page = settings.reader_settings_page;
     lv_obj_update_layout(body);
     const int width = lv_obj_get_content_width(body);
+    if (page == kSettingsFooterCustom) {
+        ConfigureSheetScroll(body);
+        BuildFooterCustom(body, width);
+        return;
+    }
     if (page == kSettingsTapZones) {
         BuildTapZoneSettings(body, SettingsGridContentHeight());
         return;
     }
+    lv_obj_set_style_pad_row(body, page == kSettingsHome ? 0 : UiSy(8), 0);
     if (page == kSettingsHome) {
         const int pages[] = {kSettingsRotation,   kSettingsFooter,    kSettingsTapZones,
                              kSettingsBackground, kSettingsWriting,   kSettingsAntialias,
@@ -948,7 +1139,8 @@ static void BuildSheetSettings(lv_obj_t* body) {
         const int bg = BookReaderPrefsBackground();
         const char* values[] = {
             orientation,
-            BookReaderPrefsFooterLayout() == kBookReaderFooterSplit ? LangString_BOOK_FOOTER_SPLIT
+            BookReaderPrefsFooterLayout() == kBookReaderFooterCustom ? LangString_BOOK_CUSTOM_LAYOUT
+            : BookReaderPrefsFooterLayout() == kBookReaderFooterSplit ? LangString_BOOK_FOOTER_SPLIT
                                                                    : LangString_BOOK_FOOTER_BOTTOM,
             BookTapZonesIsDefault() ? LangString_BOOK_DEFAULT : LangString_BOOK_CUSTOM,
             bg == 0   ? LangString_COMMON_OFF
@@ -1009,16 +1201,16 @@ static void BuildSheetSettings(lv_obj_t* body) {
         }
     } else if (page == kSettingsFooter) {
         const int column = SettingsColumn(body, {LangString_BOOK_CHAPTER_PROGRESS, LangString_BOOK_FOOTER_LAYOUT});
-        const char* fields[] = {LangString_BOOK_FOOTER_TITLE, LangString_BOOK_FOOTER_TIME,
-                                LangString_BOOK_FOOTER_PROGRESS, LangString_BOOK_FOOTER_BATTERY};
-        const int bits[] = {kBookReaderFooterTitle, kBookReaderFooterTime, kBookReaderFooterProgress,
-                            kBookReaderFooterBattery};
-        SettingsRow(body, LangString_BOOK_CHAPTER_PROGRESS, 4, fields, OnSheetFooterBitToggle, bits,
-                    BookReaderPrefsFooterMask(), true, 0, column);
-        const char* layouts[] = {LangString_BOOK_FOOTER_BOTTOM, LangString_BOOK_FOOTER_SPLIT};
-        const int values[] = {kBookReaderFooterBottom, kBookReaderFooterSplit};
-        SettingsRow(body, LangString_BOOK_FOOTER_LAYOUT, 2, layouts, OnSheetFooterLayout, values,
-                    BookReaderPrefsFooterLayout(), false, 0, column);
+        const char* fields[] = {LangString_BOOK_FOOTER_TITLE, LangString_BOOK_INFO_PERCENT, LangString_BOOK_INFO_PAGES,
+                                LangString_BOOK_FOOTER_TIME, LangString_BOOK_FOOTER_BATTERY};
+        const int bits[] = {kBookReaderFooterTitle, kBookReaderFooterPercent, kBookReaderFooterPages,
+                            kBookReaderFooterTime, kBookReaderFooterBattery};
+        SettingsRow(body, LangString_BOOK_CHAPTER_PROGRESS, 5, fields, OnSheetFooterBitToggle, bits,
+                    BookReaderPrefsFooterMask(), true, 2, column, 0, 2);
+        const char* layouts[] = {LangString_BOOK_FOOTER_BOTTOM, LangString_BOOK_FOOTER_SPLIT, LangString_BOOK_CUSTOM_LAYOUT};
+        const int values[] = {kBookReaderFooterBottom, kBookReaderFooterSplit, kBookReaderFooterCustom};
+        SettingsRow(body, LangString_BOOK_FOOTER_LAYOUT, 3, layouts, OnSheetFooterLayout, values,
+                    BookReaderPrefsFooterLayout(), false, 2, column, 0, 2);
     } else if (page == kSettingsWriting) {
         const int column = SettingsColumn(body, {LangString_BOOK_TEXT_ALIGN, LangString_BOOK_WRITING_TITLE,
                                                  LangString_BOOK_TEXT_DIRECTION, LangString_BOOK_INLINE_IMAGES});
@@ -1170,18 +1362,14 @@ static void ChangeSheetListPage(BookSettingsSheetSheetPageGesture& pages, int di
 }
 
 static void SheetListGesture(lv_event_t* event) {
-    auto* pages = static_cast<BookSettingsSheetSheetPageGesture*>(lv_event_get_user_data(event));
-    auto* indev = lv_indev_active();
-    if (!pages || !indev) {
-        return;
-    }
-    const auto direction = lv_indev_get_gesture_dir(indev);
-    if (direction != LV_DIR_TOP && direction != LV_DIR_BOTTOM) {
-        return;
-    }
-    lv_event_stop_bubbling(event);
-    lv_indev_wait_release(indev);
-    ChangeSheetListPage(*pages, direction == LV_DIR_TOP ? 1 : -1);
+    ScreenHandlePagedGesture(event, [](void* context, int direction) {
+        auto* pages = static_cast<BookSettingsSheetSheetPageGesture*>(context);
+        if (!pages) {
+            return false;
+        }
+        ChangeSheetListPage(*pages, direction);
+        return true;
+    }, lv_event_get_user_data(event));
 }
 
 static void DrawSheetPageIndicator(lv_event_t* event) {
@@ -1189,28 +1377,11 @@ static void DrawSheetPageIndicator(lv_event_t* event) {
     if (!pages) {
         return;
     }
-    const int count = pages == &s_font_pages ? FontListPageCount() : pages->pages;
-    if (count <= 1 || !ScreenScrollbarVisible(pages->list)) {
-        return;
-    }
-    lv_area_t area;
-    lv_obj_get_coords(pages->list, &area);
-    const int inset = UiSy(4);
-    const int track = std::max<int>(1, lv_area_get_height(&area) - 2 * inset);
-    const int length = std::min(track, std::max<int>(UiSy(12), track / count));
+    const int count = std::max(1, pages == &s_font_pages ? FontListPageCount() : pages->pages);
     const int page = pages == &s_font_pages
                          ? Book_State().settings.font_list_page
                          : std::clamp<int>(lv_obj_get_scroll_y(pages->list) / pages->stride, 0, count - 1);
-    area.y1 += inset + (track - length) * page / (count - 1);
-    area.y2 = area.y1 + length - 1;
-    area.x2 -= 1;
-    area.x1 = area.x2 - UiSx(5) + 1;
-    lv_draw_rect_dsc_t bar;
-    lv_draw_rect_dsc_init(&bar);
-    bar.bg_color = UiColorForeground();
-    bar.bg_opa = LV_OPA_COVER;
-    bar.radius = LV_RADIUS_CIRCLE;
-    lv_draw_rect(lv_event_get_layer(event), &bar, &area);
+    ScreenScrollbarDrawRange(event, page, count - 1, 1, {UiSx(5), 1, UiSy(12)});
 }
 
 static void ConfigureSheetPaging(lv_obj_t* list, BookSettingsSheetSheetPageGesture& pages, int stride, int count) {
@@ -1218,12 +1389,8 @@ static void ConfigureSheetPaging(lv_obj_t* list, BookSettingsSheetSheetPageGestu
     lv_obj_remove_event_cb(list, SheetScrollBegin);
     lv_obj_remove_event_cb(list, SheetScrollMove);
     lv_obj_remove_event_cb(list, SheetScrollEnd);
-    Book_DisableScroll(list);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    ScreenConfigurePagedViewport(list, pages.pages > 1);
     if (pages.pages > 1) {
-        lv_obj_add_flag(list, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(list, kTouchUiPagedVerticalDrag);
-        lv_obj_clear_flag(list, LV_OBJ_FLAG_GESTURE_BUBBLE);
         lv_obj_add_event_cb(list, SheetListGesture, LV_EVENT_GESTURE, &pages);
         lv_obj_add_event_cb(list, DrawSheetPageIndicator, LV_EVENT_DRAW_POST_END, &pages);
         ScreenScrollbarAttach(list);
@@ -1351,9 +1518,7 @@ static void BuildSheetFonts(lv_obj_t* body) {
         }
         s_font_pages.list = list;
         s_font_pages.pages = FontListPageCount();
-        lv_obj_add_flag(list, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(list, kTouchUiPagedVerticalDrag);
-        lv_obj_clear_flag(list, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        ScreenConfigurePagedViewport(list, s_font_pages.pages > 1);
         lv_obj_add_event_cb(list, SheetListGesture, LV_EVENT_GESTURE, &s_font_pages);
         lv_obj_add_event_cb(list, DrawSheetPageIndicator, LV_EVENT_DRAW_POST_END, &s_font_pages);
         ScreenScrollbarAttach(list);
@@ -2061,7 +2226,7 @@ static void SetLiveSheetButton(lv_obj_t* button, bool active) {
     lv_obj_set_style_bg_color(button, active ? UiColorForeground() : UiColorBackground(), 0);
     auto* label = lv_obj_get_child(button, 0);
     if (label) {
-        ScreenFitLabel(label, lv_obj_get_width(label), lv_obj_get_height(label),
+        ScreenFitLabel(label, std::max<int>(1, lv_obj_get_width(button) - 12), lv_obj_get_height(button) - 6,
                        active ? UiFont(UiFontRole::Emphasis) : Book_ItemFont());
         lv_obj_center(label);
         lv_obj_set_style_text_color(label, active ? UiColorBackground() : UiColorForeground(), 0);
@@ -2453,6 +2618,14 @@ static void ApplyInformationGeometry(const lv_area_t& previous_area) {
 static void OnSheetFooterLayout(lv_event_t* event) {
     lv_event_stop_bubbling(event);
     const int layout = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    if (layout == kBookReaderFooterCustom) {
+        Book_State().settings.reader_settings_page = kSettingsFooterCustom;
+        Book_State().settings.reader_scroll[3] = 0;
+        s_custom_footer_draft = BookReaderPrefsFooterPositions();
+        s_custom_footer_selected = -1;
+        RebuildSettingsSheet();
+        return;
+    }
     if (layout == BookReaderPrefsFooterLayout()) {
         return;
     }
@@ -2522,6 +2695,10 @@ bool RefreshReadingSheetInPlace() {
     }
     if (s_live_tab == 3 && s_live_settings_page != st.settings.reader_settings_page) {
         return false;
+    }
+    if (s_live_tab == 3 && st.settings.reader_settings_page == kSettingsFooterCustom) {
+        RefreshFooterCustom();
+        return true;
     }
     if (NumericAdjustmentActive()) {
         s_numeric_refresh_pending = true;

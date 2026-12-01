@@ -18,6 +18,7 @@
 #include "ui/apps/settings/network/network_list.h"
 #include "ui/apps/settings/network/network_wifi.h"
 #include "assets/lang_config.h"
+#include "assets/lang_screen.h"
 #include "assets/lang_network.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/apps/settings/settings_screen.h"
@@ -480,10 +481,6 @@ int Network_NearbyPageCount() {
     return static_cast<int>((Network_State().scan_results.size() + ps - 1) / ps);
 }
 
-static const char* SettingsWifiText(const char* zh, const char* en) {
-    return std::strcmp(LangCode, "zh-CN") == 0 ? zh : en;
-}
-
 static void SettingsNetworkMessage(lv_obj_t* parent, const char* text) {
     auto* box = lv_obj_create(parent);
     lv_obj_remove_style_all(box);
@@ -506,7 +503,7 @@ static void ShowSettingsNetwork(std::string ssid, wifi_auth_mode_t authmode) {
     lv_obj_clean(state.ui.list);
     SettingsScreen::SetWifiDetail(ssid.c_str());
     auto* info = SettingsCreateListGroup(state.ui.list);
-    SettingsCreateListRow(info, SettingsWifiText("网络名称", "Network name"), ssid.c_str());
+    SettingsCreateListRow(info, LangString_SETTINGS_WIFI_NETWORK_NAME, ssid.c_str());
     const auto saved = SsidManager::GetInstance().GetSsidList();
     const bool known = std::any_of(saved.begin(), saved.end(), [&](const SsidItem& item) {
         return item.ssid == ssid;
@@ -514,20 +511,20 @@ static void ShowSettingsNetwork(std::string ssid, wifi_auth_mode_t authmode) {
     wifi_ap_record_t connected{};
     const bool active = esp_wifi_sta_get_ap_info(&connected) == ESP_OK &&
                         ssid == reinterpret_cast<const char*>(connected.ssid);
-    SettingsCreateListRow(info, SettingsWifiText("状态", "Status"),
-                          active ? SettingsWifiText("已连接", "Connected") :
-                          known ? SettingsWifiText("已保存", "Saved") : SettingsWifiText("未连接", "Not connected"));
+    SettingsCreateListRow(info, LangString_SETTINGS_WIFI_STATUS,
+                          active ? LangString_QUICK_CONNECTED :
+                          known ? LangString_NETWORK_TAB_SAVED : LangString_SETTINGS_NOT_CONNECTED);
     const auto ap = std::find_if(state.scan_results.begin(), state.scan_results.end(),
                                  [&](const ApItem& item) { return item.ssid == ssid; });
     char signal[32];
-    std::snprintf(signal, sizeof(signal), "%s", SettingsWifiText("未在附近", "Not nearby"));
+    std::snprintf(signal, sizeof(signal), "%s", LangString_SETTINGS_WIFI_NOT_NEARBY);
     if (ap != state.scan_results.end()) {
         std::snprintf(signal, sizeof(signal), "%d dBm", ap->rssi);
     }
-    SettingsCreateListRow(info, SettingsWifiText("信号强度", "Signal strength"), signal);
-    SettingsCreateListRow(info, SettingsWifiText("安全性", "Security"), Network_AuthLabel(authmode));
+    SettingsCreateListRow(info, LangString_SETTINGS_WIFI_SIGNAL_STRENGTH, signal);
+    SettingsCreateListRow(info, LangString_SETTINGS_WIFI_SECURITY, Network_AuthLabel(authmode));
     auto* actions = SettingsCreateOptionGrid(state.ui.list, known ? 2 : 1, 1);
-    ScreenCreateSelectableOption(actions, SettingsWifiText("连接", "Connect"), [](lv_event_t*) {
+    ScreenCreateSelectableOption(actions, LangString_SETTINGS_PAGER_CONNECT, [](lv_event_t*) {
         auto& state = Network_State();
         const auto saved = SsidManager::GetInstance().GetSsidList();
         const auto found = std::find_if(saved.begin(), saved.end(), [&](const SsidItem& item) {
@@ -542,7 +539,7 @@ static void ShowSettingsNetwork(std::string ssid, wifi_auth_mode_t authmode) {
         }
     }, 0);
     if (known) {
-        ScreenCreateSelectableOption(actions, SettingsWifiText("忘记网络", "Forget network"), [](lv_event_t*) {
+        ScreenCreateSelectableOption(actions, LangString_SETTINGS_WIFI_FORGET_NETWORK, [](lv_event_t*) {
             Network_ScheduleSavedChange(WifiSetupOperation::Remove, Network_State().pending_ssid);
             Network_SettingsBack();
         }, 0);
@@ -578,13 +575,13 @@ static void RebuildSettingsNetworks() {
     lv_obj_clean(state.ui.list);
     const auto saved = SsidManager::GetInstance().GetSsidList();
     lv_obj_set_style_pad_row(state.ui.list, kSettingsSectionGap, 0);
-    auto* saved_section = SettingsCreateSection(state.ui.list, SettingsWifiText("已保存的网络", "Saved networks"));
+    auto* saved_section = SettingsCreateSection(state.ui.list, LangString_SETTINGS_WIFI_SAVED_NETWORKS);
     auto* saved_group = SettingsCreateListGroup(saved_section);
     for (const auto& item : saved) {
         const auto ap = std::find_if(state.scan_results.begin(), state.scan_results.end(),
                                      [&](const ApItem& entry) { return entry.ssid == item.ssid; });
         char signal[32];
-        std::snprintf(signal, sizeof(signal), "%s", SettingsWifiText("未在附近", "Not nearby"));
+        std::snprintf(signal, sizeof(signal), "%s", LangString_SETTINGS_WIFI_NOT_NEARBY);
         if (ap != state.scan_results.end()) {
             std::snprintf(signal, sizeof(signal), "%d dBm", ap->rssi);
         }
@@ -594,7 +591,7 @@ static void RebuildSettingsNetworks() {
     if (saved.empty()) {
         SettingsNetworkMessage(saved_group, LangString_NETWORK_SAVED_EMPTY);
     }
-    auto* other_section = SettingsCreateSection(state.ui.list, SettingsWifiText("其它网络", "Other networks"));
+    auto* other_section = SettingsCreateSection(state.ui.list, LangString_SETTINGS_WIFI_OTHER_NETWORKS);
     auto* other_group = SettingsCreateListGroup(other_section);
     for (const auto& ap : state.scan_results) {
         if (std::any_of(saved.begin(), saved.end(), [&](const SsidItem& item) { return item.ssid == ap.ssid; })) {
@@ -606,8 +603,8 @@ static void RebuildSettingsNetworks() {
     }
     if (lv_obj_get_child_count(other_group) == 0) {
         SettingsNetworkMessage(other_group, state.scan_in_progress ?
-            SettingsWifiText("正在扫描附近网络…", "Scanning nearby networks...") :
-            SettingsWifiText("未发现附近网络", "No nearby networks"));
+            LangString_SETTINGS_WIFI_SCANNING_NEARBY_NETWORKS :
+            LangString_SETTINGS_WIFI_NO_NEARBY_NETWORKS);
     }
     lv_obj_update_layout(state.ui.screen);
     lv_obj_scroll_to_y(state.ui.screen, offset, LV_ANIM_OFF);

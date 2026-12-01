@@ -15,17 +15,8 @@
 
 #ifndef EBOOK_EMULATOR
 #include "assets/lang_config.h"
-
-#endif
-
-#ifndef EBOOK_EMULATOR
-static const char* UiChapterFmt() {
-    return LangString_BOOK_CHAPTER_FMT;
-}
 #else
-static const char* UiChapterFmt() {
-    return "Ch.%d";
-}
+#include "lang_literals.h"
 #endif
 
 static constexpr const char* TAG = "EbookDoc";
@@ -432,7 +423,7 @@ bool EbookDocument::ReadChapterIndex() {
         }
         if (BadChapterTitle(c.title)) {
             char buf[32];
-            std::snprintf(buf, sizeof(buf), UiChapterFmt(), static_cast<int>(i + 1));
+            std::snprintf(buf, sizeof(buf), LangString_BOOK_CHAPTER_FMT, static_cast<int>(i + 1));
             c.title = buf;
         }
         if (std::fseek(fp_, cur, SEEK_SET) != 0) {

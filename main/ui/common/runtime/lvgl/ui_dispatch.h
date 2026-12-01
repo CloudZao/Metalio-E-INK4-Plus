@@ -1,9 +1,19 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <lvgl.h>
+
+/** @brief 为系统显示器绑定实际渲染阶段的CPU活跃引用，须在显示器创建后调用一次。 */
+void ScreenBindCpuRendering(lv_display_t* display);
 
 /** @brief 非阻塞投递到有界 UI 队列；成功后由 UI 回调接管参数 */
 bool ScreenLvAsync(void (*cb)(void*), void* user_data = nullptr);
+
+/**
+ * @brief 指定 CPU 活跃需求并投递 UI 回调
+ * @param cpu_activity 后台例行检查传 false，不声明 CPU 活跃；实际渲染独立持有活跃引用
+ */
+bool ScreenLvAsync(void (*cb)(void*), void* user_data, bool cpu_activity);
 
 /** @brief 紧急投递 UI 任务 */
 bool ScreenLvAsyncUrgent(void (*cb)(void*), void* user_data = nullptr);

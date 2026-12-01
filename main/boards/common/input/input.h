@@ -31,6 +31,11 @@ typedef struct {
     InputAction action;  // 已识别的手势
 } InputEvent;
 
+typedef void (*InputActivityCallback)(InputKey key, InputAction action); // 采样任务中的活动边沿回调
+
+/** @brief 启动时绑定活动回调，先于事件排队执行，不用于ISR。 */
+void InputSetActivityCallback(InputActivityCallback callback);
+
 /** @brief 将采样任务识别的手势提交给界面线程，不用于ISR。 */
 bool InputPostEvent(InputKey key, InputAction action);
 

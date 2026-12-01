@@ -104,17 +104,11 @@ public:
     /** @brief 将会话消息转交百问页面处理。 */
     void SetChatMessage(const char* role, const char* content) override;
 
-    /** @brief 设置并保存显示主题选择。 */
-    void SetTheme(Theme* theme) override;
-
     /** @brief 显示临时状态栏通知，duration_ms 指定持续时间。 */
     void ShowNotification(const char* notification, int duration_ms = 3000) override;
 
     /** @brief 刷新当前绑定的网络、静音、电池和空闲状态控件。 */
     void UpdateStatusBar(bool update_all = false) override;
-
-    /** @brief 切换省电状态对应的会话及情绪显示。 */
-    void SetPowerSaveMode(bool on) override;
 
     /** @brief 绑定当前页面的状态栏控件，覆盖此前页面绑定。 */
     void BindStatusWidgets(lv_obj_t* network, lv_obj_t* mute, lv_obj_t* battery, lv_obj_t* status,

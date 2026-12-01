@@ -10,23 +10,6 @@
 #include <esp_log.h>
 #include <esp_pm.h>
 
-class Theme {
-public:
-    /** @brief 创建保存主题名称的对象。 */
-    Theme(const std::string& name) : name_(name) {}
-
-    /** @brief 销毁主题对象。 */
-    virtual ~Theme() = default;
-
-    /** @brief 获取主题名称。 */
-    inline std::string name() const {
-        return name_;
-    }
-
-private:
-    std::string name_;
-};
-
 // Idle 时状态栏中部文案策略，由当前 Screen 在进/离页时设置。
 enum class IdleStatusMode : uint8_t {
     kClock = 0,      // 周期刷新 HH:MM
@@ -56,19 +39,8 @@ public:
     /** @brief 向显示后端传递会话消息。 */
     virtual void SetChatMessage(const char* role, const char* content);
 
-    /** @brief 设置并保存主题选择；主题对象由调用方持有。 */
-    virtual void SetTheme(Theme* theme);
-
-    /** @brief 获取当前主题对象，不转移所有权。 */
-    virtual Theme* GetTheme() {
-        return current_theme_;
-    }
-
     /** @brief 更新状态栏；update_all 请求重读完整状态。 */
     virtual void UpdateStatusBar(bool update_all = false);
-
-    /** @brief 切换显示后端的省电表现。 */
-    virtual void SetPowerSaveMode(bool on);
 
     /**
      * @brief 设置当前页面的空闲状态栏策略。
@@ -119,7 +91,6 @@ protected:
     int width_ = 0;
     int height_ = 0;
 
-    Theme* current_theme_ = nullptr;
     IdleStatusMode idle_status_mode_ = IdleStatusMode::kClock;
     char idle_status_fixed_text_[32] = {};
 

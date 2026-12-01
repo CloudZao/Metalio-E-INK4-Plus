@@ -8,6 +8,7 @@
 #include <vector>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/idf_additions.h>
@@ -61,34 +62,37 @@ struct BookFontRuntimeFontReload {
 static std::unique_ptr<BookFontRuntimeFontReload> s_reload;
 
 static void LoadFont(void* data) {
-    auto& job = *static_cast<BookFontRuntimeFontReload*>(data);
-    try {
-        {
-            SdAccessTransaction transaction;
-            if (transaction) {
-                if (job.unchanged) {
-                    job.ok = true;
-                } else if (job.size > 0) {
-                    job.ok = (job.ttf = TtfRuntimeOpen(job.path, job.size)) != nullptr;
-                } else {
-                    job.ef = epdfont_open(job.path);
-                    const bool defaults = std::strcmp(job.file, kBookReaderDefaultFontFile) == 0;
-                    if (!job.ef && (!job.selected || defaults)) {
-                        job.ef = epdfont_open(kBookFontPath);
+    {
+        PowerCpuWorkHold cpu_work;
+        auto& job = *static_cast<BookFontRuntimeFontReload*>(data);
+        try {
+            {
+                SdAccessTransaction transaction;
+                if (transaction) {
+                    if (job.unchanged) {
+                        job.ok = true;
+                    } else if (job.size > 0) {
+                        job.ok = (job.ttf = TtfRuntimeOpen(job.path, job.size)) != nullptr;
+                    } else {
+                        job.ef = epdfont_open(job.path);
+                        const bool defaults = std::strcmp(job.file, kBookReaderDefaultFontFile) == 0;
+                        if (!job.ef && (!job.selected || defaults)) {
+                            job.ef = epdfont_open(kBookFontPath);
+                        }
+                        if (!job.ef && (!job.selected || defaults)) {
+                            job.ef = epdfont_open(kBookFontPathAlt);
+                        }
+                        job.ok = job.ef != nullptr || (defaults && Book_ItemFont() != nullptr);
                     }
-                    if (!job.ef && (!job.selected || defaults)) {
-                        job.ef = epdfont_open(kBookFontPathAlt);
-                    }
-                    job.ok = job.ef != nullptr || (defaults && Book_ItemFont() != nullptr);
                 }
             }
+        } catch (const std::bad_alloc&) {
+            job.ok = false;
+            ESP_LOGE("BookFont", "operation=load stage=execute result=no_memory");
         }
-    } catch (const std::bad_alloc&) {
-        job.ok = false;
-        ESP_LOGE("BookFont", "operation=load stage=execute result=no_memory");
+        job.done.store(true, std::memory_order_release);
+        BookRequestUiWork();
     }
-    job.done.store(true, std::memory_order_release);
-    BookRequestUiWork();
     vTaskDeleteWithCaps(nullptr);
 }
 

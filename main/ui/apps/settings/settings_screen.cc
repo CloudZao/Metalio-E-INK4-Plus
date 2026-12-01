@@ -72,12 +72,11 @@ struct SettingsTabEntry {
 
 static void BuildWifiPage(lv_obj_t* page);
 
-static const char* s_wifi_tab_name = "Wi-Fi";
-static const char* s_keys_tab_name = "Keys";
-static const char* s_font_tab_name = "System font";
-static const char* s_screen_tab_name = "Screen";
+static const char* s_keys_tab_name = nullptr;
+static const char* s_font_tab_name = nullptr;
+static const char* s_screen_tab_name = nullptr;
 static constexpr SettingsTabEntry kTabs[] = {
-    {SettingsTab::kWifi, &s_wifi_tab_name, BuildWifiPage, SettingsNetworkTab_Reset},
+    {SettingsTab::kWifi, &LangString_COMMON_WIFI, BuildWifiPage, SettingsNetworkTab_Reset},
     {SettingsTab::kFont, &s_font_tab_name, SettingsFontTab_Build, SettingsFontTab_Reset},
     {SettingsTab::kScreen, &s_screen_tab_name, SettingsDisplayTab_Build, SettingsFrontlightTab_Reset},
     {SettingsTab::kNetwork, &LangString_SETTINGS_TAB_NETWORK, SettingsNetworkTab_Build, SettingsNetworkTab_Reset},
@@ -119,7 +118,7 @@ static void RefreshWifiPanel() {
     if (s_ui.active_tab < 0 || kTabs[s_ui.active_tab].id != SettingsTab::kWifi || !s_ui.wifi_hint) {
         return;
     }
-    const bool wifi = std::strcmp(SettingsNetworkTab_CurrentName(), "WiFi") == 0;
+    const bool wifi = std::strcmp(SettingsNetworkTab_CurrentName(), LangString_COMMON_WIFI) == 0;
     const bool enabled = wifi && WifiStation::GetInstance().IsUserEnabled();
     if (enabled && s_ui.wifi_shown) {
         return;
@@ -138,9 +137,8 @@ static void RefreshWifiPanel() {
         lv_obj_add_flag(s_ui.wifi_hint, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    const bool chinese = std::strcmp(LangCode, "zh-CN") == 0;
-    const char* hint = enabled ? (chinese ? "正在准备网络…" : "Preparing network...")
-                               : (chinese ? "Wi-Fi 已关闭" : "Wi-Fi is off.");
+    const char* hint = enabled ? (LangString_SETTINGS_PREPARING_NETWORK)
+                               : (LangString_SETTINGS_WI_FI_IS_OFF);
     if (std::strcmp(lv_label_get_text(s_ui.wifi_hint), hint) != 0) {
         lv_label_set_text(s_ui.wifi_hint, hint);
     }
@@ -151,9 +149,9 @@ static void BuildWifiPage(lv_obj_t* page) {
     auto* controls = SettingsCreateListGroup(page);
     s_ui.wifi_controls = controls;
     SettingsNetworkTab_BuildWifi(controls);
-    const bool wifi = std::strcmp(SettingsNetworkTab_CurrentName(), "WiFi") == 0;
-    SettingsCreateListRow(controls, std::strcmp(LangCode, "zh-CN") == 0 ? "网络设置" : "Network settings",
-                          wifi ? "Wi-Fi" : "4G", [](lv_event_t*) { SettingsScreen::OpenNetworkMode(); });
+    const bool wifi = std::strcmp(SettingsNetworkTab_CurrentName(), LangString_COMMON_WIFI) == 0;
+    SettingsCreateListRow(controls, LangString_SETTINGS_TAB_NETWORK,
+                          wifi ? LangString_COMMON_WIFI : LangString_COMMON_CELLULAR_4G, [](lv_event_t*) { SettingsScreen::OpenNetworkMode(); });
     s_ui.wifi_shown = false;
     s_ui.wifi_hint = lv_label_create(page);
     lv_label_set_text(s_ui.wifi_hint, "");
@@ -269,10 +267,6 @@ static void ShowTab(int index) {
     VkKey_SetScreenFactory(kScreenId, FactoryForTab(id));
 }
 
-static const char* SettingsText(const char* zh, const char* en) {
-    return std::strcmp(LangCode, "zh-CN") == 0 ? zh : en;
-}
-
 static const char* TabIcon(SettingsTab id) {
     switch (id) {
         case SettingsTab::kWifi: return FONT_AWESOME_WIFI;
@@ -344,14 +338,11 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
     }
     const int index = TabIndexOf(id);
     const char* name = *kTabs[index].name;
-    if (id == SettingsTab::kWifi) {
-        name = "Wi-Fi";
-    }
     char summary[SD_FILE_NAME_CAPACITY] = {};
     switch (id) {
         case SettingsTab::kWifi: {
             const auto ssid = WifiStation::GetInstance().GetSsid();
-            std::snprintf(summary, sizeof(summary), "%s", !WifiStation::GetInstance().IsConnected() || ssid.empty() ? SettingsText("未连接", "Not connected") : ssid.c_str());
+            std::snprintf(summary, sizeof(summary), "%s", !WifiStation::GetInstance().IsConnected() || ssid.empty() ? LangString_SETTINGS_NOT_CONNECTED : ssid.c_str());
             break;
         }
         case SettingsTab::kBluetooth: {
@@ -366,7 +357,7 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
         case SettingsTab::kPager: {
             const auto pager = BlePageTurnerGetSnapshot();
             std::snprintf(summary, sizeof(summary), "%s", pager.state == BlePageTurnerState::kConnected
-                ? BlePageTurnerModelName(pager.target_model) : SettingsText("未连接", "Not connected"));
+                ? BlePageTurnerModelName(pager.target_model) : LangString_SETTINGS_NOT_CONNECTED);
             break;
         }
         case SettingsTab::kTheme: {
@@ -377,11 +368,11 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
             break;
         }
         case SettingsTab::kFont:
-            std::snprintf(summary, sizeof(summary), "%s", UiFontFile()[0] ? UiFontFile() : SettingsText("默认字体", "Default font"));
+            std::snprintf(summary, sizeof(summary), "%s", UiFontFile()[0] ? UiFontFile() : LangString_SETTINGS_FONT_DEFAULT_FONT);
             break;
         case SettingsTab::kFrontlight:
             if (Frontlight::GetInstance().cct() == FrontlightCct::kOff) {
-                std::snprintf(summary, sizeof(summary), "%s", SettingsText("关闭", "Off"));
+                std::snprintf(summary, sizeof(summary), "%s", LangString_SETTINGS_LOG_OFF);
             } else {
                 std::snprintf(summary, sizeof(summary), "%u%%", Frontlight::GetInstance().target_brightness());
             }
@@ -393,13 +384,13 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
             break;
         }
         case SettingsTab::kHaptic:
-            std::snprintf(summary, sizeof(summary), "%s", HapticIsEnabled() ? SettingsText("开启", "On") : SettingsText("关闭", "Off"));
+            std::snprintf(summary, sizeof(summary), "%s", HapticIsEnabled() ? LangString_SETTINGS_LOG_ON : LangString_SETTINGS_LOG_OFF);
             break;
         case SettingsTab::kLog:
-            std::snprintf(summary, sizeof(summary), "%s", SdLogWriter_IsEnabled() ? SettingsText("开启", "On") : SettingsText("关闭", "Off"));
+            std::snprintf(summary, sizeof(summary), "%s", SdLogWriter_IsEnabled() ? LangString_SETTINGS_LOG_ON : LangString_SETTINGS_LOG_OFF);
             break;
         case SettingsTab::kLanguage:
-            std::snprintf(summary, sizeof(summary), "%s", SettingsText("简体中文", "English"));
+            std::snprintf(summary, sizeof(summary), "%s", LangString_SETTINGS_ENGLISH);
             break;
         default:
             break;
@@ -423,25 +414,25 @@ static void ShowHome() {
     s_ui.active_tab = -1;
     s_ui.return_to_wifi = false;
     lv_obj_set_style_pad_row(s_ui.content_page, UiSy(8), 0);
-    SettingsScreen::SetTitle(SettingsText("设置", "Settings"));
+    SettingsScreen::SetTitle(LangString_HOME_APP_SETTINGS);
     lv_obj_add_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
-    SettingsCreateSectionTitle(s_ui.content_page, SettingsText("连接", "Connections"));
+    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_CONNECTIONS);
     auto* connections = SettingsCreateListGroup(s_ui.content_page);
     for (auto id : {SettingsTab::kWifi, SettingsTab::kBluetooth, SettingsTab::kPager}) {
         CreateHomeRow(connections, id);
     }
-    SettingsCreateSectionTitle(s_ui.content_page, SettingsText("显示", "Display"));
+    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_DISPLAY);
     auto* display = SettingsCreateListGroup(s_ui.content_page);
     for (auto id : {SettingsTab::kTheme, SettingsTab::kFont, SettingsTab::kFrontlight, SettingsTab::kScreen}) {
         CreateHomeRow(display, id);
     }
-    SettingsCreateSectionTitle(s_ui.content_page, SettingsText("使用偏好", "Preferences"));
+    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_PREFERENCES);
     auto* preferences = SettingsCreateListGroup(s_ui.content_page);
     for (auto id : {SettingsTab::kHaptic, SettingsTab::kKeys, SettingsTab::kConversation,
                     SettingsTab::kPower, SettingsTab::kLanguage}) {
         CreateHomeRow(preferences, id);
     }
-    SettingsCreateSectionTitle(s_ui.content_page, SettingsText("系统", "System"));
+    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
     auto* system = SettingsCreateListGroup(s_ui.content_page);
     for (auto id : {SettingsTab::kTest, SettingsTab::kLog, SettingsTab::kAbout}) {
         CreateHomeRow(system, id);
@@ -537,9 +528,9 @@ static bool OnSettingsLongKey(const char* key) {
 }
 
 static lv_obj_t* CreateInternal() {
-    s_keys_tab_name = SettingsText("按键与手势", "Keys & gestures");
-    s_font_tab_name = SettingsText("系统字体", "System font");
-    s_screen_tab_name = SettingsText("屏幕", "Screen");
+    s_keys_tab_name = LangString_SETTINGS_KEYS_GESTURES;
+    s_font_tab_name = LangString_SETTINGS_FONT_SYSTEM_FONT;
+    s_screen_tab_name = LangString_SETTINGS_SCREEN;
     s_ui = {};
 
     lv_obj_t* scr = lv_obj_create(nullptr);
@@ -670,6 +661,6 @@ void SettingsScreen::SetWifiDetail(const char* title) {
         return;
     }
     lv_obj_set_flag(s_ui.wifi_controls, LV_OBJ_FLAG_HIDDEN, title != nullptr);
-    SetTitle(title ? title : "Wi-Fi");
+    SetTitle(title ? title : LangString_COMMON_WIFI);
     lv_obj_scroll_to_y(s_ui.content_page, 0, LV_ANIM_OFF);
 }

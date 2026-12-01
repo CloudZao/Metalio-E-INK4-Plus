@@ -23,6 +23,7 @@
 #include "ui/common/widgets/screen_options.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
+#include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
 
@@ -136,13 +137,17 @@ static void Frame(lv_obj_t* object, int border, int offset) {
     lv_obj_set_style_shadow_offset_y(object, offset, 0);
 }
 
-static void ScrollStyle(lv_obj_t* object) {
-    lv_obj_set_style_pad_right(object, 24, 0);
-    lv_obj_set_style_width(object, 4, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_right(object, 0, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(object, UiColorForeground(), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(object, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_width(object, 0, LV_PART_SCROLLBAR);
+static bool ScrollStorePage(int direction) {
+    auto* page = s_current;
+    if (!page || page->expanded || page->confirmation) {
+        return false;
+    }
+    return ScreenScrollViewportPage(page->detail ? page->detail_frame.Content() : page->list, direction,
+                                     page->detail ? nullptr : page->list);
+}
+
+static void StoreViewportGesture(lv_event_t* event) {
+    ScreenHandlePagedGesture(event, [](void*, int direction) { return ScrollStorePage(direction); }, nullptr);
 }
 
 static lv_obj_t* Label(lv_obj_t* parent, const char* text, int width, UiFontRole role = UiFontRole::Body) {
@@ -800,15 +805,11 @@ static void Details(AppStoreScreenPage* page) {
     lv_obj_set_pos(shell, 20, 84);
     Frame(shell, 1, 2);
     auto* content = page->detail_frame.Content();
-    lv_obj_add_flag(content, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-    lv_obj_set_scroll_dir(content, LV_DIR_VER);
-    lv_obj_remove_flag(content, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM));
+    ScreenConfigurePagedViewport(content, false, StoreViewportGesture, shell);
     lv_obj_set_style_pad_top(content, 16, 0);
     lv_obj_set_style_pad_left(content, 16, 0);
     lv_obj_set_style_pad_bottom(content, 16, 0);
-    ScrollStyle(content);
     lv_obj_set_style_pad_right(content, 40, 0);
-    lv_obj_set_style_pad_right(content, 8, LV_PART_SCROLLBAR);
     auto* info = Container(content);
     lv_obj_set_size(info, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
@@ -1093,7 +1094,14 @@ static void ToggleFilter(lv_event_t* event) {
 
 static bool Key(const char* key) {
     auto* page = s_current;
-    if (!page || (std::strcmp(key, "vk_home") != 0 && std::strcmp(key, "vk_prev") != 0)) {
+    if (!page) {
+        return false;
+    }
+    if ((std::strcmp(key, "vk_prev") == 0 || std::strcmp(key, "vk_next") == 0) &&
+        ScrollStorePage(std::strcmp(key, "vk_next") == 0 ? 1 : -1)) {
+        return true;
+    }
+    if (std::strcmp(key, "vk_home") != 0 && std::strcmp(key, "vk_prev") != 0) {
         return false;
     }
 
@@ -1332,11 +1340,8 @@ lv_obj_t* AppStoreScreen::Create() {
     lv_obj_set_style_pad_all(page->list_frame, 8, 0);
     page->list = Container(page->list_frame);
     lv_obj_set_size(page->list, LV_PCT(100), LV_PCT(100));
-    ScrollStyle(page->list);
-    lv_obj_add_flag(page->list, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(page->list, LV_DIR_VER);
-    lv_obj_remove_flag(page->list,
-                       static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM));
+    ScreenConfigurePagedViewport(page->list, false, StoreViewportGesture);
+    lv_obj_set_style_pad_right(page->list, 24, 0);
     lv_obj_set_flex_flow(page->list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(page->list, 0, 0);
     page->notice = ScreenCreateToast(page->root, "");
@@ -1355,6 +1360,12 @@ lv_obj_t* AppStoreScreen::Create() {
     VkKeyScreenDesc keys;
     keys.factory = ResumeStore;
     keys.on_key = Key;
+    keys.on_page_key = [](const char* key, bool long_press) {
+        if (!long_press) {
+            ScrollStorePage(std::strcmp(key, "vk_next") == 0 ? 1 : -1);
+        }
+        return true;
+    };
     VkKey_AttachScreen(page->root, "AppStoreScreen", keys);
     BeginRefresh(page);
     s_page_lifecycle.Bind(page->root, {[] {

@@ -412,54 +412,7 @@ NetworkStatus WifiBoard::GetNetworkStatus() {
     return status;
 }
 
-void WifiBoard::SetPowerSaveMode(bool enabled) {
-    auto& wifi_station = WifiStation::GetInstance();
-    wifi_station.SetPowerSaveMode(enabled);
-}
-
-void WifiBoard::ResetWifiConfiguration() {
-    // SoftAP 网页配网已移除；提示用户到设置里机上配置
-    GetDisplay()->ShowNotification(LangString_SETTINGS_NET_WIFI_CFG_HINT, 5000);
-}
-
 std::string WifiBoard::GetDeviceStatusJson() try {
-    const auto failed = []() {
-        ESP_LOGE(TAG, "operation=device_status stage=encode result=no_memory");
-        return std::string{};
-    };
-    auto& board = Board::GetInstance();
-    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_CreateObject(), cJSON_Delete);
-    if (!root) {
-        return failed();
-    }
-    auto* speaker = cJSON_AddObjectToObject(root.get(), "audio_speaker");
-    auto* codec = board.GetAudioCodec();
-    if (!speaker || (codec && !cJSON_AddNumberToObject(speaker, "volume", codec->output_volume()))) {
-        return failed();
-    }
-    auto* screen = cJSON_AddObjectToObject(root.get(), "screen");
-    auto* backlight = board.GetBacklight();
-    if (!screen || (backlight && !cJSON_AddNumberToObject(screen, "brightness", backlight->brightness()))) {
-        return failed();
-    }
-    auto* display = board.GetDisplay();
-    if (display && display->height() > 64) {
-        auto* theme = display->GetTheme();
-        if (theme && !cJSON_AddStringToObject(screen, "theme", theme->name().c_str())) {
-            return failed();
-        }
-    }
-    int level = 0;
-    bool charging = false;
-    bool discharging = false;
-    if (board.GetBatteryLevel(level, charging, discharging)) {
-        auto* battery = cJSON_AddObjectToObject(root.get(), "battery");
-        if (!battery || !cJSON_AddNumberToObject(battery, "level", level) ||
-            !cJSON_AddBoolToObject(battery, "charging", charging)) {
-            return failed();
-        }
-    }
-    auto* network = cJSON_AddObjectToObject(root.get(), "network");
     auto& station = WifiStation::GetInstance();
     wifi_ap_record_t ap_info = {};
     const bool available = station.TryGetApInfo(ap_info);
@@ -473,23 +426,7 @@ std::string WifiBoard::GetDeviceStatusJson() try {
             signal = "weak";
         }
     }
-    if (!network || !cJSON_AddStringToObject(network, "type", "wifi") ||
-        !cJSON_AddStringToObject(network, "ssid", station.GetSsid().c_str()) ||
-        !cJSON_AddStringToObject(network, "signal", signal)) {
-        return failed();
-    }
-    float temperature = 0.0f;
-    if (board.GetTemperature(temperature)) {
-        auto* chip = cJSON_AddObjectToObject(root.get(), "chip");
-        if (!chip || !cJSON_AddNumberToObject(chip, "temperature", temperature)) {
-            return failed();
-        }
-    }
-    std::unique_ptr<char, decltype(&cJSON_free)> encoded(cJSON_PrintUnformatted(root.get()), cJSON_free);
-    if (!encoded) {
-        return failed();
-    }
-    return std::string(encoded.get());
+    return EncodeDeviceStatusJson("wifi", "ssid", station.GetSsid().c_str(), signal, true);
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "operation=device_status stage=allocate result=no_memory");
     return {};

@@ -608,6 +608,7 @@ bool LvAdapterEpdiy::Init() {
     }
     lv_tick_set_cb(lv_tick_cb);
     s_disp = lv_display_create(width_, height_);
+    ScreenBindCpuRendering(s_disp);
     UiThemeApply(s_disp);
     lv_display_add_event_cb(s_disp, drawable_bounds_cb, LV_EVENT_SCREEN_LOAD_START, nullptr);
     lv_display_add_event_cb(s_disp, drawable_bounds_cb, LV_EVENT_RESOLUTION_CHANGED, nullptr);

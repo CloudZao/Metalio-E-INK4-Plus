@@ -26,6 +26,7 @@ enum class BlePageTurnerModel : uint8_t {
     kSmart1E,   // Smart 1-E
     kHbtr002X,  // HBTR002-X
     kHbtr003X,  // HBTR003-X
+    kFree2R,    // Free2-R
     kCount,     // 机型数量，不用于持久化
 };
 
@@ -34,6 +35,8 @@ constexpr const char* BlePageTurnerModelName(BlePageTurnerModel model) {
     switch (model) {
         case BlePageTurnerModel::kFree2:
             return "Free 2";
+        case BlePageTurnerModel::kFree2R:
+            return "Free2-R";
         case BlePageTurnerModel::kFree3R:
             return "Free3-R";
         case BlePageTurnerModel::kSmart1E:
@@ -49,7 +52,8 @@ constexpr const char* BlePageTurnerModelName(BlePageTurnerModel model) {
 
 /** @brief 判断机型是否已有可学习的翻页按键协议 */
 constexpr bool BlePageTurnerSupportsButtonLearning(BlePageTurnerModel model) {
-    return model == BlePageTurnerModel::kFree2 || model == BlePageTurnerModel::kFree3R ||
+    return model == BlePageTurnerModel::kFree2 || model == BlePageTurnerModel::kFree2R ||
+           model == BlePageTurnerModel::kFree3R ||
            model == BlePageTurnerModel::kSmart1E || model == BlePageTurnerModel::kHbtr002X ||
            model == BlePageTurnerModel::kHbtr003X;
 }

@@ -62,7 +62,6 @@ public:
     virtual bool IsNetworkReady() override;
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) override;
     virtual NetworkInterface* GetNetwork() override;
-    virtual void SetPowerSaveMode(bool enabled) override;
 
     /** @brief 返回当前联网状态与原始信号强度。 */
     NetworkStatus GetNetworkStatus() override;

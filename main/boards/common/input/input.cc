@@ -4,6 +4,7 @@
 #include <esp_log.h>
 #include "input.h"
 
+static std::atomic<InputActivityCallback> s_activity_callback{nullptr};
 static std::atomic<unsigned> s_sampling_pause_depth{0};  // 作用域共同持有的采样暂停引用
 
 InputSamplingPause::InputSamplingPause() {
@@ -26,7 +27,14 @@ static QueueHandle_t InputQueue() {
     return queue;
 }
 
+void InputSetActivityCallback(InputActivityCallback callback) {
+    s_activity_callback.store(callback, std::memory_order_release);
+}
+
 bool InputPostEvent(InputKey key, InputAction action) {
+    if (auto callback = s_activity_callback.load(std::memory_order_acquire)) {
+        callback(key, action);
+    }
     const InputEvent event{key, action};
     if (xQueueSend(InputQueue(), &event, 0) == pdTRUE) {
         return true;

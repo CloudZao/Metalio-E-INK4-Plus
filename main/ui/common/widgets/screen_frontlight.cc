@@ -382,7 +382,7 @@ void ScreenFrontlightShow() {
     lv_obj_set_style_text_font(s_ui.wifi_icon, &font_awesome_30_1, 0);
     lv_obj_set_style_transform_scale(s_ui.wifi_icon, width * 384 / kDesignWidth, 0);
     lv_obj_align(s_ui.wifi_icon, LV_ALIGN_LEFT_MID, width * 25 / kDesignWidth, -width * 8 / kDesignWidth);
-    s_ui.wifi_title = Label(s_ui.wifi, "Wi-Fi");
+    s_ui.wifi_title = Label(s_ui.wifi, LangString_COMMON_WIFI);
     lv_obj_set_style_text_font(s_ui.wifi_title, status_font, 0);
     lv_obj_set_pos(s_ui.wifi_title, text_x, wifi_h / 5);
     lv_obj_set_width(s_ui.wifi_title, text_w);

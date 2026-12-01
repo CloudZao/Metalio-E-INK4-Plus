@@ -13,22 +13,20 @@ static constexpr int kReferenceHeight = 800;
 static constexpr int kTalkRightMargin = 16;
 static constexpr int kRuleWidth = 2;
 
-static bool IsEnglish() {
-    return LangCode && std::strcmp(LangCode, "en-US") == 0;
-}
-
 struct AssistantIdleFeature {
-    const char* title_zh;
-    const char* detail_zh;
-    const char* title_en;
-    const char* detail_en;
+    const char* const* title; // 当前语言标题
+    const char* const* detail; // 当前语言说明
 };
 
-static constexpr AssistantIdleFeature kFeatures[] = {
-    {"记录待办", "帮我把重要的事项整理成待办", "To-do list", "Organize important things into tasks"},
-    {"旅游助手", "攻略、美食、天气、交通，一键规划", "Travel assistant", "Plan food, weather and transport"},
-    {"探索世界", "解答各种疑问，探索未知", "Explore the world", "Ask questions and discover more"},
-    {"陪伴聊天", "放松交流、分享心情、打发时间", "Let's chat", "Relax, share feelings and pass the time"},
+static const AssistantIdleFeature kFeatures[] = {
+    {&LangString_ASSISTANT_TO_DO_LIST,
+     &LangString_ASSISTANT_ORGANIZE_IMPORTANT_THINGS_INTO_TASKS},
+    {&LangString_ASSISTANT_TRAVEL_ASSISTANT,
+     &LangString_ASSISTANT_PLAN_FOOD_WEATHER_AND_TRANSPORT},
+    {&LangString_ASSISTANT_EXPLORE_THE_WORLD,
+     &LangString_ASSISTANT_ASK_QUESTIONS_AND_DISCOVER_MORE},
+    {&LangString_ASSISTANT_LET_S_CHAT,
+     &LangString_ASSISTANT_RELAX_SHARE_FEELINGS_AND_PASS_THE_TIME}
 };
 
 static void DrawIcon(lv_event_t* e) {
@@ -142,14 +140,13 @@ static void Rule(lv_obj_t* parent, int x, int y, int width, int height) {
 }
 
 const char* AssistantScreen::DisplayName(bool compact) {
-    const bool en = IsEnglish();
     switch (ChatCloudActiveProvider()) {
         case ChatCloudProvider::Xiaozhi:
-            return en ? (compact ? "XZ AI" : "Xiaozhi AI") : "小智AI";
+            return compact ? LangString_ASSISTANT_XZ_AI : LangString_SETTINGS_CONVERSATION_XIAOZHI_AI;
         case ChatCloudProvider::Yunxin:
-            return en ? (compact ? "NE AI" : "NetEase AI") : "网易AI";
+            return compact ? LangString_ASSISTANT_NE_AI : LangString_SETTINGS_CONVERSATION_NETEASE_AI;
         default:
-            return en ? (compact ? "BW AI" : "Baiwen AI") : "百问AI";
+            return compact ? LangString_ASSISTANT_BW_AI : LangString_SETTINGS_CONVERSATION_BAIWEN_AI;
     }
 }
 
@@ -168,7 +165,6 @@ void Assistant_ShowIdleHint() {
 }
 
 void Assistant_BuildIdleHint(lv_obj_t* host) {
-    const bool en = IsEnglish();
     const auto provider = ChatCloudActiveProvider();
     const bool baiwen = provider == ChatCloudProvider::Baiwen;
     lv_obj_update_layout(host);
@@ -186,7 +182,7 @@ void Assistant_BuildIdleHint(lv_obj_t* host) {
     const int pad = x(25), gap = std::max(4, y(12));
     lv_obj_add_flag(host, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(host, LV_DIR_VER);
-    auto* talk = Label(host, en ? "Hold\nto talk" : "长\n按\n对\n话", 0, y(135), LV_SIZE_CONTENT, regular);
+    auto* talk = Label(host, LangString_ASSISTANT_HOLD_TO_TALK, 0, y(135), LV_SIZE_CONTENT, regular);
     lv_obj_set_style_text_align(talk, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_update_layout(talk);
     const int short_line_x = width - kTalkRightMargin - kRuleWidth;
@@ -199,14 +195,14 @@ void Assistant_BuildIdleHint(lv_obj_t* host) {
     const int heading_width = std::max(1, talk_left - 2 * pad);
     auto* name = Label(host, AssistantScreen::DisplayName(), pad, y(65), heading_width, bold);
     lv_obj_update_layout(name);
-    auto* greeting = Label(host, en ? "Hello,\nI'm your AI assistant" : "你好，\n我是你的智能助手", pad,
+    auto* greeting = Label(host, LangString_ASSISTANT_HELLO_I_M_YOUR_AI_ASSISTANT, pad,
                            lv_obj_get_y(name) + lv_obj_get_height(name) + gap, heading_width, bold);
     lv_obj_update_layout(greeting);
     const int prompt_top = std::max<int>(lv_obj_get_y(greeting) + lv_obj_get_height(greeting),
                                          lv_obj_get_y(talk) + lv_obj_get_height(talk)) +
                            gap;
     auto* prompt =
-        Label(host, en ? "How can I help you?" : "有什么可以帮你？", pad, prompt_top, width - 2 * pad, regular);
+        Label(host, LangString_ASSISTANT_HOW_CAN_I_HELP_YOU, pad, prompt_top, width - 2 * pad, regular);
     lv_obj_update_layout(prompt);
     const int first = baiwen ? 0 : 1;
     const int count = 4 - first;
@@ -229,8 +225,8 @@ void Assistant_BuildIdleHint(lv_obj_t* host) {
         auto* text = PlainObject(item, item_width - icon_edge - x(24), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_style_pad_row(text, 4, 0);
-        Label(text, en ? kFeatures[i].title_en : kFeatures[i].title_zh, 0, 0, item_width - icon_edge - x(24), bold);
-        Label(text, en ? kFeatures[i].detail_en : kFeatures[i].detail_zh, 0, 0, item_width - icon_edge - x(24),
+        Label(text, *kFeatures[i].title, 0, 0, item_width - icon_edge - x(24), bold);
+        Label(text, *kFeatures[i].detail, 0, 0, item_width - icon_edge - x(24),
               regular);
         if (row + 1 < count) {
             lv_obj_set_style_border_side(item, LV_BORDER_SIDE_BOTTOM, 0);

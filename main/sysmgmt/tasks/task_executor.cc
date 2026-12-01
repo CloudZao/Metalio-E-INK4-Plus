@@ -7,6 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "task_executor.h"
 #include "infra/tasks/task_create.h"
 
@@ -55,7 +56,12 @@ static void RunWorker(void* context) {
             std::function<void()> job;
             if (TakeJob(worker, job)) {
                 try {
-                    job();
+                    if (&worker == &Workers()[static_cast<size_t>(TaskDomain::Image)]) {
+                        PowerCpuWorkHold cpu_work;
+                        job();
+                    } else {
+                        job();
+                    }
                 } catch (const std::bad_alloc&) {
                     ESP_LOGE(TAG, "operation=run_task worker=%s result=no_memory", worker.name);
                 }

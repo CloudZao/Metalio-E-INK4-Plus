@@ -1265,6 +1265,10 @@ void IRAM_ATTR epd_lcd_start_frame() {
     #endif
     gdma_reset(lcd.dma_chan);
     lcd_ll_stop(lcd.hal.dev);
+    // 关屏时 XSTL 已切为 GPIO 输出低，扫描前恢复 LCD DE 连接。
+    esp_rom_gpio_connect_out_signal(
+        lcd.config.bus.start_pulse, LCD_PERIPH_PANEL.de_sig, false, false
+    );
     lcd_ll_clear_interrupt_status(lcd.hal.dev, lcd_ll_get_interrupt_status(lcd.hal.dev));
     lcd_ll_fifo_reset(lcd.hal.dev);
     lcd_ll_enable_auto_next_frame(lcd.hal.dev, lcd.display_lines > LINE_BATCH);

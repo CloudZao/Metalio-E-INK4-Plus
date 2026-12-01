@@ -1,7 +1,6 @@
 {
   "updateComponents": {
     "root": "root",
-    "refresh": "partial",
     "components": [
       {
         "id": "root",

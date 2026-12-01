@@ -30,10 +30,6 @@ static bool TtsBusy() {
 
 static void RefreshOptions();
 
-static const char* CloudText(const char* zh, const char* en) {
-    return std::strcmp(LangCode, "zh-CN") == 0 ? zh : en;
-}
-
 static void SetStatus(const char* text) {
     if (s_ui.status_lbl != nullptr) {
         lv_label_set_text(s_ui.status_lbl, text != nullptr ? text : "");
@@ -91,7 +87,7 @@ void SettingsConversationTab_Build(lv_obj_t* page) {
         s_ui.enabled = ChatCloudLocalTtsEnabled();
     }
 
-    auto* section = SettingsCreateSection(page, CloudText("语音设置", "Speech settings"));
+    auto* section = SettingsCreateSection(page, LangString_SETTINGS_CONVERSATION_SPEECH_SETTINGS);
     auto* speech = SettingsCreateListGroup(section);
     s_ui.toggle = SettingsCreateToggle(speech, LangString_SETTINGS_CONV_TITLE, OnOptionClicked);
 
@@ -105,10 +101,10 @@ void SettingsConversationTab_Build(lv_obj_t* page) {
     lv_obj_clear_flag(s_ui.status_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     const int provider = static_cast<int>(ChatCloudActiveProvider());
-    auto* cloud = SettingsCreateSection(page, CloudText("云服务", "Cloud service"));
+    auto* cloud = SettingsCreateSection(page, LangString_SETTINGS_CONVERSATION_CLOUD_SERVICE);
     auto* group = SettingsCreateListGroup(cloud);
-    const char* provider_name = provider == 0 ? CloudText("百问AI", "Baiwen AI") :
-        provider == 1 ? CloudText("小智AI", "Xiaozhi AI") : CloudText("网易AI", "NetEase AI");
+    const char* provider_name = provider == 0 ? LangString_SETTINGS_CONVERSATION_BAIWEN_AI :
+        provider == 1 ? LangString_SETTINGS_CONVERSATION_XIAOZHI_AI : LangString_SETTINGS_CONVERSATION_NETEASE_AI;
     auto* current = SettingsCreateListRow(group, provider_name, "", nullptr, 0, false);
     SettingsSetListRowCurrent(current, true);
 

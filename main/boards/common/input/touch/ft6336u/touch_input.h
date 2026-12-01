@@ -23,11 +23,17 @@ typedef struct {
 } touch_input_stats_t;
 touch_input_stats_t touch_input_stats(void);
 
+typedef enum {
+    TouchInputSampleReleased,  // 正常抬起
+    TouchInputSamplePressed,   // 按下或移动，坐标有效
+    TouchInputSampleCancelled, // 读取异常，取消当前手势
+} touch_input_sample_state_t;
+
 /**
- * @brief 采样回调：count=0 抬起；>0 按下（raw/logical 有效）
+ * @brief 交付触摸按下、抬起或采样失败的取消事件
  * @note 在 touch_feed 任务调用，可做盖板键；勿长时间占 I2C/LVGL
  */
-typedef void (*touch_input_sample_cb_t)(uint8_t count, int raw_x, int raw_y, int lx, int ly);
+typedef void (*touch_input_sample_cb_t)(touch_input_sample_state_t state, int raw_x, int raw_y, int lx, int ly);
 
 /**
  * @brief 复位并探测 FT6336U；GPIO5 下降沿中断 + 独立 feed 任务

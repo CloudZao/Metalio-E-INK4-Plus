@@ -73,7 +73,6 @@ public:
 
     /** @brief 返回当前联网状态与原始信号强度。 */
     NetworkStatus GetNetworkStatus() override;
-    virtual void SetPowerSaveMode(bool enabled) override;
     virtual std::string GetBoardJson() override;
     virtual std::string GetDeviceStatusJson() override;
 };

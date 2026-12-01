@@ -61,11 +61,6 @@ void AudioCodec::SetOutputVolume(int volume) {
     settings.SetInt("output_volume", volume);
 }
 
-void AudioCodec::SetInputGain(float gain) {
-    input_gain_.store(gain);
-    ESP_LOGI(TAG, "Set input gain to %.1f", static_cast<double>(gain));
-}
-
 void AudioCodec::EnableInput(bool enable) {
     if (input_enabled_.exchange(enable) == enable) {
         return;

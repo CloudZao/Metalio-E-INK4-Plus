@@ -5,6 +5,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include "assets/lang_app_store.h"
 #include "a2ui_render.h"
 #include "a2ui_image.h"
 #include "a2ui_internal.h"
@@ -18,12 +19,10 @@
 
 static const char* TAG = "a2ui_render";
 
-static lv_display_t* s_disp;
 static const lv_font_t* s_font_regular;
 static const lv_font_t* s_font_bold;
 static lv_obj_t* s_host; /* if set, updateComponents cleans this instead of active screen */
 static lv_obj_t* s_root;
-static a2ui_refresh_t s_pending_refresh = A2UI_REFRESH_PARTIAL;
 
 static lv_obj_t* render_parent(void) {
     if (s_host && lv_obj_is_valid(s_host)) {
@@ -69,20 +68,6 @@ static void register_node(const char* id, lv_obj_t* obj) {
     strncpy(s_nodes[s_node_count].id, id, sizeof(s_nodes[s_node_count].id) - 1);
     s_nodes[s_node_count].obj = obj;
     s_node_count++;
-}
-
-static a2ui_refresh_t parse_refresh(const cJSON* parent) {
-    const cJSON* r = cJSON_GetObjectItemCaseSensitive(parent, "refresh");
-    if (!cJSON_IsString(r) || !r->valuestring) {
-        return A2UI_REFRESH_PARTIAL;
-    }
-    if (strcmp(r->valuestring, "full") == 0) {
-        return A2UI_REFRESH_FULL;
-    }
-    if (strcmp(r->valuestring, "none") == 0) {
-        return A2UI_REFRESH_NONE;
-    }
-    return A2UI_REFRESH_PARTIAL;
 }
 
 static bool parse_bold(const cJSON* comp) {
@@ -423,7 +408,7 @@ static lv_obj_t* create_component(lv_obj_t* parent, const cJSON* comp) {
 
         const cJSON* text = cJSON_GetObjectItemCaseSensitive(comp, "text");
         lv_obj_t* label = lv_label_create(obj);
-        lv_label_set_text(label, cJSON_IsString(text) ? text->valuestring : "OK");
+        lv_label_set_text(label, cJSON_IsString(text) ? text->valuestring : LangString_STORE_CONFIRM);
         style_text(label, "body", parse_bold(comp));
         lv_obj_center(label);
 
@@ -511,8 +496,6 @@ static esp_err_t handle_update_components(const cJSON* body) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    s_pending_refresh = parse_refresh(body);
-
     /* Caller already holds LVGL lock (e.g. DisplayLockGuard). Do not re-lock or refresh_now. */
     lv_obj_t* parent = render_parent();
     if (!parent) {
@@ -548,18 +531,10 @@ static esp_err_t handle_update_components(const cJSON* body) {
         }
     }
 
-    (void)s_disp;
-    return ESP_OK;
-}
-
-static esp_err_t handle_create_surface(const cJSON* body) {
-    (void)body;
-    ESP_LOGI(TAG, "createSurface");
     return ESP_OK;
 }
 
 void a2ui_render_init(lv_display_t* disp, const lv_font_t* font_regular, const lv_font_t* font_bold) {
-    s_disp = disp;
     s_font_regular = font_regular;
     s_font_bold = font_bold ? font_bold : font_regular;
     s_host = NULL;
@@ -570,42 +545,15 @@ void a2ui_render_set_host(lv_obj_t* host) {
     s_host = host;
 }
 
-a2ui_refresh_t a2ui_render_take_pending_refresh(void) {
-    a2ui_refresh_t r = s_pending_refresh;
-    s_pending_refresh = A2UI_REFRESH_PARTIAL;
-    return r;
-}
-
 esp_err_t a2ui_render_handle_json(const char* json) {
     ESP_RETURN_ON_FALSE(json, ESP_ERR_INVALID_ARG, TAG, "null json");
     cJSON* root = cJSON_Parse(json);
     ESP_RETURN_ON_FALSE(root, ESP_ERR_INVALID_ARG, TAG, "parse fail");
 
-    esp_err_t ret = ESP_OK;
-    if (cJSON_GetObjectItemCaseSensitive(root, "welcome")) {
-        const cJSON* welcome = cJSON_GetObjectItemCaseSensitive(root, "welcome");
-        const cJSON* origin = cJSON_GetObjectItemCaseSensitive(welcome, "httpOrigin");
-        if (cJSON_IsString(origin) && origin->valuestring && origin->valuestring[0]) {
-            a2ui_image_set_http_origin(origin->valuestring);
-        }
-    } else if (cJSON_GetObjectItemCaseSensitive(root, "createSurface")) {
-        ret = handle_create_surface(cJSON_GetObjectItemCaseSensitive(root, "createSurface"));
-    } else if (cJSON_GetObjectItemCaseSensitive(root, "updateComponents")) {
-        ret = handle_update_components(cJSON_GetObjectItemCaseSensitive(root, "updateComponents"));
-    } else if (cJSON_GetObjectItemCaseSensitive(root, "updateDataModel")) {
-        ESP_LOGD(TAG, "updateDataModel ignored (render via components)");
-    } else if (cJSON_GetObjectItemCaseSensitive(root, "ping")) {
-        ESP_LOGD(TAG, "ping");
-    } else if (cJSON_GetObjectItemCaseSensitive(root, "deleteSurface")) {
-        a2ui_image_abort_loads();
-        lv_obj_t* parent = render_parent();
-        if (parent) {
-            lv_obj_clean(parent);
-            clear_nodes();
-        }
-        a2ui_image_clear();
-    } else {
-        ESP_LOGW(TAG, "unknown message keys");
+    esp_err_t ret = ESP_ERR_INVALID_ARG;
+    const cJSON* body = cJSON_GetObjectItemCaseSensitive(root, "updateComponents");
+    if (cJSON_IsObject(body)) {
+        ret = handle_update_components(body);
     }
 
     cJSON_Delete(root);

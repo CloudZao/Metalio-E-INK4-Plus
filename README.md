@@ -100,7 +100,7 @@ Product data lives under SD `metalio/e-ink/`. Cloud APIs use **ink-screen** push
 - **Power key**: side key (TCA9555 **P1.7**); firmware pulses **P1.3** (`PWR_KEY_PULSE`) for software power-off
 - **Idle policy** (Settings -> Power, `PowerPolicy`):
   - Inactivity shows a classic clock or wallpaper standby page; sliced light sleep starts after software cleanup and physical display refresh complete.
-  - Idle CPU frequency, network grace, standby delay, and accumulated standby power-off are configurable. Manual Wi-Fi-off takes priority over automatic network recovery.
+  - Power saving, Normal, and Performance CPU modes are available, with configurable network grace and accumulated standby power-off. The board configuration defines the standby delay. Manual Wi-Fi-off takes priority over automatic network recovery.
   - See the [low-power policy](main/sysmgmt/power/policy/README.en.md) for standby entry/exit software and hardware order, defaults, and limits.
 - **Buttons**:
   - **POWER short press**: enter / leave standby overlay
@@ -541,7 +541,7 @@ APP push writes books, fonts and wallpapers to SD in fixed-size chunks without a
 | **Haptic** | Haptic switch and feedback intensity |
 | **Keys & gestures** | Gesture recognition switch, function help, short- and long-press assignments and restore defaults |
 | **Conversation** | Current cloud service and speech playback switch |
-| **Power** | Idle CPU, network grace, standby auto-off, charging current and light-sleep information |
+| **Power** | CPU modes, network grace, standby auto-off, charging current and light-sleep information |
 | **Language** | Simplified Chinese / English, applied immediately; refresh the file transfer web page to follow the device language |
 | **Test** | Automatic, touch, battery, aging, display and UI adjustment; system actions provide power off and restart |
 | **Log** | Log collection, local file count, last update, upload and clear |

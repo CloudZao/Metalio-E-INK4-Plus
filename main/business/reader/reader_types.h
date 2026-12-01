@@ -88,6 +88,11 @@ constexpr lv_coord_t kReaderChapterTitleAfterGap = 10;  // 章名与后文额外
 constexpr int kReaderUnderlineGap = 2;                  // 字形与横排下划线或竖排装饰线之间的净空像素数
 constexpr int kReaderUnderlineThickness = 2;            // 横排下划线的像素线宽
 
+/** @brief 判断虚线像素是否着墨，12 像素线段间隔 4 像素，线内保留四分之三墨点 */
+inline bool ReaderDashedUnderlineInk(int along, int across) {
+    return along % 16 < 12 && (along + across * 2) % 4 != 3;
+}
+
 /** @brief 按字体基线和字形偏移计算墨迹最下方的像素行 */
 inline int ReaderGlyphInkBottom(const lv_font_t* font, const lv_font_glyph_dsc_t& glyph) {
     return static_cast<int>(font->line_height) - static_cast<int>(font->base_line) - glyph.ofs_y - 1;

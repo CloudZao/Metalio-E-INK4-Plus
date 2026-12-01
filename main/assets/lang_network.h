@@ -1,8 +1,5 @@
 #pragma once
 
-extern const char* LangString_SETTINGS_NET_MODE_FMT;
-extern const char* LangString_SETTINGS_NET_WIFI_STATUS_TITLE;
-extern const char* LangString_SETTINGS_NET_WIFI_ENABLED;
 extern const char* LangString_WIFI_DISABLED_RETRY;
 extern const char* LangString_TRANSFER_SD_CAPACITY_FAILED;
 extern const char* LangString_TRANSFER_RECOVERY_FAILED;

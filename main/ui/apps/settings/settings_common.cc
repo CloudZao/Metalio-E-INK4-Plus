@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <esp_log.h>
 #include "assets/lang_config.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/apps/settings/settings_common.h"
@@ -11,6 +13,33 @@
 #include "ui/common/widgets/screen_scrollbar.h"
 
 LV_FONT_DECLARE(font_awesome_30_1);
+
+struct SettingsPagingState {
+    int full_height; // 初始视口高度
+    int index; // 当前目录批次
+    int count; // 已知目录批数
+};
+
+static void SettingsPagingEvent(lv_event_t* event);
+
+static SettingsPagingState* FindSettingsPaging(lv_obj_t* page) {
+    if (!page) {
+        return nullptr;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_event_count(page); ++i) {
+        auto* event = lv_obj_get_event_dsc(page, i);
+        if (lv_event_dsc_get_cb(event) == SettingsPagingEvent) {
+            return static_cast<SettingsPagingState*>(lv_event_dsc_get_user_data(event));
+        }
+    }
+    return nullptr;
+}
+
+static void UpdateSettingsDrag(lv_obj_t* page, const SettingsPagingState& state) {
+    lv_obj_set_flag(page, kTouchUiPagedVerticalDrag,
+                    state.count > 0 &&
+                        (state.count > 1 || lv_obj_get_scroll_top(page) + lv_obj_get_scroll_bottom(page) > 0));
+}
 
 static void CenterSettingsRowText(lv_obj_t* label) {
     const auto* font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
@@ -112,6 +141,32 @@ static bool TextCrossesEdge(lv_obj_t* object, int edge) {
     return false;
 }
 
+static void SettingsPagingEvent(lv_event_t* event) {
+    auto* page = lv_event_get_current_target_obj(event);
+    if (lv_event_get_target_obj(event) != page) {
+        return;
+    }
+    auto* state = static_cast<SettingsPagingState*>(lv_event_get_user_data(event));
+    if (lv_event_get_code(event) == LV_EVENT_DELETE) {
+        lv_free(state);
+    } else if (lv_event_get_code(event) == LV_EVENT_LAYOUT_CHANGED) {
+        const int full_height = state->full_height;
+        if (state->count == 1 && lv_obj_get_scroll_y(page) == 0 && full_height > 0) {
+            lv_area_t area;
+            lv_obj_get_coords(page, &area);
+            for (int inset = 0; inset <= ScreenTextHeight(); ++inset) {
+                if (!TextCrossesEdge(page, area.y1 + full_height - inset - 1)) {
+                    if (lv_obj_get_style_height(page, LV_PART_MAIN) != full_height - inset) {
+                        lv_obj_set_height(page, full_height - inset);
+                    }
+                    break;
+                }
+            }
+        }
+        UpdateSettingsDrag(page, *state);
+    }
+}
+
 static int LastSettingsScrollStop(lv_obj_t* page) {
     lv_area_t area;
     lv_obj_get_coords(page, &area);
@@ -127,47 +182,27 @@ static int LastSettingsScrollStop(lv_obj_t* page) {
 }
 
 static void PageGesture(lv_event_t* event) {
-    auto* input = lv_indev_active();
-    if (!input) {
-        return;
-    }
-    const auto direction = lv_indev_get_gesture_dir(input);
-    if (direction != LV_DIR_TOP && direction != LV_DIR_BOTTOM) {
-        return;
-    }
-    auto* page = lv_event_get_current_target_obj(event);
-    ScreenScrollbarShow(page);
-    if (SettingsScrollPage(page, direction == LV_DIR_TOP ? 1 : -1)) {
-        lv_event_stop_processing(event);
-        lv_event_stop_bubbling(event);
-        lv_indev_wait_release(input);
-    }
+    ScreenHandlePagedGesture(event, [](void* context, int direction) {
+        return SettingsScrollPage(static_cast<lv_obj_t*>(context), direction);
+    }, lv_event_get_current_target_obj(event));
 }
 
 static void DrawSettingsScrollbar(lv_event_t* event) {
     auto* page = lv_event_get_current_target_obj(event);
-    if (!ScreenScrollbarVisible(page)) {
-        return;
+    if (const auto* paging = FindSettingsPaging(page)) {
+        if (paging->count == 0) {
+            return;
+        }
+        if (paging->count > 1) {
+            ScreenScrollbarDrawRange(event, paging->index, paging->count - 1, 1,
+                                     {UiSx(3), UiSx(2) + 2, UiSy(16)});
+            return;
+        }
     }
-    const int current = lv_obj_get_scroll_y(page);
-    const int maximum = LastSettingsScrollStop(page);
-    if (maximum <= 0) {
-        return;
-    }
-    lv_area_t area;
-    lv_obj_get_coords(page, &area);
-    const int track = lv_area_get_height(&area) - UiSy(8);
-    const int length = std::max<int>(UiSy(16), track * track / (track + maximum));
-    area.y1 += UiSy(4) + (track - length) * current / maximum;
-    area.y2 = area.y1 + length - 1;
-    area.x2 -= UiSx(2) + 2;
-    area.x1 = area.x2 - UiSx(3) + 1;
-    lv_draw_rect_dsc_t style;
-    lv_draw_rect_dsc_init(&style);
-    style.bg_color = UiColorForeground();
-    style.bg_opa = LV_OPA_COVER;
-    style.radius = LV_RADIUS_CIRCLE;
-    lv_draw_rect(lv_event_get_layer(event), &style, &area);
+    const int local_maximum = LastSettingsScrollStop(page);
+    const int current = std::clamp<int>(lv_obj_get_scroll_y(page), 0, local_maximum);
+    ScreenScrollbarDrawRange(event, current, local_maximum, lv_obj_get_height(page) - 2 * UiSy(4),
+                             {UiSx(3), UiSx(2) + 2, UiSy(16)});
 }
 
 static void LayoutSettingsOptions(lv_event_t* event) {
@@ -243,7 +278,7 @@ void SettingsCreateSectionTitle(lv_obj_t* page, const char* text) {
     lv_obj_clear_flag(title, LV_OBJ_FLAG_CLICKABLE);
 }
 
-void SettingsCreateSectionHint(lv_obj_t* page, const char* text) {
+lv_obj_t* SettingsCreateSectionHint(lv_obj_t* page, const char* text) {
     lv_obj_t* hint = lv_label_create(page);
     lv_label_set_text(hint, text);
     lv_obj_set_style_text_font(hint, UiFont(UiFontRole::Caption), 0);
@@ -252,6 +287,7 @@ void SettingsCreateSectionHint(lv_obj_t* page, const char* text) {
     lv_obj_set_style_pad_hor(hint, UiSx(8), 0);
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_obj_clear_flag(hint, LV_OBJ_FLAG_CLICKABLE);
+    return hint;
 }
 
 lv_obj_t* SettingsCreateSection(lv_obj_t* page, const char* title) {
@@ -349,6 +385,9 @@ void SettingsSetListRowCurrent(lv_obj_t* row, bool current) {
 }
 
 bool SettingsScrollPage(lv_obj_t* page, int direction) {
+    if (const auto* paging = FindSettingsPaging(page); paging && paging->count != 1) {
+        return false;
+    }
     ScreenScrollbarShow(page);
     if (!page || lv_obj_get_scroll_top(page) + lv_obj_get_scroll_bottom(page) <= 0) {
         return false;
@@ -390,35 +429,33 @@ bool SettingsScrollPage(lv_obj_t* page, int direction) {
 }
 
 void SettingsAttachPagedScroll(lv_obj_t* page) {
-    lv_obj_clear_flag(page, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ELASTIC |
-                                                     LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_GESTURE_BUBBLE));
-    lv_obj_add_flag(page, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_scroll_dir(page, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_OFF);
+    ScreenConfigurePagedViewport(page, false);
     lv_obj_add_event_cb(page, PageGesture, LV_EVENT_GESTURE, nullptr);
     lv_obj_add_event_cb(page, DrawSettingsScrollbar, LV_EVENT_DRAW_POST_END, nullptr);
     ScreenScrollbarAttach(page);
-    lv_obj_add_event_cb(page, [](lv_event_t* event) {
-        auto* page = lv_event_get_current_target_obj(event);
-        const int full_height = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
-        if (lv_obj_get_scroll_y(page) == 0 && full_height > 0) {
-            lv_area_t area;
-            lv_obj_get_coords(page, &area);
-            for (int inset = 0; inset <= ScreenTextHeight(); ++inset) {
-                if (!TextCrossesEdge(page, area.y1 + full_height - inset - 1)) {
-                    if (lv_obj_get_style_height(page, LV_PART_MAIN) != full_height - inset) {
-                        lv_obj_set_height(page, full_height - inset);
-                    }
-                    break;
-                }
-            }
+    auto* state = static_cast<SettingsPagingState*>(lv_malloc(sizeof(SettingsPagingState)));
+    if (!state) {
+        ESP_LOGE("Settings", "operation=paging stage=allocate result=no_memory");
+        return;
+    }
+    *state = {lv_obj_get_style_height(page, LV_PART_MAIN), 0, 1};
+    if (!lv_obj_add_event_cb(page, SettingsPagingEvent, LV_EVENT_ALL, state)) {
+        lv_free(state);
+        ESP_LOGE("Settings", "operation=paging stage=events result=no_memory");
+    }
+}
+
+void SettingsSetPagedRange(lv_obj_t* page, int index, int count) {
+    if (auto* state = FindSettingsPaging(page)) {
+        state->count = std::max(0, count);
+        state->index = state->count > 0 ? std::clamp(index, 0, state->count - 1) : 0;
+        if (state->count != 1 && state->full_height > 0) {
+            lv_obj_set_height(page, state->full_height);
         }
-        if (lv_obj_get_scroll_top(page) + lv_obj_get_scroll_bottom(page) > 0) {
-            lv_obj_add_flag(page, kTouchUiPagedVerticalDrag);
-        } else {
-            lv_obj_clear_flag(page, kTouchUiPagedVerticalDrag);
-        }
-    }, LV_EVENT_LAYOUT_CHANGED, reinterpret_cast<void*>(static_cast<intptr_t>(lv_obj_get_style_height(page, LV_PART_MAIN))));
+        UpdateSettingsDrag(page, *state);
+        ScreenScrollbarShow(page);
+        lv_obj_invalidate(page);
+    }
 }
 
 lv_obj_t* SettingsCreateOptionGrid(lv_obj_t* parent, int count, int columns) {

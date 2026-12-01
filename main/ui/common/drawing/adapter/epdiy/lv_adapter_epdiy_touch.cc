@@ -47,6 +47,7 @@ static const char* s_vk_hold_name = nullptr;
 static int64_t s_vk_hold_down_us = 0;
 static bool s_vk_hold_long = false;
 static std::atomic<bool> s_ui_finger_down{false};
+static std::atomic<bool> s_ui_touch_cancelled{false};
 
 struct CoverKey {
     const char* name;
@@ -82,6 +83,8 @@ static void EndCoverHold(bool emit) {
             HapticPulseIfEnabled();
         }
         VkKey_PostTouch(VkTouchPhase::kUp, name);
+    } else {
+        VkKey_PostTouch(VkTouchPhase::kCancel, s_vk_hold_name);
     }
     s_vk_hold_name = nullptr;
     s_vk_hold_down_us = 0;
@@ -97,16 +100,21 @@ static void BeginCoverHold(const char* vk, int raw_x, int raw_y) {
     ESP_LOGD(TAG, "cover key [%s] down raw=(%d,%d)", vk, raw_x, raw_y);
 }
 
-static void OnTouchSample(uint8_t count, int raw_x, int raw_y, int lx, int ly) {
-    if (count == 0) {
-        EndCoverHold(true);
+static void OnTouchSample(touch_input_sample_state_t state, int raw_x, int raw_y, int lx, int ly) {
+    const bool pressed = state == TouchInputSamplePressed;
+    PowerPolicy::GetInstance().NotifyTouchPressed(pressed);
+    if (!pressed) {
+        const bool cancelled = state == TouchInputSampleCancelled;
+        if (cancelled) {
+            s_ui_touch_cancelled.store(true, std::memory_order_release);
+        }
+        EndCoverHold(!cancelled);
         touch_input_set_ui_suppress(false);
         s_ui_finger_down = false;
         return;
     }
 
     PowerPolicy::GetInstance().NotifyUserActivity();
-
     const char* vk = HitCoverKey(raw_x, raw_y);
     if (vk != nullptr) {
         touch_input_set_ui_suppress(true);
@@ -163,6 +171,12 @@ void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
     static bool ignore_until_release = false;
     static lv_point_t origin = {};
     static lv_obj_t* start_screen = nullptr;
+    if (s_ui_touch_cancelled.exchange(false, std::memory_order_acq_rel)) {
+        lv_indev_reset(indev, nullptr);
+        tracking = false;
+        consumed = false;
+        ignore_until_release = false;
+    }
     touch_input_point_t p = {};
     const bool pressed = touch_input_read(&p);
     const bool blocked = StandbyPresentation::IsActive() || UiInputQuickPanelBlocked();

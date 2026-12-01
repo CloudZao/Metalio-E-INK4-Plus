@@ -12,6 +12,7 @@
 #include "ui/home/pixel/home_pixel.h"
 #include "assets/lang_config.h"
 #include "boards/common/storage/SdCardManager.hpp"
+#include "boards/common/storage/sd_access.h"
 #include "business/app_store/app_store.h"
 #include "business/app_store/app_store_icons.h"
 #include "ui/home/home_apps_slash.h"
@@ -77,6 +78,10 @@ std::vector<AppEntry> kSlashApps;
 int kTotalApps = 0;
 int kSlashAppCount = 0;
 static std::vector<AppStoreItem> s_home_installed;
+static uint32_t s_home_loaded_change_count = 0; // 首页加载列表时的变更次数，零表示尚未加载
+static uint32_t s_home_scan_change_count = 0; // 后台扫描开始时的列表变更次数
+static uint32_t s_home_failed_scan_change_count = 0; // 本页扫描失败时的变更次数，列表再次变化或重新进页后可重试
+static std::shared_ptr<AppStoreResult> s_home_scan; // 跨离页保留结果，后台不借用页面
 
 const char* Home_AppLabel(const AppEntry& entry) {
     if (entry.builtin_id != UiAppId::None) {
@@ -144,49 +149,63 @@ static void Home_RefreshInstalledApps(std::vector<AppStoreItem> items) {
     kSlashAppCount = static_cast<int>(kSlashApps.size());
 }
 
-struct HomeScreenHomeStorageWait {
-    lv_timer_t* timer;   // 首次挂载等待定时器
-    unsigned ticks = 0;  // 无卡时的有限等待次数
-};
-
 static void Home_ApplyStorageApps(std::vector<AppStoreItem> items);
 
-static void Home_DeleteStorageWait(lv_event_t* event) {
-    auto* wait = static_cast<HomeScreenHomeStorageWait*>(lv_event_get_user_data(event));
-    if (wait->timer) {
-        lv_timer_delete(wait->timer);
-    }
-    delete wait;
+static void Home_DeleteInstalledAppsTimer(lv_event_t* event) {
+    lv_timer_delete(static_cast<lv_timer_t*>(lv_event_get_user_data(event)));
 }
 
-static void Home_StorageReady(lv_timer_t* timer) {
-    auto* wait = static_cast<HomeScreenHomeStorageWait*>(lv_timer_get_user_data(timer));
-    std::vector<AppStoreItem> items;
-    std::string error;
-    const bool ready = SdCardManager::GetInstance().IsMounted() && ScreenIsHome() && AppStoreScan(items, error);
-    if (!ready && ++wait->ticks < 120) {
+static void Home_PollInstalledApps(lv_timer_t*) {
+    if (!ScreenIsHome() || !SdCardManager::GetInstance().IsMounted()) {
         return;
     }
-    if (ready && !items.empty()) {
-        if (!EpdTryBeginUiRender()) {
+    const auto change_count = AppStoreInstalledAppsChangeCount();
+    if (s_home_loaded_change_count == change_count || s_home_failed_scan_change_count == change_count) {
+        return;
+    }
+    if (!s_home_scan) {
+        if (AppStoreBusy() || SdAccessStatus()) {
             return;
         }
-        struct HomeScreenUiRenderGuard {
-            ~HomeScreenUiRenderGuard() { EpdEndUiRender(); }
-        } guard;
-        Home_ApplyStorageApps(std::move(items));
-    }
-    wait->timer = nullptr;
-    lv_timer_delete(timer);
-}
-
-static void Home_WaitForStorage(lv_obj_t* screen) {
-    if (SdCardManager::GetInstance().IsMounted()) {
+        s_home_scan_change_count = change_count;
+        s_home_scan = AppStoreSubmit(AppStoreOperation::Scan, {}, {}, {});
+        if (!s_home_scan) {
+            s_home_failed_scan_change_count = change_count;
+            ESP_LOGE(TAG, "app list submit failed");
+        }
         return;
     }
-    auto* wait = new HomeScreenHomeStorageWait{};
-    wait->timer = lv_timer_create(Home_StorageReady, 500, wait);
-    lv_obj_add_event_cb(screen, Home_DeleteStorageWait, LV_EVENT_DELETE, wait);
+    if (!s_home_scan->done.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (s_home_scan_change_count != change_count) {
+        s_home_scan.reset();
+        return;
+    }
+    if (!s_home_scan->scanned) {
+        s_home_failed_scan_change_count = change_count;
+        s_home_scan.reset();
+        return;
+    }
+    if (!EpdTryBeginUiRender()) {
+        return;
+    }
+    struct HomeScreenUiRenderGuard {
+        ~HomeScreenUiRenderGuard() { EpdEndUiRender(); }
+    } guard;
+    Home_ApplyStorageApps(std::move(s_home_scan->installed));
+    s_home_loaded_change_count = change_count;
+    s_home_scan.reset();
+}
+
+static void Home_StartInstalledAppsTimer(lv_obj_t* screen) {
+    s_home_failed_scan_change_count = 0;
+    auto* timer = lv_timer_create(Home_PollInstalledApps, 500, nullptr);
+    if (!timer) {
+        ESP_LOGE(TAG, "app list timer failed");
+        return;
+    }
+    lv_obj_add_event_cb(screen, Home_DeleteInstalledAppsTimer, LV_EVENT_DELETE, timer);
 }
 
 lv_obj_t* Home_apps = nullptr;
@@ -325,7 +344,7 @@ static void Home_ApplyStorageApps(std::vector<AppStoreItem> items) {
     }
     // 只更新当前首页的应用区，不重新进入首页，也不请求切页推白。
     Home_FillAppsPage();
-    ESP_LOGI(TAG, "installed apps loaded in place count=%u", static_cast<unsigned>(s_home_installed.size()));
+    ESP_LOGI(TAG, "app list ready count=%u", static_cast<unsigned>(s_home_installed.size()));
 }
 
 ScreenPaintCoalesce s_home_paint{};
@@ -599,13 +618,14 @@ void HomeScreen::SaveCardStyle(int style) {
 
 lv_obj_t* HomeScreen::Create() {
     HomePixel_Stop();
-    std::vector<AppStoreItem> items;
-    std::string error;
-    AppStoreScan(items, error);
-    Home_RefreshInstalledApps(std::move(items));
+    if (kApps.empty() || (s_home_loaded_change_count &&
+                         s_home_loaded_change_count != AppStoreInstalledAppsChangeCount())) {
+        Home_RefreshInstalledApps({});
+        s_home_loaded_change_count = 0;
+    }
     lv_obj_t* scr = lv_obj_create(nullptr);
     Home_scr = scr;
-    Home_WaitForStorage(scr);
+    Home_StartInstalledAppsTimer(scr);
     lv_obj_set_style_bg_color(scr, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(scr, UiFont(), 0);

@@ -10,6 +10,7 @@
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
 #include <lvgl.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
 #include "infra/diagnostics/firmware_memory.h"
 #include "assets/lang_config.h"
@@ -214,143 +215,146 @@ static void AsyncPageImageDone(void* user_data) {
 }
 
 static void PageImageWorker(void* arg) {
-    auto* ctx = static_cast<PageImageWorkerArg*>(arg);
-    auto& st = Book_State();
+    {
+        PowerCpuWorkHold cpu_work;
+        auto* ctx = static_cast<PageImageWorkerArg*>(arg);
+        auto& st = Book_State();
 
-    try {
-        // 独立读取资源；当前页交给 UI，邻图由会话缓存锁保护。
-        std::unique_ptr<EpubDocument> epub_doc;
-        std::unique_ptr<EbookDocument> ebook_doc;
-        {
-            const bool optional = ctx->items.empty();
-            FirmwarePrefetchScope setup(kFirmwarePsramReserveBytes, optional);
-            FirmwareMemoryDemand demand(kFirmwarePsramReserveBytes, !optional);
-            if (!optional || setup.Valid()) {
-                if (ctx->format == BookFormat::kEpub && !ctx->book_path.empty()) {
-                    epub_doc = std::make_unique<EpubDocument>();
-                    SdAccessPermit permit;
-                    if (!epub_doc->Open(ctx->book_path.c_str(), false)) {
-                        ESP_LOGW(TAG, "book_pimg epub open fail");
-                        epub_doc.reset();
-                    }
-                }
-                if (ctx->format == BookFormat::kEbook && !ctx->book_path.empty()) {
-                    ebook_doc = std::make_unique<EbookDocument>();
-                    SdAccessPermit permit;
-                    if (!ebook_doc->Open(ctx->book_path.c_str())) {
-                        ESP_LOGW(TAG, "book_pimg ebook open fail");
-                        ebook_doc.reset();
-                    }
-                }
-            } else {
-                ctx->prefetch = false;
-            }
-        }
-
-        for (const auto& item : ctx->items) {
-            if (ctx->token != st.reader.page_image_token.load()) {
-                break;
-            }
-            const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
-            FirmwareMemoryDemand demand(size_t(std::max(0, item.max_w)) * std::max(0, item.max_h) +
-                                        kFirmwarePsramReserveBytes);
-            auto img = std::make_unique<RasterImage>();
-            bool ok = false;
+        try {
+            // 独立读取资源；当前页交给 UI，邻图由会话缓存锁保护。
+            std::unique_ptr<EpubDocument> epub_doc;
+            std::unique_ptr<EbookDocument> ebook_doc;
             {
-                SdAccessPermit permit;
-                ok = DecodePageImage(item, epub_doc.get(), ebook_doc.get(), *img) && !img->empty();
-            }
-            if (st.reader.page_image_abort.load(std::memory_order_relaxed) ||
-                ctx->token != st.reader.page_image_token.load()) {
-                break;
-            }
-            auto done = std::make_unique<PageImageDoneMsg>();
-            done->token = ctx->token;
-            done->reclaim_generation = reclaim_generation;
-            done->slot = item.slot;
-            done->href = item.href;
-            done->ok = ok;
-            done->max_w = item.max_w;
-            done->max_h = item.max_h;
-            if (ok) {
-                done->image = std::move(img);
-            }
-            done->apply = [](ScreenUiCompletion* completion) { AsyncPageImageDone(completion); };
-            ScreenCompleteWork(done.release());
-        }
-        if (ctx->prefetch) {
-            ctx->session->PreparePageImagePrefetch(ctx->anchor_href);
-        }
-        PageImageNeighborCursor neighbors[2];
-        for (auto& cursor : neighbors) {
-            cursor.chapter = ctx->chapter;
-            cursor.anchor = ctx->anchor_href;
-        }
-        bool exhausted[2] = {!ctx->prefetch, !ctx->prefetch};
-        const size_t frame = size_t(std::max(0, ctx->frame_w)) * std::max(0, ctx->frame_h);
-        while (!exhausted[0] || !exhausted[1]) {
-            if (PageImageCancelled(*ctx) || !FirmwarePrefetchAllowed()) {
-                break;
-            }
-            bool admitted = false;
-            for (int turn = 0; turn < 2; ++turn) {
-                const int side = ctx->direction < 0 ? 1 - turn : turn;
-                if (exhausted[side]) {
-                    continue;
+                const bool optional = ctx->items.empty();
+                FirmwarePrefetchScope setup(kFirmwarePsramReserveBytes, optional);
+                FirmwareMemoryDemand demand(kFirmwarePsramReserveBytes, !optional);
+                if (!optional || setup.Valid()) {
+                    if (ctx->format == BookFormat::kEpub && !ctx->book_path.empty()) {
+                        epub_doc = std::make_unique<EpubDocument>();
+                        SdAccessPermit permit;
+                        if (!epub_doc->Open(ctx->book_path.c_str(), false)) {
+                            ESP_LOGW(TAG, "book_pimg epub open fail");
+                            epub_doc.reset();
+                        }
+                    }
+                    if (ctx->format == BookFormat::kEbook && !ctx->book_path.empty()) {
+                        ebook_doc = std::make_unique<EbookDocument>();
+                        SdAccessPermit permit;
+                        if (!ebook_doc->Open(ctx->book_path.c_str())) {
+                            ESP_LOGW(TAG, "book_pimg ebook open fail");
+                            ebook_doc.reset();
+                        }
+                    }
+                } else {
+                    ctx->prefetch = false;
                 }
-                FirmwarePrefetchScope prefetch(frame + kFirmwarePsramReserveBytes);
-                if (!prefetch.Valid()) {
+            }
+
+            for (const auto& item : ctx->items) {
+                if (ctx->token != st.reader.page_image_token.load()) {
                     break;
                 }
-                admitted = true;
                 const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
-                PageImageWorkItem item;
-                if (!NextImageNeighbor(*ctx, epub_doc.get(), ebook_doc.get(), side == 0 ? 1 : -1,
-                                       neighbors[side], item)) {
-                    exhausted[side] = true;
-                    continue;
-                }
-                if (ctx->session->HasCachedPageImage(item.href, item.max_w, item.max_h)) {
-                    continue;
-                }
-                if (!ctx->session->CanPrefetchPageImage()) {
-                    exhausted[0] = exhausted[1] = true;
-                    break;
-                }
-                RasterImage image;
-                bool decoded = false;
+                FirmwareMemoryDemand demand(size_t(std::max(0, item.max_w)) * std::max(0, item.max_h) +
+                                            kFirmwarePsramReserveBytes);
+                auto img = std::make_unique<RasterImage>();
+                bool ok = false;
                 {
                     SdAccessPermit permit;
-                    decoded = DecodePageImage(item, epub_doc.get(), ebook_doc.get(), image);
+                    ok = DecodePageImage(item, epub_doc.get(), ebook_doc.get(), *img) && !img->empty();
                 }
-                if (!decoded || image.empty() || PageImageCancelled(*ctx) || !prefetch.Valid()) {
-                    exhausted[0] = exhausted[1] = true;
+                if (st.reader.page_image_abort.load(std::memory_order_relaxed) ||
+                    ctx->token != st.reader.page_image_token.load()) {
                     break;
                 }
-                ctx->session->SetCachedPageImage(item.href, item.max_w, item.max_h, std::move(image),
-                                                 reclaim_generation);
+                auto done = std::make_unique<PageImageDoneMsg>();
+                done->token = ctx->token;
+                done->reclaim_generation = reclaim_generation;
+                done->slot = item.slot;
+                done->href = item.href;
+                done->ok = ok;
+                done->max_w = item.max_w;
+                done->max_h = item.max_h;
+                if (ok) {
+                    done->image = std::move(img);
+                }
+                done->apply = [](ScreenUiCompletion* completion) { AsyncPageImageDone(completion); };
+                ScreenCompleteWork(done.release());
             }
-            if (!admitted) {
-                break;
+            if (ctx->prefetch) {
+                ctx->session->PreparePageImagePrefetch(ctx->anchor_href);
             }
-            vTaskDelay(1);
+            PageImageNeighborCursor neighbors[2];
+            for (auto& cursor : neighbors) {
+                cursor.chapter = ctx->chapter;
+                cursor.anchor = ctx->anchor_href;
+            }
+            bool exhausted[2] = {!ctx->prefetch, !ctx->prefetch};
+            const size_t frame = size_t(std::max(0, ctx->frame_w)) * std::max(0, ctx->frame_h);
+            while (!exhausted[0] || !exhausted[1]) {
+                if (PageImageCancelled(*ctx) || !FirmwarePrefetchAllowed()) {
+                    break;
+                }
+                bool admitted = false;
+                for (int turn = 0; turn < 2; ++turn) {
+                    const int side = ctx->direction < 0 ? 1 - turn : turn;
+                    if (exhausted[side]) {
+                        continue;
+                    }
+                    FirmwarePrefetchScope prefetch(frame + kFirmwarePsramReserveBytes);
+                    if (!prefetch.Valid()) {
+                        break;
+                    }
+                    admitted = true;
+                    const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
+                    PageImageWorkItem item;
+                    if (!NextImageNeighbor(*ctx, epub_doc.get(), ebook_doc.get(), side == 0 ? 1 : -1,
+                                           neighbors[side], item)) {
+                        exhausted[side] = true;
+                        continue;
+                    }
+                    if (ctx->session->HasCachedPageImage(item.href, item.max_w, item.max_h)) {
+                        continue;
+                    }
+                    if (!ctx->session->CanPrefetchPageImage()) {
+                        exhausted[0] = exhausted[1] = true;
+                        break;
+                    }
+                    RasterImage image;
+                    bool decoded = false;
+                    {
+                        SdAccessPermit permit;
+                        decoded = DecodePageImage(item, epub_doc.get(), ebook_doc.get(), image);
+                    }
+                    if (!decoded || image.empty() || PageImageCancelled(*ctx) || !prefetch.Valid()) {
+                        exhausted[0] = exhausted[1] = true;
+                        break;
+                    }
+                    ctx->session->SetCachedPageImage(item.href, item.max_w, item.max_h, std::move(image),
+                                                     reclaim_generation);
+                }
+                if (!admitted) {
+                    break;
+                }
+                vTaskDelay(1);
+            }
+        } catch (const std::bad_alloc&) {
+            ESP_LOGE(TAG, "operation=page_image stage=execute result=no_memory");
         }
-    } catch (const std::bad_alloc&) {
-        ESP_LOGE(TAG, "operation=page_image stage=execute result=no_memory");
+        ctx->apply = [](ScreenUiCompletion* completion) {
+            std::unique_ptr<PageImageWorkerArg> owner(static_cast<PageImageWorkerArg*>(completion));
+            auto& state = Book_State();
+            state.reader.page_image_busy.store(false);
+            const bool again = state.reader.page_image_again;
+            state.reader.page_image_again = false;
+            if (!state.reader.standby_paused && !state.reader.deferred_cleanup &&
+                !state.reader.layout_again && (!state.reader.page_image_pending.empty() || again)) {
+                StartPageImageWorker();
+            }
+            BookRequestUiWork();
+        };
+        ScreenCompleteWork(ctx);
     }
-    ctx->apply = [](ScreenUiCompletion* completion) {
-        std::unique_ptr<PageImageWorkerArg> owner(static_cast<PageImageWorkerArg*>(completion));
-        auto& state = Book_State();
-        state.reader.page_image_busy.store(false);
-        const bool again = state.reader.page_image_again;
-        state.reader.page_image_again = false;
-        if (!state.reader.standby_paused && !state.reader.deferred_cleanup &&
-            !state.reader.layout_again && (!state.reader.page_image_pending.empty() || again)) {
-            StartPageImageWorker();
-        }
-        BookRequestUiWork();
-    };
-    ScreenCompleteWork(ctx);
     vTaskDeleteWithCaps(nullptr);
 }
 

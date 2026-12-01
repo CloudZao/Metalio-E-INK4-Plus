@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,6 +39,9 @@ struct AppStoreItem {
     std::shared_ptr<const AppStoreIcon> icon;  // ELF 中的图标，副本共享不可变数据
     size_t size = 0;                           // ELF 字节数
 };
+
+/** @brief 读取应用列表变更次数；安装、更新、卸载或 SD 介质切换后改变，首页据此判断是否重新扫描 */
+uint32_t AppStoreInstalledAppsChangeCount();
 
 /** @brief 读取并恢复已安装应用清单，不请求网络 */
 bool AppStoreScan(std::vector<AppStoreItem>& items, std::string& error);

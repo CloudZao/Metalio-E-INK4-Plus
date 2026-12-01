@@ -91,7 +91,7 @@ static void RefreshStorageUi() {
                     s_ui.capacity_applied = true;
                     const double gb = 1024.0 * 1024.0 * 1024.0;
                     std::snprintf(line, sizeof(line), LangString_SETTINGS_STORAGE_CAP_FMT,
-                                  static_cast<double>(request.free_bytes) / gb,
+                                  static_cast<double>(request.total_bytes - request.free_bytes) / gb,
                                   static_cast<double>(request.total_bytes) / gb);
                     SetStorageText(s_ui.capacity_lbl, line);
                 } else {

@@ -207,9 +207,6 @@ inline lv_obj_t* CreatePageTextLabel(lv_obj_t* col, const PageItem& item, lv_coo
                 lv_obj_set_pos(label, dx, top);
                 lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
                 DisableObjScroll(label);
-                if (dx == 0 && decorate_label) {
-                    decorate_label(label);
-                }
                 if (!first_label) {
                     first_label = label;
                 }

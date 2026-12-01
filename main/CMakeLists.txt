@@ -39,6 +39,7 @@ set(BOARD_COMMON_SRCS
     "boards/common/power/cx25601n/charger_control.cc"
     "boards/common/power/power_hw.cc"
     "sysmgmt/power/policy/power_policy.cc"
+    "sysmgmt/power/policy/power_policy_cpu.cc"
     "sysmgmt/power/policy/power_policy_standby_lp.cc"
     "boards/common/rtc/pcf8563/pcf8563.cc"
     "boards/common/sensor/sc7a20h/accelerometer.cc"

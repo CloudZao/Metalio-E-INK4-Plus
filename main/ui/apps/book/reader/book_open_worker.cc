@@ -7,6 +7,7 @@
 #include <new>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -159,48 +160,51 @@ static void ApplyOpenCompletion(ScreenUiCompletion* completion) {
 }
 
 void OpenBookWorker(void* arg) {
-    auto* ctx = static_cast<OpenWorkerArg*>(arg);
-    auto& st = Book_State();
-    bool ok = false;
-    try {
+    {
+        PowerCpuWorkHold cpu_work;
+        auto* ctx = static_cast<OpenWorkerArg*>(arg);
+        auto& st = Book_State();
+        bool ok = false;
+        try {
 
-        const uint32_t token_now = st.reader.open_token.load();
-        ESP_LOGI(TAG, "book_open worker start token=%u fmt=%d ", static_cast<unsigned>(ctx->token),
-                 static_cast<int>(ctx->info.format));
+            const uint32_t token_now = st.reader.open_token.load();
+            ESP_LOGI(TAG, "book_open worker start token=%u fmt=%d ", static_cast<unsigned>(ctx->token),
+                     static_cast<int>(ctx->info.format));
 
-        if (st.reader.session == nullptr) {
-            ESP_LOGE(TAG, "book_open skip: session null");
-        } else if (ctx->token != token_now) {
-            ESP_LOGW(TAG, "book_open skip: token stale %u!=%u", static_cast<unsigned>(ctx->token),
-                     static_cast<unsigned>(token_now));
-        } else {
-            SdAccessPermit permit;
-            st.reader.session->SetOpenProgress(OnOpenProgress, reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->token)));
-            ok = st.reader.session->Open(ctx->info);
-            st.reader.session->SetOpenProgress(nullptr, nullptr);
-            // 打开路径统一补旁路封面，供书架/详情/目录取用（失败不阻断阅读）
-            if (ok && ctx->token == st.reader.open_token.load() &&
-                (ctx->info.format == BookFormat::kEbook || ctx->info.format == BookFormat::kEpub)) {
-                char sidecar[SD_FILE_PATH_CAPACITY];
-                if (BookCoverSidecarPath(ctx->info.path.c_str(), sidecar, sizeof(sidecar)) && access(sidecar, R_OK) != 0) {
-                    SaveBookCoverSidecar(ctx->info.path.c_str());
+            if (st.reader.session == nullptr) {
+                ESP_LOGE(TAG, "book_open skip: session null");
+            } else if (ctx->token != token_now) {
+                ESP_LOGW(TAG, "book_open skip: token stale %u!=%u", static_cast<unsigned>(ctx->token),
+                         static_cast<unsigned>(token_now));
+            } else {
+                SdAccessPermit permit;
+                st.reader.session->SetOpenProgress(OnOpenProgress, reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->token)));
+                ok = st.reader.session->Open(ctx->info);
+                st.reader.session->SetOpenProgress(nullptr, nullptr);
+                // 打开路径统一补旁路封面，供书架/详情/目录取用（失败不阻断阅读）
+                if (ok && ctx->token == st.reader.open_token.load() &&
+                    (ctx->info.format == BookFormat::kEbook || ctx->info.format == BookFormat::kEpub)) {
+                    char sidecar[SD_FILE_PATH_CAPACITY];
+                    if (BookCoverSidecarPath(ctx->info.path.c_str(), sidecar, sizeof(sidecar)) && access(sidecar, R_OK) != 0) {
+                        SaveBookCoverSidecar(ctx->info.path.c_str());
+                    }
                 }
             }
+
+        } catch (const std::bad_alloc&) {
+            ok = false;
+            if (st.reader.session) {
+                st.reader.session->SetOpenProgress(nullptr, nullptr);
+            }
+            ESP_LOGE(TAG, "operation=open_book stage=execute result=no_memory");
         }
 
-    } catch (const std::bad_alloc&) {
-        ok = false;
-        if (st.reader.session) {
-            st.reader.session->SetOpenProgress(nullptr, nullptr);
-        }
-        ESP_LOGE(TAG, "operation=open_book stage=execute result=no_memory");
+        ESP_LOGI(TAG, "book_open worker done ok=%d", ok ? 1 : 0);
+
+        ctx->ok = ok;
+        ctx->info = {};
+        ScreenCompleteWork(ctx, true);
     }
-
-    ESP_LOGI(TAG, "book_open worker done ok=%d", ok ? 1 : 0);
-
-    ctx->ok = ok;
-    ctx->info = {};
-    ScreenCompleteWork(ctx, true);
     vTaskDeleteWithCaps(nullptr);
 }
 

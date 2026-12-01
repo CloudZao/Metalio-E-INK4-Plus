@@ -11,5 +11,5 @@ void SettingsFontTab_Reset();
 /** @brief 从字体预览回到列表；不是预览页时返回 false。 */
 bool SettingsFontTab_Back();
 
-/** @brief 在字体列表内按视口滚动，边界切换按视口计算的目录批次。 */
+/** @brief 按可视高度翻动字体列表或预览内容，并同步滚动条位置。 */
 bool SettingsFontTab_Scroll(int direction);

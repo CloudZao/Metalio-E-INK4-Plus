@@ -1,5 +1,8 @@
+#include <algorithm>
 #include <esp_log.h>
 #include "ui/common/widgets/screen_scrollbar.h"
+#include "ui/common/drawing/ui_scale.h"
+#include "ui/common/drawing/ui_theme.h"
 
 static constexpr uint32_t kScrollbarVisibleMs = 3000;
 static constexpr uint32_t kScrollbarPollMs = 200;
@@ -29,7 +32,7 @@ static ScreenScrollbarState* FindScrollbar(lv_obj_t* viewport) {
 }
 
 static void SetScrollbarVisible(ScreenScrollbarState* state, bool visible) {
-    if (state->visible == visible) {
+    if (state->visible == visible && !state->custom) {
         return;
     }
     state->visible = visible;
@@ -117,6 +120,33 @@ static void DiscoverScrollbars(lv_obj_t* object) {
     for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i) {
         DiscoverScrollbars(lv_obj_get_child(object, i));
     }
+}
+
+void ScreenScrollbarDrawRange(lv_event_t* event, int64_t position, int64_t maximum, int visible_extent,
+                              const ScreenScrollbarRangeStyle& style) {
+    auto* viewport = lv_event_get_current_target_obj(event);
+    if (maximum <= 0 || visible_extent <= 0 || !ScreenScrollbarVisible(viewport)) {
+        return;
+    }
+    lv_area_t area;
+    lv_obj_get_coords(viewport, &area);
+    const int inset = UiSy(4);
+    const int track = lv_area_get_height(&area) - 2 * inset;
+    if (track <= 0) {
+        return;
+    }
+    const int length = std::min(track, std::max<int>(style.minimum_length,
+                                                    int64_t(track) * visible_extent / (maximum + visible_extent)));
+    area.y1 += inset + (track - length) * std::clamp<int64_t>(position, 0, maximum) / maximum;
+    area.y2 = area.y1 + length - 1;
+    area.x2 -= style.right_inset;
+    area.x1 = area.x2 - style.width + 1;
+    lv_draw_rect_dsc_t draw;
+    lv_draw_rect_dsc_init(&draw);
+    draw.bg_color = UiColorForeground();
+    draw.bg_opa = LV_OPA_COVER;
+    draw.radius = LV_RADIUS_CIRCLE;
+    lv_draw_rect(lv_event_get_layer(event), &draw, &area);
 }
 
 void ScreenScrollbarAttach(lv_obj_t* viewport) {

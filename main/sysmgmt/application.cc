@@ -295,7 +295,7 @@ void Application::DispatchClockTick() {
                     }
                     app->status_work_queued_.store(false, std::memory_order_release);
                 },
-                this)) {
+                this, false)) {
             status_work_queued_.store(false);
         }
     }

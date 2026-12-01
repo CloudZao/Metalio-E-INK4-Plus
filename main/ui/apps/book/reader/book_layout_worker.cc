@@ -6,6 +6,7 @@
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
 #include <lvgl.h>
+#include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
 #include "ui/apps/book/reader/book_layout_worker.h"
 #include "assets/lang_reader.h"
@@ -87,22 +88,25 @@ static void OnLayoutDone(uint32_t token, bool ok) {
 }
 
 void LayoutWorker(void* arg) {
-    auto* ctx = static_cast<LayoutWorkerArg*>(arg);
-    auto& st = Book_State();
-    bool ok = false;
-    try {
-        if (st.reader.session && ctx->token == st.reader.layout_token.load()) {
-            SdAccessPermit permit;
-            ok = st.reader.session->FinishLiveRelayout(ctx->anchor, ctx->generation);
+    {
+        PowerCpuWorkHold cpu_work;
+        auto* ctx = static_cast<LayoutWorkerArg*>(arg);
+        auto& st = Book_State();
+        bool ok = false;
+        try {
+            if (st.reader.session && ctx->token == st.reader.layout_token.load()) {
+                SdAccessPermit permit;
+                ok = st.reader.session->FinishLiveRelayout(ctx->anchor, ctx->generation);
+            }
+        } catch (const std::bad_alloc&) {
+            ESP_LOGE(TAG, "operation=relayout stage=execute result=no_memory");
         }
-    } catch (const std::bad_alloc&) {
-        ESP_LOGE(TAG, "operation=relayout stage=execute result=no_memory");
+        layout_done.token = ctx->token;
+        layout_done.ok = ok;
+        delete ctx;
+        layout_done.ready.store(true, std::memory_order_release);
+        BookRequestUiWork();
     }
-    layout_done.token = ctx->token;
-    layout_done.ok = ok;
-    delete ctx;
-    layout_done.ready.store(true, std::memory_order_release);
-    BookRequestUiWork();
     vTaskDeleteWithCaps(nullptr);
 }
 
