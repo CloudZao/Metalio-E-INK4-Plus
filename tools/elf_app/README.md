@@ -15,8 +15,12 @@ This directory owns the app catalog, build tools, loader contracts and public de
 - [Pomodoro](pomodoro/README.md): Offline focus and break timer.
 - [Gravity Maze](gravity_maze/README.md): Tilt controls, scoring and looping music.
 - [Recorder](recorder/README.md): Single-slot recording, saving and playback.
+- [MP3 Player](mp3_player/README.md): Directory playback, URL downloads, streaming and file deletion.
 - [Imaging](imaging/README.md): Camera preview, images and display effects.
 - [Network tests](network_test/README.md): Protocol transfers, DNS/Ping and lifecycle checks.
+
+- [Whack-a-Mole](whack_mole/README.md): grid taps, difficulty, and audio feedback.
+- [Rotation test](rotation_test/README.md): four-way rotation, layout dimensions, and touch targets.
 
 A build target does not guarantee app compatibility. Each app documents required content dimensions and capabilities; producing a 397 ELF does not mean its layout runs on the 397.
 
@@ -105,11 +109,14 @@ For 397 apps, use the matching ESP32-S3 compiler and keep output separate:
 ./tools/elf_app/build_app.ps1 -Compiler '<full path to xtensa-esp32s3-elf-gcc.exe>' -AppDirectory ./tools/elf_app/hello -Target esp32s3 -OutputDirectory ./tools/elf_app/hello/build/397
 ```
 
-`-Target` defaults to `esp32s31`, preserving the existing output path. For `esp32s3`, the default output is `<app>/build/esp32s3`; `-OutputDirectory` overrides it. The script chooses architecture flags and matching binary tools, and checks runtime imports. A local installation manifest must use `target: esp32s3` and the generated ELF's size and SHA256. Install it with the ELF in the same device app folder. The 397 supports native monochrome output; image areas default to dithering, with 16/8-level modes unavailable.
+`-Target` defaults to `esp32s31`, writing to `<app>/build/470`. For `esp32s3`, the default output is `<app>/build/397`; `-OutputDirectory` overrides it. The script chooses architecture flags and matching binary tools, and checks runtime imports. A local installation manifest must use `target: esp32s3` and the generated ELF's size and SHA256. Install it with the ELF in the same device app folder. The 397 supports native monochrome output; image areas default to dithering, with 16/8-level modes unavailable.
 
 
 
 ## 3. Build and source organization
+
+Each app keeps one source, resource set, and bilingual README pair. Gravity Maze retains `gravity_maze.c` and `gravity_maze_397.c`, sharing its icon, engine, and music. The builder selects `<app>_397.c` for `esp32s3` when present, while retaining the app name for output. Resource generators receive `XZ_APP_TARGET` temporarily; English Reader uses it for target-specific pagination. Default outputs are `build/470/` and `build/397/`.
+
 
 [build_app.ps1](build_app.ps1) compiles `<directory-name>.c`, with SDK and `tools/elf_app/common/` include paths. It runs an optional `build_content.py`, checks dynamic imports, then embeds `icon.pbm` and optional `assets.bin`. It does not automatically compile other `.c` files. Small modules may follow existing private header implementations; multi-source apps need an equivalent custom build process.
 
@@ -182,6 +189,22 @@ Writes and removes return result codes; a zero-length write may use a null data 
 
 Version and validate stored formats, including length and checksums when appropriate, before restoring state. Save meaningful interactions and rate-limit periodic writes. Do not write every frame/second or rely solely on exit saving.
 
+### Screen orientation: `XZ_APP_CAP_ORIENTATION`
+
+`set_orientation(host, orientation)` asynchronously requests portrait, landscape left, landscape right, or upside down, using `xz_app_orientation_t`. `XZ_APP_OK` means accepted; repeated requests retain the last direction. Rendering, screen transitions, and visible quick controls defer execution. `get_orientation(host)` returns the applied direction or a negative error code. Standby, wake restoration, and departure return `XZ_APP_ERR_NOT_READY`; invalid directions return `XZ_APP_ERR_INVALID`.
+
+`set_on_layout(host, callback, context)` registers layout notifications; a null callback unregisters them. Registration immediately reports the current direction and content dimensions. After rotation, the host updates `api->width` / `api->height` before invoking the callback so the app can resize or rebuild its children. An unchanged direction does not notify again. Check field boundaries, capability bits, and pointers first. Callbacks run on the UI thread and must not block or delete the host root.
+
+The host transforms touch coordinates, adjusts the status bar, closes the managed keyboard, and requests a full refresh. Wake retains the application direction; departure restores the entry direction. Orientation is not persisted and does not automatically subscribe to motion sensing.
+
+### Status bar: `XZ_APP_CAP_STATUS_BAR`
+
+`set_status_bar_visible(host, visible)` asynchronously sets this application's status bar: `0` hides it and `1` shows it. Other values return `XZ_APP_ERR_INVALID`. The default is visible. The last request wins; orientation and visibility requests can share one layout update. `XZ_APP_OK` means accepted. Rendering, screen transitions, and visible quick controls defer execution. Standby, wake restoration, or departure return `XZ_APP_ERR_NOT_READY`.
+
+`get_status_bar_visible(host)` returns the applied `0` / `1`, or a negative error code. Check field boundaries, capability bits, and pointers first. After a visibility change, the host updates the content position and `api->width` / `api->height`, then invokes `set_on_layout`. An unchanged state does not notify again. Hiding uses the full logical UI height and preserves board margins, low-battery warnings, system back navigation, and global quick controls. Notifications inside the status bar are also hidden; use application content for feedback that must remain visible.
+
+Visibility changes close the managed keyboard and request a full refresh. Wake retains this application's setting. New pages show their normal status bars after departure; the setting is not persisted globally.
+
 ### Additional widgets: `XZ_APP_CAP_WIDGETS`
 
 - `container`: zero `scroll_y` creates a fixed region; nonzero allows vertical scrolling. Compose lists from containers, labels and buttons; there is no separate list data model. Use the drawing interface for black-and-white graphics.
@@ -226,9 +249,28 @@ Version and validate stored formats, including length and checksums when appropr
 
 ### Audio playback: `XZ_APP_CAP_AUDIO`
 
-Managed foreground playback, mutually exclusive with recording. `audio_get_caps` reports the supported formats, sources and output parameters. Ogg-wrapped mono Opus (`XZ_APP_AUDIO_OGG_OPUS`) and 16kHz mono 16-bit PCM WAV (`XZ_APP_AUDIO_WAV_PCM`) are supported, from the app asset section (`XZ_APP_AUDIO_ASSET`, bounded by `offset`/`length`) or a relative path under the product SD root (`XZ_APP_AUDIO_SD`, validated per segment; `.`, `..` and invalid file names are rejected). `audio_play` accepts the request and a host background task opens, decodes and outputs it; success only means the request was accepted. A new request replaces current playback. `audio_pause` pauses or resumes — pausing closes the file and returns the audio hardware; `audio_stop` requests a stop with background cleanup. `audio_set_volume` sets the shared system volume 0–100, taking effect and persisting immediately. `audio_get_status` reports state, result code, position, loop count and current system volume, copied according to the caller's `struct_size`.
+Managed foreground playback, mutually exclusive with recording. `audio_get_caps` reports the supported formats, sources and output parameters. Ogg-wrapped mono Opus (`XZ_APP_AUDIO_OGG_OPUS`), 16kHz mono 16-bit PCM WAV (`XZ_APP_AUDIO_WAV_PCM`) and MP3 (`XZ_APP_AUDIO_MP3`) are supported, from the app asset section (`XZ_APP_AUDIO_ASSET`, bounded by `offset`/`length`), a relative path under the product SD root (`XZ_APP_AUDIO_SD`, validated per segment; `.`, `..` and invalid file names are rejected), or a direct HTTP/HTTPS URL (`XZ_APP_AUDIO_URL`, passed through `path`). `audio_play` accepts the request and a host background task opens, decodes and outputs it; success only means the request was accepted. A new request replaces current playback. `audio_pause` pauses or resumes — pausing closes local files and returns the audio hardware; `audio_stop` requests a stop with background cleanup. `audio_set_volume` sets the shared system volume 0–100, taking effect and persisting immediately. `audio_get_status` reports state, result code, position, loop count and current system volume, copied according to the caller's `struct_size`.
 
-System audio such as assistant sessions and recording tests takes priority: preempted playback fails or stops with `XZ_APP_ERR_BUSY` in `result`. Standby, leaving the page and white-flash waits pause playback and return the hardware automatically; it continues once the app is foreground again. During playback the host keeps PA and operating frequency and inhibits inactivity standby; apps should still stop unneeded playback before exit.
+System audio such as assistant sessions and recording tests takes priority: preempted playback fails or stops with `XZ_APP_ERR_BUSY` in `result`. Standby, leaving the page and white-flash waits pause local playback and return the hardware automatically; it continues once the app is foreground again. URL playback stops and closes its connection when the app leaves the foreground; start playback again to reconnect. During playback the host keeps PA and operating frequency and inhibits inactivity standby; apps should still stop unneeded playback before exit.
+
+MP3 supports MPEG-1/2/2.5 Layer III, 8–48kHz, mono or stereo, and CBR/VBR. The host mixes stereo to mono and applies low-pass resampling to produce 16kHz mono output. ID3 tags are skipped; local sources recognize Xing/Info duration and encoder-delay information when available. No whole-file duration scan or seek index is built, so `duration_ms` remains zero until playback ends when no usable duration tag exists. Midstream sample-rate or channel-count changes are unsupported. MP3 uses a bounded PSRAM input buffer without caching the whole file. Pause preserves decoder and filter state; looping reopens the audio region. Seeking, tag display and other MPEG audio layers are not provided. Check `formats & XZ_APP_AUDIO_MP3` from `audio_get_caps` first; older firmware does not support this format.
+
+`xz_app_audio_config_t.flags` defaults to zero and retains the system Idle check. Apps may explicitly set `XZ_APP_AUDIO_SKIP_IDLE_CHECK` to play before the system reaches Idle when the audio mode and hardware are ready and no other audio client owns the resources. The flag applies to every playback source and does not bypass initialization, actual ownership or hardware readiness checks. Recording retains the default Idle check. This field is appended to the structure; the host uses `struct_size` and treats older, shorter ELF structures as `flags = 0`, without changing the ABI version. Older firmware does not recognize this flag; update host firmware before using it.
+
+URL sources reuse `audio_play`, `audio_pause`, `audio_stop` and `audio_get_status`, with the same format restrictions above. Check `sources & XZ_APP_AUDIO_URL` from `audio_get_caps`, then set `source = XZ_APP_AUDIO_URL`, `format`, and `path`; `offset`, `length`, and `loop` must be zero. The host receives and decodes chunks without writing to SD. The ELF does not need to consume network chunks or invoke the download interface.
+
+URL playback requires a GET audio address returning HTTP 200 directly; HTTPS uses system trust roots. Redirects, custom authentication headers, seeking, looping and automatic reconnection are unsupported. Bounded receive buffers apply backpressure; pause retains the connection, compressed data and decoder state. Servers may still disconnect during long pauses. Connection and active reads time out after 15 seconds, with no total playback deadline. Network failures appear in the audio status; playing again starts a new request. WAV requires `fmt ` before `data`. Ogg verifies each page CRC without scanning the tail and updates duration on the EOS page. Network MP3 decodes frames sequentially, determines duration at completion and does not apply Xing/Info encoder-delay trimming.
+
+Play `music/example.mp3` under the product SD root after checking the audio interfaces and format capability above:
+
+```c
+xz_app_audio_config_t config = {0};
+config.struct_size = sizeof(config);
+config.source = XZ_APP_AUDIO_SD;
+config.format = XZ_APP_AUDIO_MP3;
+config.path = "music/example.mp3";
+int result = api->audio_play(api->host_context, &config);
+```
 
 ### Managed networking: `XZ_APP_CAP_NETWORK`
 
@@ -264,7 +306,56 @@ ICMP replies depend on routing, target and firewall policy; no reply does not pr
 
 Networking adds `XZ_APP_ERR_TIMEOUT` and `XZ_APP_ERR_CANCELLED`; `error_code` is an optional numeric backend code. Byte counters include app bodies or payloads only and saturate at UINT32_MAX. They exclude protocol overhead and do not prove peer processing. These interfaces do not sandbox native ELF code. See the [network test app](network_test/README.md).
 
+### App files and URL downloads: `XZ_APP_CAP_FILES`
+
+`storage_write` stores private settings with a 16KiB limit per key; it is not a download API. HTTP already receives chunks. The file API reads and writes large files in chunks; `download_start` writes directly in the host network worker without buffering an entire file or requiring the app timer to shuttle network data.
+
+Paths are relative to `metalio/e-ink/apps/<installedName>/`, for example `music/song.mp3`. Access is limited to this app. Absolute paths, drive letters, backslashes, `.`, `..`, empty segments, host `.xz-` temporary files and `.cloud-backup` backups are rejected. Business files must be in subdirectories. Root-level ELF packages, manifests and other installation files cannot be read, overwritten, renamed or deleted. An empty path is allowed only for root STAT/LIST. Root listings show business directories only. Uninstall does not recursively remove manually added business directories.
+
+Check the `download_start` field boundary, `XZ_APP_CAP_FILES` and required pointers. `file_start(host, config, &id)` copies paths and write data and runs in the background. Each app has one file job; a new job after completion replaces the previous result. `file_close` cancels and revokes the handle. `file_get_status` reports RUNNING, COMPLETE, ERROR or CANCELLED; acceptance does not mean completion. Result structures respect the caller's `struct_size`. New jobs return BUSY while cleanup is still running. Leaving, white-flash suspension, standby and exit cancel jobs. A single commit may already have completed when cancellation arrives; cancellation is not rollback.
+
+- STAT returns one entry. LIST returns up to 16 entries per page through `file_get_entry`; continue with a nonzero `next_cursor`. Order is filesystem-defined. Restart at zero after directory changes; pagination is not a stable snapshot.
+- MKDIR creates one level with an existing parent; an existing directory succeeds. RENAME moves within the app without overwriting. REMOVE deletes a file or empty directory, without recursion.
+- READ/WRITE accept up to 64KiB per request. This is a chunk limit, not a total file limit. `file_get_data` copies a complete READ result; a null buffer queries its size. Insufficient capacity returns LIMIT and keeps the result. EOF returns zero bytes. Total size follows the SD filesystem and underlying offset type.
+- WRITE normally changes an existing file at `offset`; cancellation or failure can leave a partial write. `XZ_APP_FILE_TRUNCATE` with `offset=0` writes a temporary file, flushes and closes it, then transactionally replaces the entire target, preserving the old file on failure. Use it to create a file before writing subsequent chunks at offsets.
+
+Downloads also require `XZ_APP_CAP_NETWORK`. `download_start(host, net_config, path, overwrite, &id)` accepts direct HTTP/HTTPS GET requests. It shares network handles, `network_get_status`, `network_get_header` and `network_close`, without queueing data for `network_read`. HTTPS uses existing certificate validation and optional trust roots. Headers are copied; never log URLs, credentials or bodies. `timeout_ms` is a total deadline of 1000–INT_MAX milliseconds. Network preparation waits at most 60 seconds; transfer and file work use the remaining deadline. Positive `receive_buffer_size` configures the backend HTTP buffer without allocating an additional app receive queue. Zero `response_size_limit` leaves total response length unrestricted.
+
+Create the parent directory first. `overwrite=0` returns EXISTS for an existing file; `overwrite=1` replaces it only after complete reception. Only HTTP 200 is accepted. Redirects, retries and resume are not automatic. `received_bytes` counts bytes handed to file writes, saturating at 32 bits; it does not prove final commit. COMPLETE with `worker_running=0` confirms flush, commit and cleanup. Content-Length is checked when present. Cancellation, network errors, insufficient space and write errors remove the temporary file and preserve the old target. FAT power-loss atomicity is not guaranteed. A later download in the same business directory overwrites an interrupted temporary file.
+
+The host requires FatFS open-file protection (`CONFIG_FATFS_FS_LOCK>0`, 32 entries by default); otherwise the file capability is not advertised. Files open in audio, image or other consumers reject conflicting writes, removal and renaming. Inspect the result and backend error code, release the consumer and retry.
+
+Downloads and MKDIR/READ/WRITE/RENAME/REMOVE are serialized per app; conflicts return BUSY. STAT/LIST remain available. Downloads do not prevent manual standby; leaving or standby requests cancellation, and backend cleanup remains included in system standby and upgrade draining.
+
+Create the business directory and poll its completion before downloading:
+
+```c
+xz_app_file_config_t directory = {0};
+directory.struct_size = sizeof(directory);
+directory.operation = XZ_APP_FILE_MKDIR;
+directory.path = "downloads";
+int result = api->file_start(api->host_context, &directory, &file_id);
+```
+
+After the file job is COMPLETE:
+
+```c
+xz_app_net_config_t request = {0};
+request.struct_size = sizeof(request);
+request.protocol = XZ_APP_NET_HTTP;
+request.address = user_url;
+request.method = "GET";
+request.timeout_ms = 300000;
+request.receive_buffer_size = 4096;
+int result = api->download_start(api->host_context, &request,
+    "downloads/example.bin", 0, &network_id);
+```
+
+For existing SD audio/image interfaces, `file_get_sd_path(host, path, buffer, capacity)` resolves an app path to the product-root relative path: `music/song.mp3` becomes `apps/<installedName>/music/song.mp3` for `audio_play`. It returns the UTF-8 byte count without the terminator; capacity must include it. Paths exceeding the existing SD-source 240-byte limit return LIMIT. Resolution performs no file I/O and does not imply existence.
+
 ### Return values
+
+File operations additionally return `XZ_APP_ERR_EXISTS` when a target exists or a directory is nonempty. Inspect the target before retrying.
 
 `XZ_APP_OK` is zero. Errors are `XZ_APP_ERR_INVALID` for arguments, `XZ_APP_ERR_NOT_READY` for unavailable resources, `XZ_APP_ERR_NOT_FOUND` for missing objects, `XZ_APP_ERR_LIMIT` for capacity, `XZ_APP_ERR_IO` for storage, capture or unclassified decoding failures, `XZ_APP_ERR_MEMORY` for allocation failure, `XZ_APP_ERR_UNSUPPORTED` for unsupported formats or features, and `XZ_APP_ERR_BUSY` for resources held by other services. Not all functions use these results: check null widget handles, zero timer IDs, nonnegative text/storage byte counts and 1 from `get_local_date`. Void functions have no status. Nonzero does not universally mean failure.
 

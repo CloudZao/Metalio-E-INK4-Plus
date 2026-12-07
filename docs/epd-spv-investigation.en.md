@@ -6,6 +6,8 @@
 
 SPV diagnostics separate panel scanning, pixel preparation and scheduling delays. A target cadence is not a measured refresh rate; optical behavior and hardware timing require separate checks.
 
+LCD feeders follow the demo's dynamic row claiming. On an 8-bit bus, claiming scan row index 63 signals startup without waiting for that row to finish rendering. Short frames trigger on their last row; blank scan rows outside the crop also count toward the threshold. Each line queue defaults to 32 slots, with 31 usable; each 470 LCD bounce buffer holds 8 rows. For a 1216-pixel-wide panel, queue data buffers total 19 KiB and the two bounce buffers total 4.75 KiB, excluding overhead. Both scanning and feeders must finish before the next phase is prepared, preventing premature overwrite of dynamic row ownership. Underflow behavior under concurrent load requires device validation.
+
 ## Observation
 
 - Refresh entry and waveform selection are in [epd_refresh.cc](../main/ui/common/drawing/adapter/epdiy/epd_refresh.cc); LCD scanning and feeders are in [render_lcd.c](../main/boards/common/display/epdiy/output_lcd/render_lcd.c).
@@ -26,12 +28,14 @@ On S31, difference interlacing processes aligned input in 32-bit batches and use
 
 Queue waits use elapsed time rather than polling counts. Both buffer-acquisition paths share timeout handling, starting only when the queue is full. On error or cancellation, stop scanning and wait for feeder acknowledgements before reusing live queues, LUTs or other resources.
 
+The current phase and gate clock stop if consecutive EOF callbacks report the same descriptor, the EOF service gap reaches two bounce periods, or a refill takes at least one bounce period. A detected EOF mismatch prevents further refills based on callback count. The scan is marked failed even if all software rows have been submitted, allowing the existing clear and full-refresh path to rebuild the physical image baseline. This protection does not remove the interrupt delay source or guarantee that recovery succeeds under the same load.
+
 Publish both feeder notifications within a short local scheduler-suspension interval, with interrupts enabled and no scan wait inside it. This does not guarantee elimination of all cross-core wake delays.
 
 Overlapping preparation with scanning requires explicit storage and ownership for LUTs, queues and counters. Do not overwrite active data, change established waveform phase counts or treat longer timeouts as a performance improvement.
 
 ## Limits
 
-Long gaps may involve scheduling, critical sections or cache/Flash coordination; no single blocking module has been established. Home entry and ordinary refresh have different scheduling paths, so a single-entry optimization does not guarantee timing elsewhere. Identify the blocking stage before changing priorities, queues or cadence.
+On ESP32-S31, periodic PHY PLL tracking enters a long critical section on core 0 and blocks DMA interrupts on that core. LCD and DMA interrupts are allocated together on core 1, preserving radio tracking and the existing scan completion flow. I²C transaction startup also configures bus timing inside a critical section. Its startup and timing functions are placed in IRAM on S31 to reduce instruction-fetch delays while interrupts are disabled. Other critical sections, cross-core lock contention and cache/Flash coordination can still affect feeding; core allocation does not replace full concurrency validation.
 
 Software equivalence and timing measurements do not replace optical, power or long-term concurrency validation.

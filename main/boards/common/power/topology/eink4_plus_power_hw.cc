@@ -156,6 +156,18 @@ esp_err_t power_hw_sd_restore(void) {
     return mounted ? ESP_OK : ESP_FAIL;
 }
 
+esp_err_t power_hw_cellular_voice_route_set(bool cellular) {
+    return epd_board_adapter_audio_route_set(cellular);
+}
+
+// 待机和关机前恢复默认通路；硬件尚未就绪时无需操作。
+static void ResetAudioRouteToBluetooth() {
+    const esp_err_t err = power_hw_cellular_voice_route_set(false);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "operation=park_audio_route code=%d", int(err));
+    }
+}
+
 static esp_err_t CutStandbyRails(void) {
     if (!s_standby_rails_prepared) {
         Frontlight::GetInstance().ForceAllLow();
@@ -180,6 +192,7 @@ static esp_err_t RestoreStandbyRails(void) {
 }
 
 esp_err_t power_hw_standby_rails_park(void) {
+    ResetAudioRouteToBluetooth();
     if (!s_standby_rails_prepared) {
         const esp_err_t err = epd_board_adapter_tps_enter_sleep();
         if (err != ESP_OK) {
@@ -270,6 +283,7 @@ bool power_hw_main_rail_is_known(void) {
 }
 
 esp_err_t power_hw_prepare_power_off() {
+    ResetAudioRouteToBluetooth();
     return power_hw_standby_rails_restore();
 }
 

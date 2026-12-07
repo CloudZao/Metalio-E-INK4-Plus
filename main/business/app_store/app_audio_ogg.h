@@ -11,10 +11,13 @@ class AppAudioOggReader {
 public:
     using Read = bool (*)(void*, uint64_t, void*, size_t); // 有界随机读取，不保留目标缓冲
 
-    int Open(Read read, void* context, uint64_t size, uint64_t known_duration = 0) {
+    int Open(Read read, void* context, uint64_t size, uint64_t known_duration = 0, bool sequential = false) {
         read_ = read;
         context_ = context;
         size_ = size;
+        sequential_ = sequential;
+        duration_48k_ = 0;
+        page_.clear();
         offset_ = 0;
         sequence_ = 0;
         segments_ = index_ = 0;
@@ -26,10 +29,15 @@ public:
         if (packet_.size() < 19 || std::memcmp(packet_.data(), "OpusHead", 8) != 0 ||
             packet_[8] != 1 || packet_[9] != 1 || packet_[18] != 0) return XZ_APP_ERR_UNSUPPORTED;
         pre_skip_ = U16(packet_.data() + 10);
+        if (sequential_ && eos_) {
+            if (final_granule_ <= pre_skip_) return XZ_APP_ERR_INVALID;
+            duration_48k_ = final_granule_ - pre_skip_;
+        }
         gain_ = static_cast<int16_t>(U16(packet_.data() + 16));
         result = Next();
         if (result != XZ_APP_OK) return result;
         if (packet_.size() < 16 || std::memcmp(packet_.data(), "OpusTags", 8) != 0) return XZ_APP_ERR_INVALID;
+        if (sequential) return XZ_APP_OK;
         if (known_duration) {
             duration_48k_ = known_duration;
             return XZ_APP_OK;
@@ -85,6 +93,11 @@ private:
     }
 
     bool ReadBytes(uint64_t offset, void* buffer, size_t length) {
+        if (sequential_ && offset >= page_start_ && offset - page_start_ <= page_.size() &&
+            length <= page_.size() - (offset - page_start_)) {
+            if (length) std::memcpy(buffer, page_.data() + (offset - page_start_), length);
+            return true;
+        }
         return read_ && offset <= size_ && length <= size_ - offset && read_(context_, offset, buffer, length);
     }
 
@@ -107,6 +120,13 @@ private:
         uint32_t crc = Crc(0, checked.data(), checked.size());
         crc = Crc(crc, laces.data(), header[26]);
         std::array<uint8_t, 512> chunk;
+        if (sequential_) {
+            page_.resize(payload);
+            if (payload && !read_(context_, body, page_.data(), payload)) return XZ_APP_ERR_IO;
+            page_start_ = body;
+            crc = Crc(crc, page_.data(), page_.size());
+            return crc == expected ? XZ_APP_OK : XZ_APP_ERR_INVALID;
+        }
         for (uint64_t position = body; position < end;) {
             const size_t bytes = static_cast<size_t>(std::min<uint64_t>(chunk.size(), end - position));
             if (!ReadBytes(position, chunk.data(), bytes)) return XZ_APP_ERR_IO;
@@ -137,8 +157,9 @@ private:
         eos_ = (header[5] & 4) != 0;
         if (eos_) {
             final_granule_ = U64(header.data() + 6);
-            if (end != size_ || final_granule_ == UINT64_MAX ||
+            if ((!sequential_ && end != size_) || final_granule_ == UINT64_MAX || final_granule_ <= pre_skip_ ||
                 !segments_ || laces_[segments_ - 1] == 255) return XZ_APP_ERR_INVALID;
+            if (sequential_) duration_48k_ = final_granule_ - pre_skip_;
         }
         return XZ_APP_OK;
     }
@@ -185,6 +206,9 @@ private:
     unsigned index_ = 0; // 下一段索引
     bool serial_known_ = false; // 已读取首个逻辑流
     bool eos_ = false; // 当前页是流结束页
+    bool sequential_ = false; // 网络流不扫描尾页，按页缓存以校验 CRC
+    uint64_t page_start_ = 0; // 当前页载荷的绝对位置
+    std::vector<uint8_t> page_; // 顺序模式至多 65025 字节，避免重新读取网络数据
     std::array<uint8_t, 255> laces_ {}; // 当前页段表
     std::vector<uint8_t> packet_; // 单个包，限制为 8192 字节
 };

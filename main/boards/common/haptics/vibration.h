@@ -38,5 +38,8 @@ void Vibration_SetIntensity(uint8_t level);
 /** @brief 获取当前强度档位 */
 uint8_t Vibration_GetIntensity();
 
-/** @brief 按零至二档请求反馈，脉宽来自板级配置 */
+/**
+ * @brief 按零至二档请求反馈，脉宽来自板级配置
+ * @note 扩展引脚输出异步交付到独立任务；尚未开始的重复请求只保留最新档位。
+ */
 void Vibration_PulseFeedback(uint8_t level);

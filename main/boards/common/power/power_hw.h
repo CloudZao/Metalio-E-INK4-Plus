@@ -56,6 +56,13 @@ void power_hw_report_sleep_reset(void);
  */
 esp_err_t power_hw_pa_set(bool on);
 
+/**
+ * @brief 切换功放输入通路
+ * @param cellular true 选择蜂窝通话，false 恢复蓝牙音频
+ * @return 成功返回 ESP_OK，失败返回对应错误码
+ */
+esp_err_t power_hw_cellular_voice_route_set(bool cellular);
+
 /** @brief 请求板级蓝牙电源复位；共享电源无法安全复位时返回不支持 */
 esp_err_t power_hw_bt_power_reset(void);
 

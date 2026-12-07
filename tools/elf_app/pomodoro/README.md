@@ -16,7 +16,7 @@ Choose a stage and start. Pause before changing stages. Confirm reset by clickin
 
 ## Compatibility and limits
 
-Requires at least 600×900 plus time, timer, storage, widgets, exit, notice and keep-awake capabilities. Running prevents inactivity standby without holding networking; the power key can still enter standby. Power loss may lose progress after the last snapshot. No background alarm or wake capability.
+Requires at least 480×720 plus time, timer, storage, widgets, exit, notice and keep-awake capabilities. Running prevents inactivity standby without holding networking; the power key can still enter standby. Power loss may lose progress after the last snapshot. No background alarm or wake capability.
 
 [pomodoro.c](pomodoro.c) · [Shared interfaces and lifecycle](../README.md#5-capability-interfaces)
 
@@ -26,6 +26,7 @@ From the repository root, activate the matching ESP toolchain and set `$compiler
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/pomodoro -Target esp32s31 -OutputDirectory ./tools/elf_app/pomodoro/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/pomodoro -Target esp32s3 -OutputDirectory ./tools/elf_app/pomodoro/build/397
 ```
 
 Output is `build/470/pomodoro.elf` relative to this app. See [shared instructions](../README.md#8-publishing-and-device-operations) for the environment, installation manifest and publication requirements.

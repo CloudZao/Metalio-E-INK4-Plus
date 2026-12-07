@@ -16,7 +16,7 @@
 
 ## 兼容性与限制
 
-取值 0—4294967295，不提供负数、补码解释、小数或任意精度。内容区至少 600×1000，状态不持久化。
+取值 0—4294967295，不提供负数、补码解释、小数或任意精度。内容区至少 480×720，状态不持久化。
 
 [base_converter.c](base_converter.c) · [公共接口与生命周期](../README_zn.md#5-能力接口)
 
@@ -26,6 +26,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/base_converter -Target esp32s31 -OutputDirectory ./tools/elf_app/base_converter/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/base_converter -Target esp32s3 -OutputDirectory ./tools/elf_app/base_converter/build/397
 ```
 
 输出为本应用目录下的 `build/470/base_converter.elf`。环境、安装清单和发布要求见[公共说明](../README_zn.md#8-发布与设备操作)。

@@ -11,6 +11,7 @@ int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
 #include "hal/gpio_types.h"
+#include "config.h"
 
 #ifdef RENDER_METHOD_LCD
 
@@ -111,9 +112,9 @@ static inline int max(int x, int y) {
 #define LINE_BATCH 1000
 
 // --- 示波器 / 对照实验：一次只改下面宏，其余不动 ---
-// bounce 按八行供数；末块超出面板高度的部分填无驱动数据。
+// bounce 按四行供数；末块超出面板高度的部分填无驱动数据。
 #ifndef EPD_LCD_PROBE_BOUNCE
-#define EPD_LCD_PROBE_BOUNCE 8
+#define EPD_LCD_PROBE_BOUNCE 4
 #endif
 // 与 esp_lcd RGB 一致：always_on=1，数据长度由 DMA / H 时序决定。
 #ifndef EPD_LCD_PROBE_ALWAYS_ON
@@ -179,6 +180,9 @@ typedef struct {
     int64_t eof_work_max_us;
     int64_t eof_work_sum_us;
     uint32_t eof_work_n;
+    intptr_t previous_eof_desc; // 连续硬件 EOF 地址应交替，不与 CPU 地址比较。
+    int bounce_period_us; // 单块 bounce 的扫描时间窗口，向上取整。
+    bool stream_fault; // EOF 失配或补数超时后禁止继续当前扫描。
     int64_t frame_t0_us; // lcd_ll_start 时刻，收尾算一相墙钟
     int64_t spv_start_us; // 最近一次 SPV 下降沿的软件时间戳
     int64_t last_frame_us; // 上一相实测时长
@@ -258,6 +262,9 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(bool notify_frame_done) {
         lcd.last_frame_us = esp_timer_get_time() - lcd.frame_t0_us;
     }
     lcd.line_source_cb = NULL;
+    if (lcd.stream_fault) {
+        rmt_ll_tx_stop(&RMT, RMT_CKV_CHAN);
+    }
     lcd_ll_stop(lcd.hal.dev);
     gdma_stop(lcd.dma_chan);
     lcd_ll_clear_interrupt_status(lcd.hal.dev, lcd_ll_get_interrupt_status(lcd.hal.dev));
@@ -289,6 +296,10 @@ void epd_lcd_abort_frame(void) {
 void epd_lcd_get_stream_stats(int* max_eof_gap_us,int* max_eof_work_us) {
     *max_eof_gap_us=(int)lcd.eof_dt_max_us;
     *max_eof_work_us=(int)lcd.eof_work_max_us;
+}
+
+bool IRAM_ATTR epd_lcd_scan_failed(void) {
+    return lcd.stream_fault;
 }
 
 int epd_lcd_get_scan_time_us(void) {
@@ -513,14 +524,20 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
     gdma_channel_handle_t dma_chan, gdma_event_data_t* event_data, void* user_data
 ) {
     (void)dma_chan;
-    (void)event_data;
     (void)user_data;
     if (lcd.frame_finishing) {
         return false;
     }
     const int64_t t0 = esp_timer_get_time();
+    bool desynced = false;
+    if (event_data != NULL && event_data->tx_eof_desc_addr != 0) {
+        desynced = event_data->tx_eof_desc_addr == lcd.previous_eof_desc;
+        lcd.previous_eof_desc = event_data->tx_eof_desc_addr;
+    }
     if (lcd.eof_last_us > 0) {
         const int64_t dt = t0 - lcd.eof_last_us;
+        // 两个 bounce 已有时间完整轮转，回调次数不能再代表 DMA 进度。
+        desynced |= dt >= 2 * lcd.bounce_period_us;
         if (lcd.eof_dt_n == 0) {
             lcd.eof_dt_min_us = dt;
             lcd.eof_dt_max_us = dt;
@@ -537,13 +554,13 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
     }
     lcd.eof_last_us = t0;
 
-    // 与 esp_lcd RGB 一致：用 EOF 计数选 buffer，AXI 下 desc 指针不可靠
-    int bb = (int)(lcd.bb_eof_count & 1u);
-    lcd.bb_eof_count += 1;
-    // 尾部继续补无驱动数据，让 LCD 排空缓冲并完成末行扫描。
-    const bool awoken = fill_bounce_buffer(lcd.bounce_buffer[bb]);
-    // AXI-GDMA：补数后交还 DMA，否则 check_owner 时描述符停在 CPU
-    lcd.dma_nodes[bb].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
+    bool awoken = false;
+    if (!desynced) {
+        int bb = (int)(lcd.bb_eof_count & 1u);
+        lcd.bb_eof_count += 1;
+        awoken = fill_bounce_buffer(lcd.bounce_buffer[bb]);
+        lcd.dma_nodes[bb].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
+    }
     const int64_t work = esp_timer_get_time() - t0;
     if (lcd.eof_work_n == 0) {
         lcd.eof_work_min_us = work;
@@ -558,6 +575,11 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
     }
     lcd.eof_work_sum_us += work;
     lcd.eof_work_n += 1;
+    if (desynced || work >= lcd.bounce_period_us) {
+        // 已发送的错位数据无法就地补回；停扫并让上层重建物理画面基准。
+        lcd.stream_fault = true;
+        lcd_finish_frame_from_isr(true);
+    }
     return awoken;
 }
 
@@ -868,9 +890,18 @@ static void free_lcd_buffers() {
     }
 }
 
-/**
- * Initialize the LCD peripheral itself and install interrupts.
- */
+static void install_lcd_interrupt(void* arg) {
+    esp_err_t* result = arg;
+    const int flags = ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_SHARED
+        | ESP_INTR_FLAG_LOWMED;
+    const uint32_t status = (uint32_t)lcd_ll_get_interrupt_status_reg(lcd.hal.dev);
+    *result = esp_intr_alloc_intrstatus(
+        LCD_PERIPH_PANEL.irq_id, flags, status, LCD_LL_EVENT_VSYNC_END | LCD_LL_EVENT_TRANS_DONE,
+        lcd_isr, NULL, &lcd.lcd_intr
+    );
+}
+
+/** @brief 初始化 LCD 外设并安装中断。 */
 static esp_err_t init_lcd_peripheral() {
     esp_err_t ret = ESP_OK;
 
@@ -909,18 +940,14 @@ static esp_err_t init_lcd_peripheral() {
 #endif
     ESP_RETURN_ON_ERROR(ret, TAG, "set source clock failed");
 
-    // Install one handler for the shared LCD source.  Registering VSYNC and
-    // TRANS_DONE separately let the first handler clear the second event before
-    // its shared handler observed it.
-    int flags = ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_SHARED
-                | ESP_INTR_FLAG_LOWMED;
-
-    int source = LCD_PERIPH_PANEL.irq_id;
-    uint32_t status = (uint32_t)lcd_ll_get_interrupt_status_reg(lcd.hal.dev);
-    ret = esp_intr_alloc_intrstatus(
-        source, flags, status, LCD_LL_EVENT_VSYNC_END | LCD_LL_EVENT_TRANS_DONE,
-        lcd_isr, NULL, &lcd.lcd_intr
-    );
+    #if defined(CONFIG_IDF_TARGET_ESP32S31)
+    // 核 0 的 PHY 周期跟踪会长时间关闭中断；LCD 与 DMA 共用另一核，保持收尾串行。
+    lcd.irq_core = portNUM_PROCESSORS - 1;
+    ESP_RETURN_ON_ERROR(esp_ipc_call_blocking(lcd.irq_core, install_lcd_interrupt, &ret),
+                        TAG, "install LCD interrupt IPC failed");
+    #else
+    install_lcd_interrupt(&ret);
+    #endif
     ESP_RETURN_ON_ERROR(ret, TAG, "install interrupt failed");
     #if defined(CONFIG_IDF_TARGET_ESP32S31)
     lcd.irq_core = esp_intr_get_cpu(lcd.lcd_intr);
@@ -1150,6 +1177,8 @@ void epd_lcd_set_pixel_clock_MHz(int frequency) {
         lcd.ckv_period_us = lcd.line_length_us;
         lcd.config.ckv_high_time = high_ticks;
     }
+    lcd.bounce_period_us = (int)(((int64_t)lcd.line_cycles * BOUNCE_BUF_LINES * 1000000
+                                 + pclk - 1) / pclk);
     const int line_time_100ns = (int)((int64_t)lcd.line_cycles * 10000000 / pclk);
     ESP_LOGI(TAG, "line width: %d.%dus, %d cycles", line_time_100ns / 10,
         line_time_100ns % 10, lcd.line_cycles);
@@ -1265,10 +1294,6 @@ void IRAM_ATTR epd_lcd_start_frame() {
     #endif
     gdma_reset(lcd.dma_chan);
     lcd_ll_stop(lcd.hal.dev);
-    // 关屏时 XSTL 已切为 GPIO 输出低，扫描前恢复 LCD DE 连接。
-    esp_rom_gpio_connect_out_signal(
-        lcd.config.bus.start_pulse, LCD_PERIPH_PANEL.de_sig, false, false
-    );
     lcd_ll_clear_interrupt_status(lcd.hal.dev, lcd_ll_get_interrupt_status(lcd.hal.dev));
     lcd_ll_fifo_reset(lcd.hal.dev);
     lcd_ll_enable_auto_next_frame(lcd.hal.dev, lcd.display_lines > LINE_BATCH);
@@ -1290,6 +1315,8 @@ void IRAM_ATTR epd_lcd_start_frame() {
     lcd.eof_work_max_us = 0;
     lcd.eof_work_sum_us = 0;
     lcd.eof_work_n = 0;
+    lcd.previous_eof_desc = 0;
+    lcd.stream_fault = false;
     lcd.frame_t0_us = 0;
     fill_bounce_buffer(lcd.bounce_buffer[0]);
     fill_bounce_buffer(lcd.bounce_buffer[1]);
@@ -1321,6 +1348,10 @@ void IRAM_ATTR epd_lcd_start_frame() {
 
     // enter a critical section to ensure the frame start timing is correct
     taskENTER_CRITICAL(&frame_start_spinlock);
+    if (lcd.frame_finishing) {
+        taskEXIT_CRITICAL(&frame_start_spinlock);
+        return;
+    }
 
     // delay 1us is sufficient for DMA to pass data to LCD FIFO
     // in fact, this is only needed when LCD pixel clock is set too high

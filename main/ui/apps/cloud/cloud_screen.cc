@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <memory>
 #include <new>
 #include <string>
 #include <utility>
@@ -13,23 +12,21 @@
 #include <lvgl.h>
 #include "assets/lang_config.h"
 #include "business/cloud/push_resources_library.h"
-#include "business/reader/reader.h"
-#include "business/reader/text_encoding.h"
+#include "business/reader/file_size.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/runtime/haptic_feedback.h"
-#include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "assets/lang_screen.h"
-#include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_options.h"
 #include "ui/common/runtime/modal.h"
 #include "business/cloud/cloud_resource_service.h"
+#include "business/cloud/cloud_download_queue.h"
+#include "ui/common/drawing/rendering/home_icon_source.h"
 #include "business/yunxin_binding/yunxin_binding.h"
-#include "infra/image/image_decode.h"
 #include "wifi_station.h"
 #include "assets/lang_network.h"
 #include "boards/common/board/board.h"
@@ -37,7 +34,6 @@
 #include "business/transfer/ap_transfer.h"
 #include "business/transfer/transfer_session.h"
 #include "ui/common/widgets/binding_panel.h"
-#include "ui/common/drawing/ui_profile.h"
 #include "ui/common/widgets/ui_qrcode.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/cloud/usb/cloud_usb_panel.h"
@@ -45,15 +41,11 @@
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/cloud/cloud_screen.h"
-#include "ui/apps/cloud/cloud_preview.h"
+#include "ui/application_ui.h"
 #include "ui/common/drawing/display.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/input/vk_page_repeat.h"
 #include "ui/common/runtime/screen_common_nav.h"
-#include "infra/storage/sd_paths.h"
-#include "business/reader/reader_types.h"
-#include "infra/network/http/download_gate.h"
-#include "infra/network/http/http_download_file.h"
 #include "ui/common/drawing/ui_scale.h"
 
 static constexpr const char* TAG = "CloudScreen";
@@ -63,25 +55,22 @@ static constexpr const char* kScreenId = "cloud";
 static constexpr lv_coord_t kPad = UiSx(12);
 static constexpr lv_coord_t kFooterH = UiSy(36);
 static constexpr lv_coord_t kCloudRowH = UiSy(80);
+static constexpr int kCloudPageSize = 6;
+static constexpr lv_coord_t kCloudRowGap = UiSy(4);
 static constexpr lv_coord_t kCloudRowLineGap = UiSy(6);
 static constexpr lv_coord_t kRowGap = UiSy(8);
-static constexpr lv_coord_t kThumbW = UiSx(48);
-static constexpr lv_coord_t kThumbH = UiSy(64);
-static constexpr lv_coord_t kThumbGap = UiSx(10);
-static constexpr int kThumbDecodeW = UiSx(48);
-static constexpr int kThumbDecodeH = UiSy(64);
+static constexpr lv_coord_t kResourceIconW = UiSx(48);
+static constexpr lv_coord_t kResourceIconH = UiSy(64);
+static constexpr lv_coord_t kResourceIconGap = UiSx(10);
 static constexpr lv_coord_t kRowPad = UiSx(10);
 static constexpr lv_coord_t kRowBorderW = UiSx(2);
 static constexpr lv_coord_t kRowRadius = UiSx(8);
 static constexpr int64_t kSyncThrottleUs = 3000000;  // 手动刷新最短间隔 3s
 static constexpr lv_coord_t kSyncBtnH = UiSy(44);
 static constexpr lv_coord_t kSyncDividerW = 2;               // 底栏顶部分割线
-static constexpr lv_coord_t kSyncUnderlineH = 2;             // 「刷新」/多选动作下划线
+static constexpr lv_coord_t kSyncUnderlineH = 2;             // 「刷新」下划线
 static constexpr lv_coord_t kSyncUnderlinePadHor = UiSx(5);  // 下划线两端各外延；共比字宽加长 10px
 static constexpr lv_coord_t kSyncUnderlinePadBottom = UiSy(2);
-static constexpr lv_coord_t kMultiDotSize = UiSx(6);  // 分隔圆点直径（约 · 的 2 倍）
-static constexpr lv_coord_t kMultiBarGap = UiSx(10);
-static constexpr lv_coord_t kMultiActionPadHor = UiSx(4);
 static constexpr lv_coord_t kListFrameBorderW = UiSx(2);  // 列表+刷新细外框（不含页码）
 static constexpr lv_coord_t kListFrameRadius = UiSx(10);
 static constexpr lv_coord_t kListFramePad = UiSx(10);
@@ -91,7 +80,6 @@ static constexpr lv_coord_t kTabInset = UiSx(3);
 static constexpr lv_coord_t kHeaderH = UiSy(36);
 static constexpr lv_coord_t kHeaderIcon = UiSx(32);
 static constexpr lv_coord_t kHeaderGap = UiSx(8);
-static constexpr lv_coord_t kStatusGap = UiSx(12);  // 标题与拉取提示间距（同每日清单）
 static constexpr int kTabCount = 4;
 static constexpr int kFilterTabCount = 4;  // APP 推送框内：全部 / 壁纸 / 书籍 / 字体
 static constexpr lv_coord_t kFilterH = UiSy(40);
@@ -99,47 +87,34 @@ static constexpr lv_coord_t kPanelGap = UiSy(12);
 static constexpr lv_coord_t kPageLblMargin = UiSx(16);
 static constexpr lv_coord_t kPageLblBottom = UiSy(4);
 static constexpr lv_coord_t kFooterOutsideH = kFooterH;
-static constexpr uint32_t kStatusClearMs = 1200;
-static constexpr lv_coord_t kCheckSize = UiSx(28);  // 多选行尾勾选（同清单）
-static constexpr lv_coord_t kCheckGap = UiSx(10);
+static constexpr lv_coord_t kDownloadGap = UiSx(10);
 static constexpr lv_coord_t kDialogCardMargin = UiSx(80);
 static constexpr lv_coord_t kDialogCardPad = UiSx(18);
 static constexpr lv_coord_t kDialogCardPadSmall = UiSx(14);
-static constexpr lv_coord_t kDialogRowGap = UiSy(14);
 static constexpr lv_coord_t kDialogRowGapSmall = UiSy(20);
-static constexpr lv_coord_t kDlBarH = UiSy(28);
-static constexpr lv_coord_t kDlBarRadius = UiSx(6);
-static constexpr lv_coord_t kDlBarIndRadius = UiSx(4);
 static constexpr lv_coord_t kCancelBtnW = UiSx(160);
 static constexpr lv_coord_t kCancelBtnH = UiSy(44);
-static constexpr lv_coord_t kActionBtnRowH = UiSy(48);
-static constexpr lv_coord_t kActionBtnW = UiSx(120);
 static constexpr lv_coord_t kActionBtnH = UiSy(44);
-static constexpr int64_t kSuppressRowClickUs = 400000;       // 只挡长按行松手假点击，不挡其它行连点
-static constexpr int64_t kDlProgUiIntervalUs = 3000 * 1000;  // 进度页约 3s 刷一次
+static constexpr int64_t kDlProgUiIntervalUs = 2 * 1000 * 1000;  // 与 OTA 进度相同，最多每 2 秒更新一次
 
 enum CloudXferMode : int {
-    kCloudModeApp = 0,   // 云端待收，框内再按类型筛选
+    kCloudModeApp = 0,   // 云端下载，框内按类型筛选
     kCloudModeAp = 1,    // 开放热点文件页
     kCloudModeUsb = 2,   // 模拟 U 盘
     kCloudModeWifi = 3,  // 局域网文件传输
 };
 
 struct CloudPageState {
-    CloudImageRequestPtr covers_request;
-    uint32_t covers_generation = 0;
+    CloudDownloadQueue downloads; // UI 线程持有队列，后台只访问独立请求
     CloudResourceRequestPtr request; // 当前页面的结果接收，不持有执行状态
     uint32_t request_generation = 0;
-    size_t shown_download_index = SIZE_MAX;
+    CloudResourceStage painted_stage = CloudResourceStage::Queued;
+    int painted_percent = -1;
     int64_t download_painted_us = 0;
     struct Chrome {
         lv_obj_t* screen = nullptr;
-        lv_obj_t* main_body = nullptr;  // 列表区；预览时隐藏（页码贴底，不在此列）
         lv_obj_t* list_body = nullptr;
-        lv_obj_t* footer = nullptr;  // 框内刷新/多选底栏
-        lv_obj_t* sync_btn = nullptr;
-        lv_obj_t* sync_lbl = nullptr;
-        lv_obj_t* multi_bar = nullptr;         // 取消 / 全选 / 删除 / 保存
+        lv_obj_t* footer = nullptr;  // 框内刷新底栏
         lv_obj_t* page_lbl = nullptr;          // 贴底，对齐壁纸页码
         lv_obj_t* radio_status_lbl = nullptr;  // 贴底：AP打开中 / WiFi连接中 / 失败原因
         lv_obj_t* tab_btns[kTabCount] = {};
@@ -165,57 +140,32 @@ struct CloudPageState {
     struct Data {
         std::vector<CloudPushResource> items;
         std::vector<int> filtered;                // items 下标，按 Tab 筛选
-        std::vector<uint8_t> selected;            // 与 items 等长；1=多选选中
-        std::vector<std::unique_ptr<RasterImage>> thumbs;
-        std::vector<std::shared_ptr<HttpTempFile>> cover_cache;  // 与 items 等长的磁盘封面缓存
-        uint32_t thumb_epoch = 0;
-        int mode = kCloudModeAp;  // CloudXferMode
+        int mode = kCloudModeApp;  // CloudXferMode
         int filter_tab = 0;       // APP 推送：0全部 1壁纸 2书籍 3字体
         int page = 0;
-        int page_size = 6;
         bool loading = false;
         bool waiting_net = false;
         bool fetch_done = false;
-        bool covers_loading = false;  // 本批封面缓存与缩略图就绪后渲染列表行
-        bool multi = false;
-        bool batch_busy = false;
-        bool delete_busy = false;  // 多选 DELETE push-resources 进行中
-        int64_t suppress_row_click_until_us = 0;
-        int suppress_row_click_idx = -1;  // 与 until 配对：只吞该行松手 CLICKED
+        bool refresh_pending = false; // 旧请求结束后重新获取完整列表
         std::string error;
-        char status_text[80] = {};
     } data;
 
     struct Xfer {
-        bool download_busy = false;
         uint32_t op_generation = 1;
         int pending_index = -1;
-        int action_index = -1;
-        // 下载独占进度页（网点底）：单文件/批量共用
-        lv_obj_t* dl_page = nullptr;
-        lv_obj_t* dl_bar = nullptr;
-        lv_obj_t* dl_pct_lbl = nullptr;
-        lv_obj_t* dl_count_lbl = nullptr;
-        lv_obj_t* dl_title_lbl = nullptr;
-        bool dl_page_open = false;
-        int dl_job_total = 0;
-        int dl_job_done = 0;
-        int dl_shown_percent = -1;
     } xfer;
 
     struct Dialogs {
         lv_obj_t* storage_error_mask = nullptr;  // 内存卡故障重启弹窗
         lv_obj_t* dialog_mask = nullptr;
-        lv_obj_t* action_mask = nullptr;
     } dialogs;
 };
 
 static CloudPageState s_cloud;
-static CloudPreview s_preview;
-static lv_timer_t* s_status_clear_timer = nullptr;
 static int64_t s_last_user_sync_us = 0;
 static ScreenPaintCoalesce s_cloud_paint{};
-static ScreenPaintCoalesce s_cloud_check_paint{};
+static UiModal s_resource_modal;
+static UiModal s_storage_modal;
 
 static void ScheduleUserCloudSync();
 static void OnTabClicked(lv_event_t* e);
@@ -228,98 +178,45 @@ static void ParkApForStandby();
 static void ReloadApAfterStandby();
 static void PollCloudTransferSession();
 static void CloseDialog();
-static void CloseActionDialog();
 static void ShowSaveConflictDialog(int cloud_index);
-static void ScheduleDeleteItems(std::vector<CloudPushResource> items);
-static void Cloud_OnDeleteClicked(lv_event_t* e);
 static void ShowStorageErrorDialog();
-static void ApplyCloudDeleteResult(const CloudResourceRequest& result);
 static void ScheduleCloudFetch();
 static void ApplyCloudFetchResult(CloudResourceRequest& result);
-static void Cloud_OnRowLongPressed(lv_event_t* e);
-static void Cloud_OnRowClicked(lv_event_t* e);
-static void OnMultiCancel(lv_event_t* e);
-static void OnMultiSelectAll(lv_event_t* e);
-static void OnMultiSave(lv_event_t* e);
-static void OnMultiDelete(lv_event_t* e);
 static lv_obj_t* FindListRow(int index);
-static lv_obj_t* FindRowChildBySize(lv_obj_t* row, lv_coord_t w, lv_coord_t h);
-static void PatchRowCheckMark(int index);
-static void PatchVisibleRowCheckMarks();
-static lv_obj_t* CreateResourceRow(lv_obj_t* parent, const CloudPushResource& item, int index);
-static void RenderListPageInternal(bool schedule_thumbs);
-static void RenderListPage();
-static void RequestCloudRender();
-static void RequestCheckMarksPaint();
-static void ScheduleCoverThumbFill();
-static void InvalidateSession();
-static void ApplyStopTransferUi();
-static void RequestStopTransfer(const char* why);
-static bool Cloud_OnVkKey(const char* key);
-static bool Cloud_OnVkKeyLongPress(const char* key);
-static bool Cloud_OnVkKeyPressUp(const char* key);
-static void Cloud_OnScreenDeleted(lv_event_t* e);
-static void Cloud_RebootAfterStorageError();
-static void CancelCloudImageViews();
-static void PollCloudImages();
+static bool ItemMatchesTab(const CloudPushResource& item, int tab);
+static void StyleFilterBtn(lv_obj_t* lbl, bool on);
 static int CloudRowHeight();
 static lv_coord_t Cloud_ContentWidth();
 static void Cloud_DisableScroll(lv_obj_t* obj);
 static void Cloud_ShowMessage(lv_obj_t* parent, const char* msg);
-static void CancelStatusClearTimer();
-static void ApplyStatusTipUi();
-static void SetStatusTip(const char* text, bool auto_clear);
 static void RebuildFiltered();
 static void RefreshSectionTitle();
 static void RefreshFilterUi();
 static void StyleTabBtn(lv_obj_t* btn, lv_obj_t* lbl, bool on);
 static void RefreshTabUi();
-static void SyncSelectedSize();
-static int SelectedCount();
-static bool ItemSelected(int idx);
-static void ToggleItemSelected(int idx);
-static void RefreshFooterMode();
-static void ExitMultiModeEx(bool rebuild, bool clear_status);
-static void ExitMultiMode(bool rebuild);
-static void EnterMultiModeSelect(int idx);
 static bool ScreenAlive();
 static bool OpStillValid(uint32_t op_gen);
 static bool SyncBusy();
 static int PageCount();
 static void ClampPage();
 static void SetPageFooterText(const char* text);
-static void EnsureDlProgressPageBuilt();
-static void RefreshDlProgressPage(int file_percent);
-static void ShowDlProgressPage();
-static void HideDlProgressPage();
+static void RenderListPage();
+static void RequestCloudRender();
+static void InvalidateSession();
+static void RequestStopTransfer();
+static bool Cloud_OnVkKey(const char* key);
+static bool Cloud_OnVkKeyLongPress(const char* key);
+static bool Cloud_OnVkKeyPressUp(const char* key);
+static void Cloud_OnScreenDeleted(lv_event_t* e);
+static void Cloud_RebootAfterStorageError();
+static void RefreshDownloadSummary();
 static void AbortDownloadJobFromUi();
-static bool CloudDlTasksActive();
-static void AbortCloudSideHttpForDownload();
-static void ResumeCloudSideHttpAfterDl();
 static void StartResourceDownload(int index, CloudSaveChoice choice = CloudSaveChoice::kAsk);
-static void StartSelectedResourceDownloads();
 static void RefreshCloudDownload();
+static void StartNextCloudDownload();
+static void RefreshDownloadRows();
+static void Cloud_OnDownloadClicked(lv_event_t* e);
 static void ApplyCloudDownloadResult(const CloudResourceRequest& result);
-static int FindItemIndexByTaskId(const char* key);
-static void EraseItemAt(int index);
-static void ShowWallpaperPreviewMode(bool preview);
-static void CloseWallpaperPreview();
-static void OpenWallpaperPreview(int index);
-static void StartWallpaperDownload(int index);
-
-static UiModal s_download_modal;
-static UiModal s_resource_modal;
-static UiModal s_storage_modal;
-
-static void StatusClearTimerCb(lv_timer_t* /*t*/) {
-    s_status_clear_timer = nullptr;
-    auto& st = s_cloud;
-    st.data.status_text[0] = '\0';
-    if (st.chrome.status_lbl != nullptr) {
-        lv_label_set_text(st.chrome.status_lbl, "");
-        lv_obj_add_flag(st.chrome.status_lbl, LV_OBJ_FLAG_HIDDEN);
-    }
-}
 
 static bool ItemMatchesTab(const CloudPushResource& item, int tab) {
     if (tab <= 0) {
@@ -351,8 +248,12 @@ static void StyleFilterBtn(lv_obj_t* lbl, bool on) {
 }
 
 static int CloudRowHeight() {
-    const int text_height = 2 * UiFont()->line_height + kCloudRowLineGap + 4;
-    return std::max<int>(kCloudRowH, std::max<int>(text_height, kThumbH) + 12 + 2 * kRowBorderW);
+    const auto* list = s_cloud.chrome.list_body;
+    const int available = list != nullptr ? lv_obj_get_content_height(list) : 0;
+    if (available <= 0) {
+        return kCloudRowH;
+    }
+    return std::max<int>(1, (available - (kCloudPageSize - 1) * kCloudRowGap) / kCloudPageSize);
 }
 
 static lv_coord_t Cloud_ContentWidth() {
@@ -367,7 +268,6 @@ static void Cloud_DisableScroll(lv_obj_t* obj) {
     lv_obj_set_scroll_dir(obj, LV_DIR_NONE);
 }
 
-// 按像素逐字排满最多两行（末行可省略）。 绕开 LVGL 在 LONG_WRAP 时「非行首英文整词不拆」导致的首行留白。
 static void Cloud_ShowMessage(lv_obj_t* parent, const char* msg) {
     if (parent == nullptr) {
         return;
@@ -379,49 +279,10 @@ static void Cloud_ShowMessage(lv_obj_t* parent, const char* msg) {
     lv_obj_set_style_text_font(label, UiFont(), 0);
     lv_obj_set_style_text_color(label, UiColorForeground(), 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(label, Cloud_ContentWidth());
+    lv_obj_set_width(label, lv_pct(100));
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_obj_center(label);
     Cloud_DisableScroll(label);
-}
-
-static void CancelStatusClearTimer() {
-    if (s_status_clear_timer == nullptr) {
-        return;
-    }
-    lv_timer_delete(s_status_clear_timer);
-    s_status_clear_timer = nullptr;
-}
-
-static void ApplyStatusTipUi() {
-    auto& st = s_cloud;
-    if (st.chrome.status_lbl == nullptr) {
-        return;
-    }
-    if (st.data.status_text[0] == '\0') {
-        lv_label_set_text(st.chrome.status_lbl, "");
-        lv_obj_add_flag(st.chrome.status_lbl, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    lv_label_set_text(st.chrome.status_lbl, st.data.status_text);
-    lv_obj_clear_flag(st.chrome.status_lbl, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void SetStatusTip(const char* text, bool auto_clear) {
-    CancelStatusClearTimer();
-    auto& st = s_cloud;
-    if (text == nullptr || text[0] == '\0') {
-        st.data.status_text[0] = '\0';
-    } else {
-        std::snprintf(st.data.status_text, sizeof(st.data.status_text), "%s", text);
-    }
-    ApplyStatusTipUi();
-    if (auto_clear && st.data.status_text[0] != '\0') {
-        s_status_clear_timer = lv_timer_create(StatusClearTimerCb, kStatusClearMs, nullptr);
-        if (s_status_clear_timer != nullptr) {
-            lv_timer_set_repeat_count(s_status_clear_timer, 1);
-        }
-    }
 }
 
 static void RebuildFiltered() {
@@ -470,102 +331,6 @@ static void RefreshTabUi() {
     RefreshSectionTitle();
 }
 
-static void SyncSelectedSize() {
-    auto& st = s_cloud;
-    if (st.data.selected.size() != st.data.items.size()) {
-        st.data.selected.assign(st.data.items.size(), 0);
-    }
-}
-
-static int SelectedCount() {
-    SyncSelectedSize();
-    auto& st = s_cloud;
-    int n = 0;
-    for (uint8_t v : st.data.selected) {
-        if (v != 0) {
-            ++n;
-        }
-    }
-    return n;
-}
-
-static bool ItemSelected(int idx) {
-    SyncSelectedSize();
-    auto& st = s_cloud;
-    return idx >= 0 && idx < static_cast<int>(st.data.selected.size()) &&
-           st.data.selected[static_cast<size_t>(idx)] != 0;
-}
-
-static void ToggleItemSelected(int idx) {
-    SyncSelectedSize();
-    auto& st = s_cloud;
-    if (idx < 0 || idx >= static_cast<int>(st.data.selected.size())) {
-        return;
-    }
-    st.data.selected[static_cast<size_t>(idx)] = st.data.selected[static_cast<size_t>(idx)] ? 0 : 1;
-}
-
-static void RefreshFooterMode() {
-    auto& st = s_cloud;
-    if (st.data.multi) {
-        if (st.chrome.sync_btn != nullptr) {
-            lv_obj_add_flag(st.chrome.sync_btn, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (st.chrome.multi_bar != nullptr) {
-            lv_obj_clear_flag(st.chrome.multi_bar, LV_OBJ_FLAG_HIDDEN);
-        }
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), LangString_CLOUD_SELECTED_FMT, SelectedCount());
-        SetStatusTip(buf, false);
-    } else {
-        if (st.chrome.multi_bar != nullptr) {
-            lv_obj_add_flag(st.chrome.multi_bar, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (st.chrome.sync_btn != nullptr) {
-            lv_obj_clear_flag(st.chrome.sync_btn, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-}
-
-static void ExitMultiModeEx(bool rebuild, bool clear_status) {
-    auto& st = s_cloud;
-    if (!st.data.multi && st.data.selected.empty()) {
-        if (rebuild) {
-            RequestCloudRender();
-        }
-        return;
-    }
-    st.data.multi = false;
-    st.data.suppress_row_click_until_us = 0;
-    st.data.suppress_row_click_idx = -1;
-    st.data.selected.assign(st.data.items.size(), 0);
-    if (clear_status) {
-        SetStatusTip("", false);
-    }
-    RefreshFooterMode();
-    if (rebuild) {
-        RequestCloudRender();
-    }
-}
-
-static void ExitMultiMode(bool rebuild) {
-    ExitMultiModeEx(rebuild, true);
-}
-
-static void EnterMultiModeSelect(int idx) {
-    auto& st = s_cloud;
-    CloseActionDialog();
-    CloseDialog();
-    st.data.multi = true;
-    SyncSelectedSize();
-    st.data.selected.assign(st.data.items.size(), 0);
-    if (idx >= 0 && idx < static_cast<int>(st.data.selected.size())) {
-        st.data.selected[static_cast<size_t>(idx)] = 1;
-    }
-    RefreshFooterMode();
-    RequestCloudRender();
-}
-
 static bool ScreenAlive() {
     // 仅认指针：Delete/离页会置空。工作线程禁止 lv_obj_is_valid（无锁会 LoadProhibited）
     return s_cloud.chrome.screen != nullptr;
@@ -582,11 +347,11 @@ static bool SyncBusy() {
 
 static int PageCount() {
     auto& st = s_cloud;
-    if (st.data.filtered.empty() || st.data.page_size <= 0) {
+    if (st.data.filtered.empty()) {
         return 1;
     }
-    return static_cast<int>((st.data.filtered.size() + static_cast<size_t>(st.data.page_size) - 1) /
-                            static_cast<size_t>(st.data.page_size));
+    return static_cast<int>((st.data.filtered.size() + static_cast<size_t>(kCloudPageSize) - 1) /
+                            static_cast<size_t>(kCloudPageSize));
 }
 
 static void ClampPage() {
@@ -607,105 +372,6 @@ static void SetPageFooterText(const char* text) {
     }
 }
 
-static void Cloud_OnRowLongPressed(lv_event_t* e) {
-    auto& st = s_cloud;
-    if (st.xfer.dl_page_open || st.xfer.download_busy || st.data.batch_busy || st.data.delete_busy || SyncBusy() ||
-        st.dialogs.dialog_mask != nullptr || st.dialogs.action_mask != nullptr || s_preview.IsOpen()) {
-        return;
-    }
-    const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (index < 0 || index >= static_cast<int>(st.data.items.size())) {
-        return;
-    }
-    if (!st.data.multi) {
-        st.data.suppress_row_click_idx = index;
-        st.data.suppress_row_click_until_us = esp_timer_get_time() + kSuppressRowClickUs;
-        EnterMultiModeSelect(index);
-        return;
-    }
-    ToggleItemSelected(index);
-    RequestCheckMarksPaint();
-}
-
-static void Cloud_OnRowClicked(lv_event_t* e) {
-    auto& st = s_cloud;
-    const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (index == st.data.suppress_row_click_idx && esp_timer_get_time() < st.data.suppress_row_click_until_us) {
-        return;
-    }
-    if (st.xfer.dl_page_open || SyncBusy() || st.dialogs.dialog_mask != nullptr || st.dialogs.action_mask != nullptr) {
-        return;
-    }
-    if (index < 0 || index >= static_cast<int>(st.data.items.size())) {
-        return;
-    }
-    if (st.data.multi) {
-        ToggleItemSelected(index);
-        RequestCheckMarksPaint();
-        return;
-    }
-    OpenWallpaperPreview(index);
-}
-
-static void OnMultiCancel(lv_event_t* /*e*/) {
-    auto& st = s_cloud;
-    if (st.data.batch_busy || st.xfer.download_busy || st.data.delete_busy) {
-        return;
-    }
-    ExitMultiMode(true);
-}
-
-static void OnMultiSelectAll(lv_event_t* /*e*/) {
-    auto& st = s_cloud;
-    if (!st.data.multi || st.data.batch_busy || st.xfer.download_busy || st.data.delete_busy) {
-        return;
-    }
-    RebuildFiltered();
-    SyncSelectedSize();
-    if (st.data.filtered.empty()) {
-        return;
-    }
-    int selected_n = 0;
-    for (int idx : st.data.filtered) {
-        if (ItemSelected(idx)) {
-            ++selected_n;
-        }
-    }
-    const bool clear = (selected_n >= static_cast<int>(st.data.filtered.size()));
-    for (int idx : st.data.filtered) {
-        if (idx >= 0 && idx < static_cast<int>(st.data.selected.size())) {
-            st.data.selected[static_cast<size_t>(idx)] = clear ? 0 : 1;
-        }
-    }
-    RequestCheckMarksPaint();
-}
-
-static void OnMultiSave(lv_event_t* /*e*/) {
-    auto& state = s_cloud;
-    if (state.data.multi && !CloudDlTasksActive() && !SyncBusy()) {
-        StartSelectedResourceDownloads();
-    }
-}
-
-static void OnMultiDelete(lv_event_t* /*e*/) {
-    auto& st = s_cloud;
-    if (!st.data.multi || st.data.batch_busy || st.xfer.download_busy || st.data.delete_busy || SyncBusy()) {
-        return;
-    }
-    SyncSelectedSize();
-    std::vector<CloudPushResource> items;
-    for (size_t i = 0; i < st.data.items.size() && i < st.data.selected.size(); ++i) {
-        if (st.data.selected[i] != 0) {
-            items.push_back(st.data.items[i]);
-        }
-    }
-    if (!items.empty()) {
-        ScreenConfirmDelete(st.chrome.screen, [items = std::move(items)]() mutable {
-            ScheduleDeleteItems(std::move(items));
-        });
-    }
-}
-
 static lv_obj_t* FindListRow(int index) {
     auto& st = s_cloud;
     if (st.chrome.list_body == nullptr || !lv_obj_is_valid(st.chrome.list_body)) {
@@ -721,59 +387,101 @@ static lv_obj_t* FindListRow(int index) {
     return nullptr;
 }
 
-static lv_obj_t* FindRowChildBySize(lv_obj_t* row, lv_coord_t w, lv_coord_t h) {
-    if (row == nullptr) {
-        return nullptr;
+static void RefreshDownloadSummary() {
+    auto& st = s_cloud;
+    if (!st.chrome.status_lbl) {
+        return;
     }
-    const uint32_t n = lv_obj_get_child_count(row);
-    for (uint32_t i = 0; i < n; ++i) {
-        lv_obj_t* c = lv_obj_get_child(row, i);
-        if (c != nullptr && lv_obj_get_width(c) == w && lv_obj_get_height(c) == h) {
-            return c;
-        }
+    char text[96] = {};
+    if (!st.data.items.empty() && !st.data.refresh_pending && !SyncBusy()) {
+        std::snprintf(text, sizeof(text), LangString_CLOUD_DOWNLOAD_COUNTS_FMT,
+                      static_cast<unsigned>(st.downloads.DownloadedCount()),
+                      static_cast<unsigned>(st.downloads.WaitingCount()));
     }
-    return nullptr;
+    if (std::strcmp(lv_label_get_text(st.chrome.status_lbl), text) != 0) {
+        lv_label_set_text(st.chrome.status_lbl, text);
+    }
+    if (text[0] == '\0') {
+        lv_obj_add_flag(st.chrome.status_lbl, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_clear_flag(st.chrome.status_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
-static void PatchRowCheckMark(int index) {
-    auto& st = s_cloud;
-    if (!st.data.multi) {
-        return;
+static lv_coord_t DownloadButtonWidth() {
+    const char* labels[] = {LangString_CLOUD_DOWNLOAD, LangString_TRANSFER_WAITING,
+                          LangString_TRANSFER_CANCELLING, LangString_CLOUD_DOWNLOADED,
+                          LangString_CLOUD_PROCESSING, LangString_CLOUD_SYNCING, LangString_CLOUD_SYNC_PENDING};
+    int width = UiSx(90);
+    for (const char* text : labels) {
+        lv_point_t size{};
+        lv_text_get_size(&size, text, UiFont(UiFontRole::Caption), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        width = std::max<int>(width, size.x + UiSx(16));
     }
-    lv_obj_t* row = FindListRow(index);
-    lv_obj_t* check = FindRowChildBySize(row, kCheckSize, kCheckSize);
-    if (check == nullptr) {
-        RequestCloudRender();  // 勾选列尚未建好（进多选 coalesce 未落地）
-        return;
-    }
-    lv_obj_clean(check);
-    if (!ItemSelected(index)) {
-        return;
-    }
-    lv_obj_t* mark = lv_label_create(check);
-    lv_label_set_text(mark, "√");
-    lv_obj_set_style_text_font(mark, UiFont(), 0);
-    lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
-    lv_obj_center(mark);
-    lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
+    return width;
 }
 
-static void PatchVisibleRowCheckMarks() {
+static void UpdateDownloadButton(lv_obj_t* button, int index) {
     auto& st = s_cloud;
-    if (!st.data.multi || st.chrome.list_body == nullptr || !lv_obj_is_valid(st.chrome.list_body)) {
-        return;
+    const auto& entry = st.downloads.Entry(index);
+    const char* text = LangString_CLOUD_DOWNLOAD;
+    char progress[16];
+    bool enabled = true;
+    switch (entry.state) {
+        case CloudDownloadState::Waiting:
+            text = LangString_TRANSFER_WAITING;
+            break;
+        case CloudDownloadState::Cancelling:
+            text = LangString_TRANSFER_CANCELLING;
+            enabled = false;
+            break;
+        case CloudDownloadState::Downloaded:
+            text = LangString_CLOUD_DOWNLOADED;
+            enabled = false;
+            break;
+        case CloudDownloadState::SyncPending:
+            text = LangString_CLOUD_SYNC_PENDING;
+            break;
+        case CloudDownloadState::Downloading:
+            if (entry.saved || st.painted_stage == CloudResourceStage::Syncing) {
+                text = LangString_CLOUD_SYNCING;
+                enabled = false;
+            } else if (st.painted_stage == CloudResourceStage::Processing) {
+                text = LangString_CLOUD_PROCESSING;
+                enabled = false;
+            } else {
+                std::snprintf(progress, sizeof(progress), "%d%%", std::max(0, st.painted_percent));
+                text = progress;
+            }
+            break;
+        default:
+            break;
     }
-    const uint32_t n = lv_obj_get_child_count(st.chrome.list_body);
-    for (uint32_t i = 0; i < n; ++i) {
-        lv_obj_t* row = lv_obj_get_child(st.chrome.list_body, i);
-        if (row == nullptr) {
-            continue;
+    lv_obj_t* label = lv_obj_get_child(button, 0);
+    if (std::strcmp(lv_label_get_text(label), text) != 0) {
+        lv_label_set_text(label, text);
+        lv_obj_center(label);
+    }
+    lv_obj_set_style_bg_opa(button, enabled ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+}
+
+static void RefreshDownloadRows() {
+    auto& st = s_cloud;
+    if (st.chrome.list_body && !st.data.refresh_pending && !SyncBusy()) {
+        const int begin = st.data.page * kCloudPageSize;
+        const int end = std::min(begin + kCloudPageSize, static_cast<int>(st.data.filtered.size()));
+        for (int i = begin; i < end; ++i) {
+            const int index = st.data.filtered[i];
+            lv_obj_t* row = FindListRow(index);
+            if (row) {
+                const uint32_t count = lv_obj_get_child_count(row);
+                if (count > 0) {
+                    UpdateDownloadButton(lv_obj_get_child(row, count - 1), index);
+                }
+            }
         }
-        PatchRowCheckMark(static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(row))));
     }
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), LangString_CLOUD_SELECTED_FMT, SelectedCount());
-    SetStatusTip(buf, false);
+    RefreshDownloadSummary();
 }
 
 static lv_obj_t* CreateResourceRow(lv_obj_t* parent, const CloudPushResource& item, int index) {
@@ -794,49 +502,53 @@ static lv_obj_t* CreateResourceRow(lv_obj_t* parent, const CloudPushResource& it
     lv_obj_set_style_pad_hor(row, kRowPad, 0);
     lv_obj_set_style_pad_ver(row, 6, 0);
     lv_obj_set_style_layout(row, LV_LAYOUT_NONE, 0);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
     Cloud_DisableScroll(row);
     lv_obj_set_user_data(row, reinterpret_cast<void*>(static_cast<intptr_t>(index)));
-    HapticAttachClick(row);
-    lv_obj_add_event_cb(row, Cloud_OnRowClicked, LV_EVENT_CLICKED,
-                        reinterpret_cast<void*>(static_cast<intptr_t>(index)));
-    lv_obj_add_event_cb(row, Cloud_OnRowLongPressed, LV_EVENT_LONG_PRESSED,
-                        reinterpret_cast<void*>(static_cast<intptr_t>(index)));
-
-    const bool show_thumb = item.type == PushResourceType::kBook || item.type == PushResourceType::kBadge ||
-                            item.type == PushResourceType::kFont;
-    lv_coord_t text_x = 0;
-    if (show_thumb) {
-        lv_obj_t* thumb_box = lv_obj_create(row);
-        lv_obj_remove_style_all(thumb_box);
-        lv_obj_set_size(thumb_box, kThumbW, kThumbH);
-        lv_obj_set_style_border_width(thumb_box, 2, 0);
-        lv_obj_set_style_border_color(thumb_box, UiColorForeground(), 0);
-        lv_obj_set_style_bg_color(thumb_box, UiColorBackground(), 0);
-        lv_obj_set_style_bg_opa(thumb_box, LV_OPA_COVER, 0);
-        lv_obj_align(thumb_box, LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_clear_flag(thumb_box, LV_OBJ_FLAG_CLICKABLE);
-        Cloud_DisableScroll(thumb_box);
-
-        if (index >= 0 && index < static_cast<int>(st.data.thumbs.size()) &&
-            st.data.thumbs[static_cast<size_t>(index)] != nullptr &&
-            !st.data.thumbs[static_cast<size_t>(index)]->empty()) {
-            lv_obj_t* thumb = lv_image_create(thumb_box);
-            lv_image_set_src(thumb, &st.data.thumbs[static_cast<size_t>(index)]->dsc);
-            // 列表封面使用黑白模式，灰阶仅用于详情图，避免影响整页对比度。
-            EpdSetContentRole(thumb, EpdContentRole::Monochrome);
-            lv_obj_set_size(thumb, st.data.thumbs[static_cast<size_t>(index)]->width,
-                            st.data.thumbs[static_cast<size_t>(index)]->height);
-            lv_obj_center(thumb);
-            lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t* icon_box = lv_obj_create(row);
+    lv_obj_remove_style_all(icon_box);
+    const int icon_height = std::min<int>(kResourceIconH, CloudRowHeight() - 12 - 2 * kRowBorderW);
+    lv_obj_set_size(icon_box, kResourceIconW, std::max(1, icon_height));
+    lv_obj_align(icon_box, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_clear_flag(icon_box, LV_OBJ_FLAG_CLICKABLE);
+    Cloud_DisableScroll(icon_box);
+    if (item.type == PushResourceType::kFont) {
+        lv_obj_t* icon = lv_label_create(icon_box);
+        lv_label_set_text(icon, "Aa");
+        ScreenFitLabel(icon, kResourceIconW, icon_height, UiFont(UiFontRole::LargeEmphasis));
+        lv_obj_set_style_text_color(icon, UiColorForeground(), 0);
+        lv_obj_center(icon);
+        lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+        lv_obj_t* icon = lv_image_create(icon_box);
+        const auto app = UiGetAppInfo(item.type == PushResourceType::kBook ? UiAppId::Book : UiAppId::Wallpaper);
+        if (item.type == PushResourceType::kBook && !HomeIconSetFullSource(icon, app.icon_path)) {
+            ESP_LOGW(TAG, "operation=resource_icon stage=decode result=unavailable type=book");
+            lv_obj_delete(icon);
+            icon = lv_label_create(icon_box);
+            lv_label_set_text(icon, item.TypeLabel());
+            ScreenFitLabel(icon, kResourceIconW, icon_height, UiFont(UiFontRole::Caption));
+            lv_obj_set_style_text_color(icon, UiColorForeground(), 0);
+        } else {
+            if (item.type != PushResourceType::kBook) {
+                lv_image_set_src(icon, HomeIconSource(app.icon_path));
+            }
+            lv_obj_set_size(icon, kResourceIconW, std::min<int>(kResourceIconW, std::max(1, icon_height)));
+            lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+            lv_image_set_antialias(icon, true);
+            lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
+            lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
         }
-        text_x = kThumbW + kThumbGap;
+        lv_obj_center(icon);
+        lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE);
     }
+    const lv_coord_t text_x = kResourceIconW + kResourceIconGap;
 
     const lv_font_t* item_font = UiFont();
     const lv_coord_t line_h = (item_font != nullptr && item_font->line_height > 0) ? item_font->line_height : 30;
-    const bool show_check = st.data.multi;
-    const lv_coord_t trail_reserve = show_check ? (kCheckSize + kCheckGap) : 0;
+    const lv_coord_t text_y = std::max<int>(
+        0, (CloudRowHeight() - 12 - 2 * kRowBorderW - 2 * line_h - kCloudRowLineGap) / 2);
+    const lv_coord_t trail_reserve = DownloadButtonWidth() + kDownloadGap;
     const lv_coord_t text_w = row_w - 2 * (kRowPad + kRowBorderW) - text_x - trail_reserve;
     const std::string line1 = ScreenEllipsizeText(item.name, item_font, text_w);
 
@@ -846,71 +558,53 @@ static lv_obj_t* CreateResourceRow(lv_obj_t* parent, const CloudPushResource& it
     lv_obj_set_size(title, text_w, line_h);
     lv_label_set_long_mode(title, LV_LABEL_LONG_CLIP);
     lv_label_set_text(title, line1.c_str());
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, text_x, show_thumb ? 4 : 0);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, text_x, text_y);
     lv_obj_clear_flag(title, LV_OBJ_FLAG_CLICKABLE);
 
-    char line2[80];
-    std::snprintf(line2, sizeof(line2), "%s · %s", item.TypeLabel(), FormatCloudFileSize(item.file_size).c_str());
+    const auto& entry = st.downloads.Entry(index);
+    const std::string meta_text = entry.error.empty()
+                                      ? std::string(item.TypeLabel()) + " · " + FormatFileSizeString(item.file_size)
+                                      : entry.error;
+    const std::string line2 = ScreenEllipsizeText(meta_text, item_font, text_w);
     lv_obj_t* meta = lv_label_create(row);
     lv_obj_set_style_text_font(meta, item_font, 0);
     lv_obj_set_style_text_color(meta, UiColorForeground(), 0);
     lv_obj_set_size(meta, text_w, line_h);
     lv_label_set_long_mode(meta, LV_LABEL_LONG_CLIP);
-    lv_label_set_text(meta, line2);
-    lv_obj_align(meta, LV_ALIGN_TOP_LEFT, text_x, (show_thumb ? 4 : 0) + line_h + kCloudRowLineGap);
+    lv_label_set_text(meta, line2.c_str());
+    lv_obj_align(meta, LV_ALIGN_TOP_LEFT, text_x, text_y + line_h + kCloudRowLineGap);
     lv_obj_clear_flag(meta, LV_OBJ_FLAG_CLICKABLE);
 
-    if (show_check) {
-        // 行尾勾选：白底黑框；选中只画 √，勿实心填充（同每日清单）
-        lv_obj_t* check = lv_obj_create(row);
-        lv_obj_remove_style_all(check);
-        lv_obj_set_size(check, kCheckSize, kCheckSize);
-        lv_obj_set_style_bg_color(check, UiColorBackground(), 0);
-        lv_obj_set_style_bg_opa(check, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(check, UiColorForeground(), 0);
-        lv_obj_set_style_border_width(check, kRowBorderW, 0);
-        lv_obj_set_style_radius(check, 4, 0);
-        lv_obj_align(check, LV_ALIGN_RIGHT_MID, 0, 0);
-        Cloud_DisableScroll(check);
-        lv_obj_clear_flag(check, LV_OBJ_FLAG_CLICKABLE);
-        if (ItemSelected(index)) {
-            lv_obj_t* mark = lv_label_create(check);
-            lv_label_set_text(mark, "√");
-            lv_obj_set_style_text_font(mark, item_font, 0);
-            lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
-            lv_obj_center(mark);
-            lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
-        }
-    }
-
+    lv_obj_t* button = ScreenCreateSelectableOption(row, "", Cloud_OnDownloadClicked, 0);
+    lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<intptr_t>(index)));
+    lv_obj_set_size(button, DownloadButtonWidth(), std::max<int>(UiSy(44), UiFont(UiFontRole::Caption)->line_height + UiSy(12)));
+    lv_obj_set_style_pad_all(button, 0, 0);
+    lv_obj_set_style_border_width(button, kRowBorderW, 0);
+    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
+    lv_obj_set_style_radius(button, kRowRadius, 0);
+    lv_obj_align(button, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_t* label = lv_obj_get_child(button, 0);
+    lv_obj_set_style_text_font(label, UiFont(UiFontRole::Caption), 0);
+    lv_obj_center(label);
+    UpdateDownloadButton(button, index);
     return row;
 }
 
-static void RenderListPageInternal(bool schedule_thumbs) {
+static void RenderListPage() {
     auto& st = s_cloud;
     if (st.chrome.list_body == nullptr) {
         return;
     }
+    RefreshDownloadSummary();
     lv_obj_set_style_layout(st.chrome.list_body, LV_LAYOUT_FLEX, 0);
     lv_obj_set_flex_flow(st.chrome.list_body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(st.chrome.list_body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_row(st.chrome.list_body, UiSy(4), 0);
+    lv_obj_set_style_pad_row(st.chrome.list_body, kCloudRowGap, 0);
     lv_obj_clean(st.chrome.list_body);
     Cloud_DisableScroll(st.chrome.list_body);
 
-    // 拉取中若已有列表：保留行，提示在标题旁；仅空列表时占位
-    if (st.data.waiting_net && st.data.items.empty()) {
-        Cloud_ShowMessage(st.chrome.list_body, LangString_CLOUD_CONNECT_NET);
-        SetPageFooterText("");
-        return;
-    }
-    if (st.data.loading && st.data.items.empty()) {
-        Cloud_ShowMessage(st.chrome.list_body, LangString_CLOUD_FETCHING_LIST);
-        SetPageFooterText("");
-        return;
-    }
-    if (st.data.covers_loading && !st.data.items.empty()) {
-        Cloud_ShowMessage(st.chrome.list_body, LangString_CLOUD_LOAD_COVER);
+    if (st.data.refresh_pending || st.data.waiting_net || st.data.loading) {
+        Cloud_ShowMessage(st.chrome.list_body, LangString_CLOUD_REFRESHING);
         SetPageFooterText("");
         return;
     }
@@ -936,8 +630,8 @@ static void RenderListPageInternal(bool schedule_thumbs) {
     }
 
     ClampPage();
-    const int start = st.data.page * st.data.page_size;
-    const int end = std::min(start + st.data.page_size, static_cast<int>(st.data.filtered.size()));
+    const int start = st.data.page * kCloudPageSize;
+    const int end = std::min(start + kCloudPageSize, static_cast<int>(st.data.filtered.size()));
     for (int fi = start; fi < end; ++fi) {
         const int i = st.data.filtered[static_cast<size_t>(fi)];
         CreateResourceRow(st.chrome.list_body, st.data.items[static_cast<size_t>(i)], i);
@@ -948,16 +642,6 @@ static void RenderListPageInternal(bool schedule_thumbs) {
         std::snprintf(foot, sizeof(foot), "%d / %d", st.data.page + 1, PageCount());
         SetPageFooterText(foot);
     }
-
-    if (schedule_thumbs && !st.data.loading && !st.data.waiting_net && !st.data.covers_loading &&
-        !st.xfer.download_busy && !st.data.batch_busy) {
-        ScheduleCoverThumbFill();
-    }
-    RefreshFooterMode();
-}
-
-static void RenderListPage() {
-    RenderListPageInternal(true);
 }
 
 static void RequestCloudRender() {
@@ -967,324 +651,64 @@ static void RequestCloudRender() {
     ScreenPaintCoalesceRequest(&s_cloud_paint);
 }
 
-static void RequestCheckMarksPaint() {
-    if (s_cloud_check_paint.paint == nullptr) {
-        s_cloud_check_paint.paint = PatchVisibleRowCheckMarks;
-    }
-    // 点间隙手指会抬起：勿立刻上屏，停手后再一次刷全部 √
-    ScreenPaintCoalesceRequestDebounced(&s_cloud_check_paint, 280000);
-}
-
-static void OnDlProgressCancelClicked(lv_event_t* /*e*/) {
-    AbortDownloadJobFromUi();
-}
-
-static void EnsureDlProgressPageBuilt() {
+static void ShowSaveConflictDialog(int cloud_index) {
     auto& st = s_cloud;
-    if (st.xfer.dl_page != nullptr || st.chrome.screen == nullptr) {
+    if (!ScreenAlive() || st.dialogs.dialog_mask || cloud_index < 0 ||
+        cloud_index >= static_cast<int>(st.data.items.size())) {
         return;
     }
-
-    lv_obj_t* page = lv_obj_create(st.chrome.screen);
-    st.xfer.dl_page = page;
-    s_download_modal.Bind(page, [](void*) { AbortDownloadJobFromUi(); });
-    lv_obj_remove_style_all(page);
-    lv_obj_set_size(page, LV_HOR_RES, LV_VER_RES);
-    lv_obj_set_pos(page, 0, 0);
-    ScreenApplyDotBackdrop(page);
-    lv_obj_clear_flag(page, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(page, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(page, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(page);
-
-    lv_obj_t* card = lv_obj_create(page);
-    lv_obj_remove_style_all(card);
-    lv_obj_set_size(card, LV_HOR_RES - kDialogCardMargin, LV_SIZE_CONTENT);
-    lv_obj_center(card);
-    ScreenStyleDialogCard(card, kDialogCardPad);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(card, kDialogRowGap, 0);
-    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(card, [](lv_event_t* e) { lv_event_stop_bubbling(e); }, LV_EVENT_CLICKED, nullptr);
-
-    st.xfer.dl_title_lbl = lv_label_create(card);
-    lv_label_set_text(st.xfer.dl_title_lbl, LangString_CLOUD_SAVING);
-    lv_obj_set_width(st.xfer.dl_title_lbl, lv_pct(100));
-    lv_obj_set_style_text_align(st.xfer.dl_title_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(st.xfer.dl_title_lbl, UiFont(UiFontRole::Title), 0);
-    lv_obj_set_style_text_color(st.xfer.dl_title_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(st.xfer.dl_title_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    st.xfer.dl_count_lbl = lv_label_create(card);
-    lv_label_set_text(st.xfer.dl_count_lbl, LangString_CLOUD_SAVED_0_1);
-    lv_obj_set_width(st.xfer.dl_count_lbl, lv_pct(100));
-    lv_obj_set_style_text_align(st.xfer.dl_count_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(st.xfer.dl_count_lbl, UiFont(), 0);
-    lv_obj_set_style_text_color(st.xfer.dl_count_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(st.xfer.dl_count_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    st.xfer.dl_bar = lv_bar_create(card);
-    lv_obj_set_size(st.xfer.dl_bar, lv_pct(100), kDlBarH);
-    lv_bar_set_range(st.xfer.dl_bar, 0, 100);
-    lv_bar_set_value(st.xfer.dl_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(st.xfer.dl_bar, UiColorBackground(), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(st.xfer.dl_bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_color(st.xfer.dl_bar, UiColorForeground(), LV_PART_MAIN);
-    lv_obj_set_style_border_width(st.xfer.dl_bar, kRowBorderW, LV_PART_MAIN);
-    lv_obj_set_style_radius(st.xfer.dl_bar, kDlBarRadius, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(st.xfer.dl_bar, UiColorForeground(), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(st.xfer.dl_bar, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(st.xfer.dl_bar, kDlBarIndRadius, LV_PART_INDICATOR);
-    lv_obj_clear_flag(st.xfer.dl_bar, LV_OBJ_FLAG_CLICKABLE);
-
-    st.xfer.dl_pct_lbl = lv_label_create(card);
-    lv_label_set_text(st.xfer.dl_pct_lbl, "0%");
-    lv_obj_set_style_text_font(st.xfer.dl_pct_lbl, UiFont(UiFontRole::Title), 0);
-    lv_obj_set_style_text_color(st.xfer.dl_pct_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(st.xfer.dl_pct_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* cancel_btn = lv_obj_create(card);
-    lv_obj_remove_style_all(cancel_btn);
-    lv_obj_set_size(cancel_btn, kCancelBtnW, kCancelBtnH);
-    lv_obj_set_style_bg_color(cancel_btn, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(cancel_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(cancel_btn, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(cancel_btn, kRowBorderW, 0);
-    lv_obj_set_style_radius(cancel_btn, kRowRadius, 0);
-    lv_obj_add_flag(cancel_btn, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(cancel_btn);
-    lv_obj_add_event_cb(cancel_btn, OnDlProgressCancelClicked, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t* cancel_lbl = lv_label_create(cancel_btn);
-    lv_label_set_text(cancel_lbl, LangString_COMMON_CANCEL);
-    lv_obj_set_style_text_font(cancel_lbl, UiFont(UiFontRole::Title), 0);
-    lv_obj_center(cancel_lbl);
-    lv_obj_clear_flag(cancel_lbl, LV_OBJ_FLAG_CLICKABLE);
-}
-
-static void RefreshDlProgressPage(int file_percent) {
-    auto& st = s_cloud;
-    if (!st.xfer.dl_page_open || st.xfer.dl_page == nullptr) {
-        return;
-    }
-    if (file_percent < 0) {
-        file_percent = 0;
-    }
-    if (file_percent > 100) {
-        file_percent = 100;
-    }
-    if (st.xfer.dl_count_lbl != nullptr) {
-        char buf[48];
-        const int total = st.xfer.dl_job_total > 0 ? st.xfer.dl_job_total : 1;
-        const int done = st.xfer.dl_job_done < 0 ? 0 : st.xfer.dl_job_done;
-        std::snprintf(buf, sizeof(buf), LangString_CLOUD_SAVED_FMT, done, total);
-        lv_label_set_text(st.xfer.dl_count_lbl, buf);
-    }
-    if (file_percent == st.xfer.dl_shown_percent) {
-        return;
-    }
-    st.xfer.dl_shown_percent = file_percent;
-    if (st.xfer.dl_bar != nullptr) {
-        lv_bar_set_value(st.xfer.dl_bar, file_percent, LV_ANIM_OFF);
-    }
-    if (st.xfer.dl_pct_lbl != nullptr) {
-        char buf[16];
-        std::snprintf(buf, sizeof(buf), "%d%%", file_percent);
-        lv_label_set_text(st.xfer.dl_pct_lbl, buf);
-    }
-}
-
-static void ShowDlProgressPage() {
-    auto& st = s_cloud;
-    EnsureDlProgressPageBuilt();
-    if (st.xfer.dl_page == nullptr) {
-        return;
-    }
-    CloseDialog();
-    CloseActionDialog();
-    if (s_preview.IsOpen()) {
-        ShowWallpaperPreviewMode(false);
-    }
-    st.xfer.dl_page_open = true;
-    st.xfer.dl_shown_percent = -1;
-    if (st.chrome.main_body != nullptr) {
-        lv_obj_add_flag(st.chrome.main_body, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (st.chrome.page_lbl != nullptr) {
-        lv_obj_add_flag(st.chrome.page_lbl, LV_OBJ_FLAG_HIDDEN);
-    }
-    lv_obj_clear_flag(st.xfer.dl_page, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(st.xfer.dl_page);
-    // 遮罩盖住列表后下层热区仍按坐标早震；关掉热区早震，取消靠 PRESSED
-    HapticSetZoneEarlyPulseEnabled(false);
-    RefreshDlProgressPage(0);
-}
-
-static void HideDlProgressPage() {
-    auto& st = s_cloud;
-    const bool was_open = st.xfer.dl_page_open;
-    st.xfer.dl_page_open = false;
-    st.xfer.dl_shown_percent = -1;
-    HapticSetZoneEarlyPulseEnabled(true);
-    if (st.xfer.dl_page != nullptr) {
-        lv_obj_add_flag(st.xfer.dl_page, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (st.chrome.main_body != nullptr && !s_preview.IsOpen()) {
-        lv_obj_clear_flag(st.chrome.main_body, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (st.chrome.page_lbl != nullptr && !s_preview.IsOpen()) {
-        lv_obj_clear_flag(st.chrome.page_lbl, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (was_open && ScreenAlive()) {
-        EpdCancelPageTurn();
-        EpdRequestScreenChange();
-        lv_obj_invalidate(st.chrome.screen);
-    }
-}
-
-static void OnActionCancelClicked(lv_event_t* /*e*/) {
-    CloseActionDialog();
-}
-
-static void ApplyCloudDeleteResult(const CloudResourceRequest& result) {
-    auto& state = s_cloud;
-    state.data.delete_busy = false;
-    if (state.chrome.list_body) {
-        lv_obj_clean(state.chrome.list_body);
-    }
-    for (size_t i = 0; i < result.inputs.size(); ++i) {
-        if (result.outcomes[i] == CloudResourceOutcome::Deleted) {
-            EraseItemAt(FindItemIndexByTaskId(result.inputs[i].resource.task_id.c_str()));
-        }
-    }
-    const int succeeded = result.succeeded.load(std::memory_order_acquire);
-    char text[96];
-    if (result.gate.IsCancelled() && result.failed == 0) {
-        SetStatusTip(LangString_CLOUD_CANCELLED, true);
-    } else if (succeeded > 0 && result.failed == 0) {
-        std::snprintf(text, sizeof(text), LangString_TASK_REMOVED_N_FMT, succeeded);
-        SetStatusTip(text, true);
-    } else if (succeeded > 0) {
-        std::snprintf(text, sizeof(text), LangString_TASK_BATCH_RESULT_FMT, succeeded, result.failed);
-        SetStatusTip(text, true);
-    } else {
-        SetStatusTip(result.error[0] ? result.error : LangString_CLOUD_DELETE_FAIL, true);
-    }
-    ExitMultiModeEx(false, false);
-    RenderListPage();
-    ResumeCloudSideHttpAfterDl();
-}
-
-static void ShowResourceDialog(int cloud_index, bool conflict) {
-    auto& st = s_cloud;
-    if (!ScreenAlive() || st.dialogs.action_mask != nullptr || st.dialogs.dialog_mask != nullptr ||
-        (!conflict && st.xfer.download_busy) || st.data.delete_busy || SyncBusy()) {
-        return;
-    }
-    if (cloud_index < 0 || cloud_index >= static_cast<int>(st.data.items.size())) {
-        return;
-    }
-
-    const CloudPushResource& item = st.data.items[static_cast<size_t>(cloud_index)];
+    st.xfer.pending_index = cloud_index;
     const lv_coord_t card_w = LV_HOR_RES - kDialogCardMargin;
     const lv_coord_t text_w = card_w - 2 * (kDialogCardPadSmall + kRowBorderW);
-    // 单行省略书名/文件名，避免 WRAP 顶掉底部按钮
-    const std::string short_name = ScreenEllipsizeText(item.name, UiFont(UiFontRole::Title), text_w);
-    char title_buf[192];
-    std::snprintf(title_buf, sizeof(title_buf), "「%s」\n%s", short_name.c_str(), item.TypeLabel());
-    if (conflict) {
-        st.xfer.pending_index = cloud_index;
-        const std::string path = item.LocalPath();
-        const std::string filename =
-            ScreenEllipsizeText(path.substr(path.find_last_of('/') + 1), UiFont(UiFontRole::Title), text_w);
-        std::snprintf(title_buf, sizeof(title_buf), LangString_CLOUD_CONFLICT_FMT, filename.c_str());
-    } else {
-        st.xfer.action_index = cloud_index;
-    }
-
+    const std::string path = st.data.items[cloud_index].LocalPath();
+    const std::string name = ScreenEllipsizeText(path.substr(path.find_last_of('/') + 1), UiFont(UiFontRole::Title), text_w);
+    char title[192];
+    std::snprintf(title, sizeof(title), LangString_CLOUD_CONFLICT_FMT, name.c_str());
     lv_obj_t* mask = lv_obj_create(st.chrome.screen);
-    s_resource_modal.Bind(mask, [](void*) {
-        if (s_cloud.dialogs.dialog_mask) {
-            AbortDownloadJobFromUi();
-        } else {
-            CloseActionDialog();
-        }
-    });
-    if (conflict) {
-        st.dialogs.dialog_mask = mask;
-    } else {
-        st.dialogs.action_mask = mask;
-    }
+    st.dialogs.dialog_mask = mask;
+    s_resource_modal.Bind(mask, [](void*) { AbortDownloadJobFromUi(); });
     lv_obj_remove_style_all(mask);
     lv_obj_set_size(mask, LV_HOR_RES, LV_VER_RES);
-    lv_obj_set_pos(mask, 0, 0);
     ScreenApplyDotBackdrop(mask);
-    lv_obj_clear_flag(mask, LV_OBJ_FLAG_SCROLLABLE);
+    Cloud_DisableScroll(mask);
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     HapticAttachClick(mask);
-    lv_obj_add_event_cb(mask, conflict ? OnDlProgressCancelClicked : OnActionCancelClicked, LV_EVENT_CLICKED, nullptr);
-
+    lv_obj_add_event_cb(mask, [](lv_event_t*) { AbortDownloadJobFromUi(); }, LV_EVENT_CLICKED, nullptr);
     lv_obj_t* card = lv_obj_create(mask);
     lv_obj_remove_style_all(card);
     lv_obj_set_size(card, card_w, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(card, UiSy(144), 0);
     lv_obj_center(card);
     ScreenStyleDialogCard(card, kDialogCardPadSmall);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(card, [](lv_event_t* event) { lv_event_stop_bubbling(event); }, LV_EVENT_CLICKED, nullptr);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(card, kDialogRowGapSmall, 0);
-    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(card, [](lv_event_t* e) { lv_event_stop_bubbling(e); }, LV_EVENT_CLICKED, nullptr);
-
-    lv_obj_t* lbl = lv_label_create(card);
-    lv_label_set_text(lbl, title_buf);
-    lv_obj_set_width(lbl, lv_pct(100));
-    lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(lbl, UiFont(UiFontRole::Title), 0);
-    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_clear_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* btn_row = lv_obj_create(card);
-    lv_obj_remove_style_all(btn_row);
-    lv_obj_set_width(btn_row, lv_pct(100));
-    lv_obj_set_height(btn_row, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(btn_row, conflict ? 0 : kActionBtnRowH, 0);
-    lv_obj_set_flex_flow(btn_row, conflict ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_row(btn_row, kDialogRowGap, 0);
-    lv_obj_set_flex_align(btn_row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(btn_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(btn_row, LV_OBJ_FLAG_CLICKABLE);
-
-    auto make_btn = [&](const char* text, lv_event_cb_t cb) {
-        auto* btn = ScreenCreateSelectableOption(btn_row, text, cb, 0);
-        lv_obj_set_width(btn, conflict ? text_w : kActionBtnW);
-        lv_obj_set_style_pad_all(btn, 0, 0);
-        lv_obj_set_style_min_height(btn, kActionBtnH, 0);
-        lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), UiFont(UiFontRole::Title), 0);
+    lv_obj_t* label = lv_label_create(card);
+    lv_label_set_text(label, title);
+    lv_obj_set_width(label, lv_pct(100));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(label, UiFont(UiFontRole::Title), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    auto option = [&](const char* text, CloudSaveChoice choice) {
+        auto* button = ScreenCreateSelectableOption(card, text, [](lv_event_t* event) {
+            const auto choice = static_cast<CloudSaveChoice>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+            const int index = s_cloud.xfer.pending_index;
+            CloseDialog();
+            StartResourceDownload(index, choice);
+        }, static_cast<int>(choice));
+        lv_obj_set_width(button, text_w);
+        lv_obj_set_style_min_height(button, kActionBtnH, 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(button, 0), UiFont(UiFontRole::Title), 0);
     };
-    if (conflict) {
-        make_btn(LangString_CLOUD_KEEP_BOTH, [](lv_event_t*) {
-            const int index = s_cloud.xfer.pending_index;
-            CloseDialog();
-            StartResourceDownload(index, CloudSaveChoice::kKeepBoth);
-        });
-        make_btn(LangString_CLOUD_REPLACE_FILE, [](lv_event_t*) {
-            const int index = s_cloud.xfer.pending_index;
-            CloseDialog();
-            StartResourceDownload(index, CloudSaveChoice::kReplace);
-        });
-        make_btn(LangString_CLOUD_SKIP_FILE, [](lv_event_t*) {
-            const int index = s_cloud.xfer.pending_index;
-            CloseDialog();
-            StartResourceDownload(index, CloudSaveChoice::kSkip);
-        });
-        make_btn(LangString_COMMON_CANCEL, OnDlProgressCancelClicked);
-        HapticSetZoneEarlyPulseEnabled(false);
-    } else {
-        make_btn(LangString_COMMON_DELETE, Cloud_OnDeleteClicked);
-        make_btn(LangString_COMMON_CANCEL, OnActionCancelClicked);
-    }
-    lv_obj_move_foreground(mask);
+    option(LangString_CLOUD_KEEP_BOTH, CloudSaveChoice::kKeepBoth);
+    option(LangString_CLOUD_REPLACE_FILE, CloudSaveChoice::kReplace);
+    option(LangString_CLOUD_SKIP_FILE, CloudSaveChoice::kSkip);
+    auto* cancel = ScreenCreateSelectableOption(card, LangString_COMMON_CANCEL,
+                                               [](lv_event_t*) { AbortDownloadJobFromUi(); }, 0);
+    lv_obj_set_width(cancel, text_w);
+    lv_obj_set_style_min_height(cancel, kActionBtnH, 0);
+    HapticSetZoneEarlyPulseEnabled(false);
 }
 
 static void CloseDialog() {
@@ -1294,57 +718,7 @@ static void CloseDialog() {
     }
     st.dialogs.dialog_mask = nullptr;
     st.xfer.pending_index = -1;
-    HapticSetZoneEarlyPulseEnabled(!st.xfer.dl_page_open);
-}
-
-static void CloseActionDialog() {
-    auto& st = s_cloud;
-    if (st.dialogs.action_mask != nullptr && ScreenAlive()) {
-        lv_obj_delete(st.dialogs.action_mask);
-    }
-    st.dialogs.action_mask = nullptr;
-    st.xfer.action_index = -1;
-}
-
-static void ShowSaveConflictDialog(int cloud_index) {
-    ShowResourceDialog(cloud_index, true);
-}
-
-static void ScheduleDeleteItems(std::vector<CloudPushResource> items) {
-    auto& state = s_cloud;
-    if (items.empty()) {
-        SetStatusTip(LangString_CLOUD_SELECT_FIRST, true);
-        return;
-    }
-    if (state.request || CloudResourcesBusy()) {
-        SetStatusTip(LangString_CLOUD_PLEASE_WAIT, true);
-        return;
-    }
-    state.request = CloudDeleteResources(std::move(items));
-    if (!state.request) {
-        SetStatusTip(LangString_CLOUD_DELETE_FAIL, true);
-        return;
-    }
-    state.request_generation = state.xfer.op_generation;
-    state.data.delete_busy = true;
-    state.data.multi = false;
-    RefreshFooterMode();
-    SetStatusTip(LangString_CLOUD_PLEASE_WAIT, false);
-    AbortCloudSideHttpForDownload();
-}
-
-static void Cloud_OnDeleteClicked(lv_event_t* /*e*/) {
-    auto& st = s_cloud;
-    const int index = st.xfer.action_index;
-    CloseActionDialog();
-    if (index < 0 || index >= static_cast<int>(st.data.items.size())) {
-        return;
-    }
-    std::vector<CloudPushResource> items;
-    items.push_back(st.data.items[static_cast<size_t>(index)]);
-    ScreenConfirmDelete(st.chrome.screen, [items = std::move(items)]() mutable {
-        ScheduleDeleteItems(std::move(items));
-    });
+    HapticSetZoneEarlyPulseEnabled(true);
 }
 
 static void ShowStorageErrorDialog() {
@@ -1405,274 +779,92 @@ static void ShowStorageErrorDialog() {
 
 static void ScheduleCloudFetch() {
     auto& state = s_cloud;
-    if (!ScreenAlive() || state.data.mode != kCloudModeApp || YunxinBinding::NeedsBinding() ||
-        state.request || state.xfer.download_busy) {
+    if (!ScreenAlive() || state.data.mode != kCloudModeApp || YunxinBinding::NeedsBinding() || state.request) {
         return;
     }
     if (CloudResourcesBusy()) {
         state.data.waiting_net = true;
         return;
     }
-    CancelCloudImageViews();
     state.request = CloudFetchResources();
     state.data.waiting_net = false;
+    state.data.refresh_pending = false;
     state.data.loading = state.request != nullptr;
-    if (!state.request) {
-        state.data.error = LangString_CLOUD_TASK_FAIL;
-        SetStatusTip("", false);
-        RenderListPage();
-        return;
+    state.data.error = state.request ? "" : LangString_CLOUD_TASK_FAIL;
+    if (state.request) {
+        state.request_generation = state.xfer.op_generation;
     }
-    state.request_generation = state.xfer.op_generation;
-    state.data.error.clear();
-    state.data.fetch_done = false;
-    SetStatusTip(LangString_CLOUD_REFRESHING, false);
-    if (state.data.items.empty()) {
-        RenderListPage();
-    } else {
-        ApplyStatusTipUi();
-    }
+    RenderListPage();
 }
 
-static void ApplyCloudFetchResult(CloudResourceRequest& result) {
+static void ApplyCloudFetchResult(CloudResourceRequest& result) try {
     auto& state = s_cloud;
     state.data.loading = false;
     state.data.waiting_net = false;
     if (result.gate.IsCancelled()) {
-        SetStatusTip("", false);
         return;
     }
-    // 先拆除借用图片描述符的控件，再替换列表和缩略图。
-    if (state.chrome.list_body) {
-        lv_obj_clean(state.chrome.list_body);
-    }
-    state.data.thumbs.clear();
-    state.data.cover_cache.clear();
-    state.data.filtered.clear();
-    state.data.selected.clear();
-    ++state.data.thumb_epoch;
-    if (result.failed == 0) {
-        state.data.items = std::move(result.items);
-        state.data.thumbs.resize(state.data.items.size());
-        state.data.cover_cache.resize(state.data.items.size());
-        state.data.error.clear();
-        state.data.page = 0;
-        RebuildFiltered();
-        state.data.covers_loading = !state.data.items.empty();
-        SetStatusTip(state.data.items.empty() ? "" : LangString_CLOUD_LOAD_COVER, false);
-    } else {
-        state.data.items.clear();
-        state.data.covers_loading = false;
-        state.data.error = result.error[0] ? result.error : LangString_CLOUD_SYNC_FAIL;
-        SetStatusTip("", false);
-    }
+    state.downloads.Reset(result.items.size());
+    state.data.items = std::move(result.items);
+    state.data.page = 0;
+    state.data.error = result.failed ? (result.error[0] ? result.error : LangString_CLOUD_SYNC_FAIL) : "";
     state.data.fetch_done = true;
-    ExitMultiModeEx(false, false);
-    SyncSelectedSize();
+    RebuildFiltered();
     RenderListPage();
-    if (state.data.covers_loading) {
-        ScheduleCoverThumbFill();
-    }
-}
-
-static void CancelCloudImageViews() {
-    auto& state = s_cloud;
-    CloudCancelImages(state.covers_request);
-    s_preview.CancelPending();
-    state.covers_request.reset();
-    state.data.covers_loading = false;
-}
-
-static void ScheduleCoverThumbFill() try {
-    auto& state = s_cloud;
-    if (!ScreenAlive() || state.data.mode != kCloudModeApp || state.data.items.empty() || state.covers_request ||
-        CloudDlTasksActive() || SyncBusy()) {
-        return;
-    }
-    state.data.thumbs.resize(state.data.items.size());
-    state.data.cover_cache.resize(state.data.items.size());
-    std::vector<CloudImageItem> items;
-    for (size_t i = 0; i < state.data.items.size(); ++i) {
-        if (state.data.thumbs[i] || !state.data.items[i].HasCoverThumb()) {
-            continue;
-        }
-        CloudImageItem item;
-        item.index = static_cast<int>(i);
-        item.url = state.data.items[i].CoverThumbUrl();
-        item.cache = state.data.cover_cache[i];
-        item.width = kThumbDecodeW;
-        item.height = kThumbDecodeH;
-        item.binary = true;
-        items.push_back(std::move(item));
-    }
-    if (items.empty()) {
-        if (state.data.covers_loading) {
-            state.data.covers_loading = false;
-            SetStatusTip(LangString_CLOUD_REFRESHED, true);
-            RenderListPage();
-        }
-        return;
-    }
-    state.covers_request = CloudLoadImages(std::move(items));
-    state.covers_generation = state.data.thumb_epoch;
-    if (!state.covers_request) {
-        state.data.covers_loading = false;
-        SetStatusTip(LangString_CLOUD_COVER_FAIL, true);
-        RenderListPage();
-    }
+    StartNextCloudDownload();
 } catch (const std::bad_alloc&) {
-    ESP_LOGE(TAG, "operation=covers stage=submit result=no_memory");
-    s_cloud.data.covers_loading = false;
-    SetStatusTip(LangString_CLOUD_COVER_FAIL, true);
+    auto& state = s_cloud;
+    state.downloads.Reset(0);
+    state.data.items.clear();
+    state.data.filtered.clear();
+    state.data.error = LangString_COMMON_MEMORY_RETRY;
+    ESP_LOGE(TAG, "operation=fetch stage=queue result=no_memory");
     RenderListPage();
-}
-
-static void PollCloudImages() {
-    auto& state = s_cloud;
-    if (state.covers_request && state.covers_request->completed.load(std::memory_order_acquire)) {
-        const auto request = std::move(state.covers_request);
-        if (state.covers_generation == state.data.thumb_epoch && !request->gate.IsCancelled()) {
-            for (auto& item : request->items) {
-                if (item.index < 0 || item.index >= static_cast<int>(state.data.thumbs.size())) {
-                    continue;
-                }
-                state.data.cover_cache[item.index] = std::move(item.cache);
-                if (item.image && !item.image->empty()) {
-                    state.data.thumbs[item.index] = std::move(item.image);
-                }
-            }
-            state.data.covers_loading = false;
-            SetStatusTip(LangString_CLOUD_REFRESHED, true);
-            RenderListPage();
-        }
-    }
-    s_preview.Poll();
-}
-
-static void CloudRevealAfterWhite() {
-    EpdCancelPageTurn();
-    EpdRequestScreenChange();
-    if (s_cloud.chrome.screen != nullptr) {
-        lv_obj_invalidate(s_cloud.chrome.screen);
-    }
-}
-
-static void ShowWallpaperPreviewMode(bool preview) {
-    auto& st = s_cloud;
-    if (!preview) {
-        s_preview.Close();
-    }
-    if (st.chrome.main_body != nullptr) {
-        if (preview) {
-            lv_obj_add_flag(st.chrome.main_body, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_clear_flag(st.chrome.main_body, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (st.chrome.page_lbl != nullptr) {
-        if (preview) {
-            lv_obj_add_flag(st.chrome.page_lbl, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_clear_flag(st.chrome.page_lbl, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    // 离开详情时请求清白过渡，避免灰阶图像残留。
-    if (!preview) {
-        CloudRevealAfterWhite();
-    }
-}
-
-static void CloseWallpaperPreview() {
-    ShowWallpaperPreviewMode(false);
-    RenderListPage();
-}
-
-static void OpenWallpaperPreview(int index) {
-    auto& state = s_cloud;
-    if (index < 0 || index >= static_cast<int>(state.data.items.size()) ||
-        state.dialogs.dialog_mask || state.dialogs.action_mask) {
-        return;
-    }
-    auto cache = index < static_cast<int>(state.data.cover_cache.size()) ? state.data.cover_cache[index] : nullptr;
-    if (s_preview.Open(index, state.data.items[index], std::move(cache), CloudDlTasksActive())) {
-        ShowWallpaperPreviewMode(true);
-        CloudRevealAfterWhite();
-    } else {
-        ShowWallpaperPreviewMode(false);
-        RenderListPage();
-    }
-}
-
-static void StartWallpaperDownload(int index) {
-    auto& state = s_cloud;
-    if (SyncBusy() || CloudDlTasksActive()) {
-        SetStatusTip(LangString_CLOUD_PLEASE_WAIT, true);
-        return;
-    }
-    if (s_preview.IsOpen()) {
-        ShowWallpaperPreviewMode(false);
-    }
-    StartResourceDownload(index);
 }
 
 static void AbortDownloadJobFromUi() {
     auto& state = s_cloud;
-    if (!state.request || state.request->operation != CloudResourceOperation::Download) {
+    const int current = state.downloads.Current();
+    if (current < 0 || !state.request) {
         return;
     }
+    state.downloads.Cancel(current);
     CloudCancelResourceRequest(state.request);
     CloseDialog();
-    if (state.xfer.dl_title_lbl) {
-        lv_label_set_text(state.xfer.dl_title_lbl, LangString_CLOUD_CANCELLING);
-    }
+    RefreshDownloadRows();
 }
 
-static bool CloudDlTasksActive() {
-    const auto& state = s_cloud;
-    return state.xfer.download_busy || state.data.batch_busy || state.data.delete_busy ||
-           state.xfer.pending_index >= 0 || CloudResourcesBusy();
-}
-
-static void AbortCloudSideHttpForDownload() {
-    CancelCloudImageViews();
-    ++s_cloud.data.thumb_epoch;
-    s_preview.PauseForTransfer();
-}
-
-static void ResumeCloudSideHttpAfterDl() {
-    if (!ScreenAlive() || CloudDlTasksActive()) {
+static void StartNextCloudDownload() try {
+    auto& state = s_cloud;
+    if (!ScreenAlive() || state.data.mode != kCloudModeApp || state.request || state.data.refresh_pending ||
+        SyncBusy() || CloudResourcesBusy()) {
         return;
     }
-    ScheduleCoverThumbFill();
-    s_preview.Resume();
-}
-
-static void SubmitDownloads(std::vector<CloudDownloadItem> items, CloudSaveChoice choice) {
-    auto& state = s_cloud;
-    state.request = CloudDownloadResources(std::move(items), choice);
+    const int index = state.downloads.StartNext();
+    if (index < 0) {
+        return;
+    }
+    // 同步失败的文件已经落盘，只补与下载回执相同的远端删除操作。
+    state.request = state.downloads.Entry(index).saved ? CloudAcknowledgeResource(state.data.items[index])
+                                                      : CloudDownloadResource(state.data.items[index]);
     if (!state.request) {
-        SetStatusTip(LangString_CLOUD_TASK_FAIL, true);
+        state.downloads.Finish(false, false, LangString_CLOUD_TASK_FAIL);
+        RenderListPage();
         return;
     }
     state.request_generation = state.xfer.op_generation;
-    state.shown_download_index = SIZE_MAX;
+    state.painted_percent = -1;
+    state.painted_stage = CloudResourceStage::Queued;
     state.download_painted_us = 0;
-    state.data.multi = false;
-    state.data.batch_busy = state.request->inputs.size() > 1;
-    state.xfer.download_busy = true;
-    state.xfer.dl_job_total = static_cast<int>(state.request->inputs.size());
-    state.xfer.dl_job_done = 0;
-    SetStatusTip("", false);
-    RefreshFooterMode();
-    AbortCloudSideHttpForDownload();
-    ShowDlProgressPage();
+    RefreshDownloadRows();
+} catch (const std::bad_alloc&) {
+    s_cloud.downloads.Finish(false, false, LangString_COMMON_MEMORY_RETRY);
+    ESP_LOGE(TAG, "operation=download stage=submit result=no_memory");
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
 }
 
 static void StartResourceDownload(int index, CloudSaveChoice choice) try {
     auto& state = s_cloud;
-    if (!ScreenAlive()) {
-        return;
-    }
     if (state.request && state.request->operation == CloudResourceOperation::Download &&
         state.request->stage.load(std::memory_order_acquire) == CloudResourceStage::Conflict) {
         if (!CloudResolveSaveConflict(state.request, choice)) {
@@ -1680,147 +872,81 @@ static void StartResourceDownload(int index, CloudSaveChoice choice) try {
         }
         return;
     }
-    if (state.request || CloudResourcesBusy() || index < 0 || index >= static_cast<int>(state.data.items.size())) {
-        SetStatusTip(LangString_CLOUD_PLEASE_WAIT, true);
+    if (index < 0 || index >= static_cast<int>(state.data.items.size()) || SyncBusy() || state.data.refresh_pending) {
         return;
     }
-    CloudDownloadItem item;
-    item.resource = state.data.items[index];
-    if (index < static_cast<int>(state.data.cover_cache.size())) {
-        item.cover = state.data.cover_cache[index];
+    if (state.downloads.Enqueue(index)) {
+        StartNextCloudDownload();
+        RefreshDownloadRows();
     }
-    std::vector<CloudDownloadItem> items;
-    items.push_back(std::move(item));
-    SubmitDownloads(std::move(items), choice);
 } catch (const std::bad_alloc&) {
-    ESP_LOGE(TAG, "operation=download stage=submit result=no_memory");
-    SetStatusTip(LangString_COMMON_MEMORY_RETRY, true);
+    ESP_LOGE(TAG, "operation=download stage=enqueue result=no_memory");
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
 }
 
-static void StartSelectedResourceDownloads() try {
+static void Cloud_OnDownloadClicked(lv_event_t* e) {
     auto& state = s_cloud;
-    if (state.request || CloudResourcesBusy()) {
+    const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(lv_event_get_current_target_obj(e))));
+    if (SyncBusy() || state.data.refresh_pending || state.dialogs.dialog_mask) {
         return;
     }
-    SyncSelectedSize();
-    std::vector<CloudDownloadItem> items;
-    for (size_t i = 0; i < state.data.items.size() && i < state.data.selected.size(); ++i) {
-        if (!state.data.selected[i]) {
-            continue;
+    const auto status = state.downloads.Entry(index).state;
+    if (status == CloudDownloadState::Downloading) {
+        const auto stage = state.request ? state.request->stage.load(std::memory_order_acquire)
+                                         : CloudResourceStage::Queued;
+        if (stage == CloudResourceStage::Processing || stage == CloudResourceStage::Syncing ||
+            state.downloads.Entry(index).saved) {
+            return;
+        } else {
+            AbortDownloadJobFromUi();
         }
-        items.push_back({state.data.items[i], i < state.data.cover_cache.size() ? state.data.cover_cache[i] : nullptr});
+    } else if (status == CloudDownloadState::Waiting) {
+        state.downloads.Cancel(index);
+        RefreshDownloadRows();
+    } else {
+        StartResourceDownload(index);
     }
-    if (items.empty()) {
-        SetStatusTip(LangString_CLOUD_SELECT_FIRST, true);
-        return;
-    }
-    SubmitDownloads(std::move(items), CloudSaveChoice::kAsk);
-} catch (const std::bad_alloc&) {
-    ESP_LOGE(TAG, "operation=download_batch stage=submit result=no_memory");
-    SetStatusTip(LangString_COMMON_MEMORY_RETRY, true);
 }
 
 static void RefreshCloudDownload() {
     auto& state = s_cloud;
     const auto& request = state.request;
-    if (!request || request->operation != CloudResourceOperation::Download) {
+    if (!request || state.downloads.Current() < 0) {
         return;
     }
     const auto stage = request->stage.load(std::memory_order_acquire);
-    const size_t current = request->current.load(std::memory_order_acquire);
-    if (current < request->inputs.size() && state.shown_download_index != current) {
-        state.shown_download_index = current;
-        const auto& resource = request->inputs[current].resource;
-        if (state.xfer.dl_title_lbl) {
-            const auto shown = ScreenEllipsizeText(resource.name, UiFont(UiFontRole::Large), LV_HOR_RES - 80);
-            lv_label_set_text_fmt(state.xfer.dl_title_lbl, LangString_CLOUD_SAVING_NAME_FMT, shown.c_str());
-        }
-    }
-    state.xfer.dl_job_done = request->succeeded.load(std::memory_order_acquire);
-    state.xfer.dl_job_total = static_cast<int>(request->inputs.size()) - request->skipped.load(std::memory_order_acquire);
     const int percent = request->percent.load(std::memory_order_acquire);
     const int64_t now = esp_timer_get_time();
-    if (state.download_painted_us == 0 || now - state.download_painted_us >= kDlProgUiIntervalUs ||
-        (percent >= 99 && percent != state.xfer.dl_shown_percent)) {
+    if (stage != state.painted_stage || state.painted_percent < 0 ||
+        (percent != state.painted_percent && (percent >= 100 || now - state.download_painted_us >= kDlProgUiIntervalUs))) {
         state.download_painted_us = now;
-        RefreshDlProgressPage(percent);
+        state.painted_percent = percent;
+        state.painted_stage = stage;
+        RefreshDownloadRows();
     }
-    if (stage == CloudResourceStage::Conflict && !state.dialogs.dialog_mask && current < request->inputs.size()) {
-        const int index = FindItemIndexByTaskId(request->inputs[current].resource.task_id.c_str());
-        if (index >= 0) {
-            ShowSaveConflictDialog(index);
-        }
+    if (stage == CloudResourceStage::Conflict && !state.dialogs.dialog_mask) {
+        ShowSaveConflictDialog(state.downloads.Current());
     }
 }
 
-static int FindItemIndexByTaskId(const char* key) {
-    if (key == nullptr || key[0] == '\0') {
-        return -1;
-    }
-    auto& st = s_cloud;
-    for (int i = 0; i < static_cast<int>(st.data.items.size()); ++i) {
-        if (st.data.items[static_cast<size_t>(i)].task_id == key) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-static void EraseItemAt(int idx) {
-    auto& st = s_cloud;
-    if (idx < 0 || idx >= static_cast<int>(st.data.items.size())) {
-        return;
-    }
-    // 释放 RasterImage 前先清掉仍挂着 dsc 的缩略图，避免刷屏 LoadProhibited
-    if (lv_obj_t* row = FindListRow(idx)) {
-        if (lv_obj_t* thumb_box = FindRowChildBySize(row, kThumbW, kThumbH)) {
-            lv_obj_clean(thumb_box);
-        }
-    }
-    st.data.items.erase(st.data.items.begin() + idx);
-    if (idx < static_cast<int>(st.data.thumbs.size())) {
-        st.data.thumbs.erase(st.data.thumbs.begin() + idx);
-    }
-    if (idx < static_cast<int>(st.data.cover_cache.size())) {
-        st.data.cover_cache.erase(st.data.cover_cache.begin() + idx);
-    }
-    if (idx < static_cast<int>(st.data.selected.size())) {
-        st.data.selected.erase(st.data.selected.begin() + idx);
-    }
-    s_preview.OnItemErased(idx);
-    RebuildFiltered();
-    ClampPage();
-}
-
-static void ApplyCloudDownloadResult(const CloudResourceRequest& result) {
+static void ApplyCloudDownloadResult(const CloudResourceRequest& result) try {
     auto& state = s_cloud;
-    if (state.chrome.list_body) {
-        lv_obj_clean(state.chrome.list_body);
+    const bool saved = result.outcome == CloudResourceOutcome::Saved ||
+                       result.outcome == CloudResourceOutcome::Acknowledged;
+    const bool acknowledged = result.outcome == CloudResourceOutcome::Acknowledged;
+    if (result.outcome == CloudResourceOutcome::Skipped) {
+        state.downloads.Cancel(state.downloads.Current());
     }
-    bool unacknowledged = false;
-    for (size_t i = 0; i < result.inputs.size(); ++i) {
-        if (result.outcomes[i] == CloudResourceOutcome::Acknowledged) {
-            EraseItemAt(FindItemIndexByTaskId(result.inputs[i].resource.task_id.c_str()));
-        } else if (result.outcomes[i] == CloudResourceOutcome::Saved) {
-            unacknowledged = true;
-        }
-    }
-    state.xfer.download_busy = false;
-    state.data.batch_busy = false;
+    const char* error = result.failed ? (result.error[0] ? result.error : LangString_CLOUD_DOWNLOAD_FAIL) : "";
+    state.downloads.Finish(saved, acknowledged, error);
     CloseDialog();
-    HideDlProgressPage();
-    ExitMultiModeEx(false, false);
-    if (result.failed) {
-        SetStatusTip(result.error[0] ? result.error : LangString_CLOUD_SAVE_FAIL, true);
-    } else if (result.gate.IsCancelled()) {
-        SetStatusTip(LangString_CLOUD_CANCELLED, true);
-    } else if (unacknowledged) {
-        SetStatusTip(LangString_CLOUD_SAVED_SYNC_FAIL, true);
-    } else {
-        SetStatusTip("", false);
-    }
     RenderListPage();
-    ResumeCloudSideHttpAfterDl();
+    StartNextCloudDownload();
+} catch (const std::bad_alloc&) {
+    CloseDialog();
+    ESP_LOGE(TAG, "operation=download stage=apply_result result=no_memory");
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+    RenderListPage();
 }
 
 static int CloudSyncRowHeight() {
@@ -1831,14 +957,8 @@ static int CloudSyncRowHeight() {
 static bool ShowBindingPanel();
 
 static void ScheduleUserCloudSync() {
-    if (ShowBindingPanel()) {
-        return;
-    }
     auto& st = s_cloud;
-    if (s_preview.IsOpen()) {
-        return;
-    }
-    if (st.xfer.download_busy || SyncBusy()) {
+    if (ShowBindingPanel()) {
         return;
     }
     if (Board::GetInstance().IsWifiConfigMode()) {
@@ -1846,8 +966,12 @@ static void ScheduleUserCloudSync() {
         RenderListPage();
         return;
     }
+    st.downloads.Stop();
+    st.data.refresh_pending = true;
     st.data.fetch_done = false;
-    ScheduleCloudFetch();
+    CloudCancelResourceRequest(st.request);
+    CloseDialog();
+    RenderListPage();
 }
 
 static void ShowObj(lv_obj_t* obj, bool on) {
@@ -2030,7 +1154,6 @@ static void PollCloudTransferSession() {
         ScheduleUserCloudSync();
     } else {
         RenderListPage();
-        ScheduleCoverThumbFill();
     }
 }
 
@@ -2072,7 +1195,8 @@ static void EnterCloudMode(int mode) {
     auto& st = s_cloud;
     const int prev = st.data.mode;
     if (prev != mode && prev == kCloudModeApp) {
-        RequestStopTransfer("mode_change");
+        RequestStopTransfer();
+        st.data.fetch_done = false;
     }
     if (prev == kCloudModeWifi) {
         NetworkScreen::CloseTransfer();
@@ -2121,9 +1245,8 @@ static void OnTabClicked(lv_event_t* e) {
         return;
     }
     auto& st = s_cloud;
-    // Tab 仅本地筛选；下载进度页打开时不可切
-    if (st.xfer.dl_page_open || s_preview.IsOpen() || st.dialogs.dialog_mask != nullptr ||
-        st.dialogs.action_mask != nullptr) {
+    // 冲突弹窗处理完成后再切换传输方式
+    if (st.dialogs.dialog_mask != nullptr) {
         return;
     }
     const int tab = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
@@ -2138,8 +1261,7 @@ static void OnFilterClicked(lv_event_t* e) {
         return;
     }
     auto& st = s_cloud;
-    if (st.data.mode != kCloudModeApp || st.xfer.dl_page_open || s_preview.IsOpen() || st.dialogs.dialog_mask != nullptr ||
-        st.dialogs.action_mask != nullptr) {
+    if (st.data.mode != kCloudModeApp || st.dialogs.dialog_mask != nullptr) {
         return;
     }
     const int tab = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
@@ -2179,17 +1301,12 @@ static void OnSyncClicked(lv_event_t* e) {
         return;
     }
     auto& st = s_cloud;
-    if (s_preview.IsOpen() || st.data.multi) {
-        return;
-    }
-    if (st.xfer.download_busy || st.data.batch_busy || st.data.delete_busy || SyncBusy() ||
-        CloudResourcesBusy()) {
-        SetStatusTip(LangString_CLOUD_PLEASE_WAIT, true);
+    if (st.data.refresh_pending || SyncBusy()) {
         return;
     }
     const int64_t now = esp_timer_get_time();
     if (s_last_user_sync_us != 0 && (now - s_last_user_sync_us) < kSyncThrottleUs) {
-        SetStatusTip(LangString_CLOUD_PLEASE_WAIT, true);
+        ScreenShowToast(LangString_CLOUD_PLEASE_WAIT);
         return;
     }
     s_last_user_sync_us = now;
@@ -2213,7 +1330,6 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     lv_obj_set_style_pad_row(body, kRowGap, 0);
     Cloud_DisableScroll(body);
     lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
-    st.chrome.main_body = body;
 
     lv_obj_t* tab_row = lv_obj_create(body);
     lv_obj_remove_style_all(tab_row);
@@ -2241,7 +1357,8 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     st.chrome.header_row = header_row;
     lv_obj_remove_style_all(header_row);
     lv_obj_set_width(header_row, Cloud_ContentWidth());
-    lv_obj_set_height(header_row, std::max<int>(kHeaderH, UiFont(UiFontRole::TitleEmphasis)->line_height));
+    lv_obj_set_height(header_row, std::max<int>({kHeaderH, UiFont(UiFontRole::TitleEmphasis)->line_height,
+                                              2 * UiFont(UiFontRole::Caption)->line_height + UiSy(4)}));
     lv_obj_set_style_bg_opa(header_row, LV_OPA_TRANSP, 0);
     lv_obj_set_flex_flow(header_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(header_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -2274,8 +1391,11 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
 
     st.chrome.status_lbl = lv_label_create(header_row);
     lv_label_set_text(st.chrome.status_lbl, "");
-    lv_obj_set_style_pad_left(st.chrome.status_lbl, kStatusGap, 0);
-    lv_obj_set_style_text_font(st.chrome.status_lbl, UiFont(), 0);
+    lv_obj_set_width(st.chrome.status_lbl, 0);
+    lv_label_set_long_mode(st.chrome.status_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_flex_grow(st.chrome.status_lbl, 1);
+    lv_obj_set_style_text_align(st.chrome.status_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_font(st.chrome.status_lbl, UiFont(UiFontRole::Caption), 0);
     lv_obj_set_style_text_color(st.chrome.status_lbl, UiColorForeground(), 0);
     lv_obj_clear_flag(st.chrome.status_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(st.chrome.status_lbl, LV_OBJ_FLAG_HIDDEN);
@@ -2361,20 +1481,20 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     lv_obj_clear_flag(footer, LV_OBJ_FLAG_CLICKABLE);
     st.chrome.footer = footer;
 
-    // 分割线 + 居中「刷新」下划线（多选时隐藏，换 multi_bar）
-    st.chrome.sync_btn = lv_obj_create(footer);
-    lv_obj_remove_style_all(st.chrome.sync_btn);
-    lv_obj_set_width(st.chrome.sync_btn, lv_pct(100));
-    lv_obj_set_height(st.chrome.sync_btn, lv_pct(100));
-    lv_obj_set_style_bg_opa(st.chrome.sync_btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(st.chrome.sync_btn, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(st.chrome.sync_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    Cloud_DisableScroll(st.chrome.sync_btn);
-    lv_obj_add_flag(st.chrome.sync_btn, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(st.chrome.sync_btn);
-    lv_obj_add_event_cb(st.chrome.sync_btn, OnSyncClicked, LV_EVENT_CLICKED, nullptr);
+    // 分割线与居中的刷新入口
+    lv_obj_t* sync_btn = lv_obj_create(footer);
+    lv_obj_remove_style_all(sync_btn);
+    lv_obj_set_width(sync_btn, lv_pct(100));
+    lv_obj_set_height(sync_btn, lv_pct(100));
+    lv_obj_set_style_bg_opa(sync_btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_flex_flow(sync_btn, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(sync_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    Cloud_DisableScroll(sync_btn);
+    lv_obj_add_flag(sync_btn, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(sync_btn);
+    lv_obj_add_event_cb(sync_btn, OnSyncClicked, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t* sync_text = lv_obj_create(st.chrome.sync_btn);
+    lv_obj_t* sync_text = lv_obj_create(sync_btn);
     lv_obj_remove_style_all(sync_text);
     lv_obj_set_size(sync_text, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_border_side(sync_text, LV_BORDER_SIDE_BOTTOM, 0);
@@ -2386,76 +1506,11 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     Cloud_DisableScroll(sync_text);
     lv_obj_clear_flag(sync_text, LV_OBJ_FLAG_CLICKABLE);
 
-    st.chrome.sync_lbl = lv_label_create(sync_text);
-    lv_label_set_text(st.chrome.sync_lbl, LangString_CLOUD_REFRESH);
-    lv_obj_set_style_text_font(st.chrome.sync_lbl, UiFont(), 0);
-    lv_obj_set_style_text_color(st.chrome.sync_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(st.chrome.sync_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    st.chrome.multi_bar = lv_obj_create(footer);
-    lv_obj_remove_style_all(st.chrome.multi_bar);
-    lv_obj_set_width(st.chrome.multi_bar, lv_pct(100));
-    lv_obj_set_height(st.chrome.multi_bar, lv_pct(100));
-    lv_obj_set_style_bg_opa(st.chrome.multi_bar, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(st.chrome.multi_bar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(st.chrome.multi_bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(st.chrome.multi_bar, kMultiBarGap, 0);
-    Cloud_DisableScroll(st.chrome.multi_bar);
-    lv_obj_clear_flag(st.chrome.multi_bar, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(st.chrome.multi_bar, LV_OBJ_FLAG_HIDDEN);
-
-    // 与「刷新」同款：下划线文字；多项间居中「·」
-    auto make_multi_action = [](lv_obj_t* parent, const char* text, lv_event_cb_t cb) {
-        lv_obj_t* btn = lv_obj_create(parent);
-        lv_obj_remove_style_all(btn);
-        lv_obj_set_height(btn, lv_pct(100));
-        lv_obj_set_width(btn, LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_pad_hor(btn, kMultiActionPadHor, 0);
-        lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        Cloud_DisableScroll(btn);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-        HapticAttachClick(btn);
-        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, nullptr);
-
-        lv_obj_t* text_wrap = lv_obj_create(btn);
-        lv_obj_remove_style_all(text_wrap);
-        lv_obj_set_size(text_wrap, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_style_border_side(text_wrap, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_width(text_wrap, kSyncUnderlineH, 0);
-        lv_obj_set_style_border_color(text_wrap, UiColorForeground(), 0);
-        lv_obj_set_style_pad_bottom(text_wrap, kSyncUnderlinePadBottom, 0);
-        lv_obj_set_style_pad_hor(text_wrap, kSyncUnderlinePadHor, 0);
-        lv_obj_set_style_bg_opa(text_wrap, LV_OPA_TRANSP, 0);
-        Cloud_DisableScroll(text_wrap);
-        lv_obj_clear_flag(text_wrap, LV_OBJ_FLAG_CLICKABLE);
-
-        lv_obj_t* lbl = lv_label_create(text_wrap);
-        lv_label_set_text(lbl, text);
-        lv_obj_set_style_text_font(lbl, UiFont(), 0);
-        lv_obj_set_style_text_color(lbl, UiColorForeground(), 0);
-        lv_obj_clear_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
-        return btn;
-    };
-    auto make_multi_dot = [](lv_obj_t* parent) {
-        lv_obj_t* dot = lv_obj_create(parent);
-        lv_obj_remove_style_all(dot);
-        lv_obj_set_size(dot, kMultiDotSize, kMultiDotSize);
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, UiColorForeground(), 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        Cloud_DisableScroll(dot);
-        lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
-        return dot;
-    };
-    make_multi_action(st.chrome.multi_bar, LangString_COMMON_CANCEL, OnMultiCancel);
-    make_multi_dot(st.chrome.multi_bar);
-    make_multi_action(st.chrome.multi_bar, LangString_COMMON_SELECT_ALL, OnMultiSelectAll);
-    make_multi_dot(st.chrome.multi_bar);
-    make_multi_action(st.chrome.multi_bar, LangString_COMMON_DELETE, OnMultiDelete);
-    make_multi_dot(st.chrome.multi_bar);
-    make_multi_action(st.chrome.multi_bar, LangString_CLOUD_SAVE, OnMultiSave);
+    lv_obj_t* sync_lbl = lv_label_create(sync_text);
+    lv_label_set_text(sync_lbl, LangString_CLOUD_REFRESH);
+    lv_obj_set_style_text_font(sync_lbl, UiFont(), 0);
+    lv_obj_set_style_text_color(sync_lbl, UiColorForeground(), 0);
+    lv_obj_clear_flag(sync_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     // 页码贴底，对齐壁纸页
     st.chrome.page_lbl = lv_label_create(scr);
@@ -2563,48 +1618,52 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     lv_obj_add_flag(usb_panel, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_update_layout(scr);
-    st.data.page_size =
-        std::max<int>(1, (lv_obj_get_content_height(list_body) + UiSy(4)) / (CloudRowHeight() + UiSy(4)));
 }
 
 static UiPageLifecycle s_page;
 
 static void CancelCloudRequest() {
     auto& state = s_cloud;
+    state.downloads.Stop();
     CloudCancelResourceRequest(state.request);
     state.request.reset();
+    state.downloads.Finish(false, false, "");
     state.data.waiting_net = false;
     state.data.loading = false;
-    CancelCloudImageViews();
+    state.data.refresh_pending = false;
 }
 
 static void PollCloudPage() {
     auto& state = s_cloud;
     PollCloudTransferSession();
-    PollCloudImages();
     if (ApTransferNeedsStorageRestart()) {
         ShowStorageErrorDialog();
     }
-    if (!state.request) {
-        if (state.data.waiting_net && !CloudResourcesBusy()) {
+    if (state.request) {
+        if (!state.request->completed.load(std::memory_order_acquire)) {
+            RefreshCloudDownload();
+            return;
+        }
+        const auto request = std::move(state.request);
+        if (OpStillValid(state.request_generation)) {
+            if (state.downloads.Current() >= 0) {
+                ApplyCloudDownloadResult(*request);
+            } else if (request->operation == CloudResourceOperation::Fetch) {
+                if (!state.data.refresh_pending) {
+                    ApplyCloudFetchResult(*request);
+                }
+            }
+        }
+    }
+    if (state.data.refresh_pending || state.data.waiting_net) {
+        if (!CloudResourcesBusy()) {
+            state.downloads.Reset(0);
+            state.data.items.clear();
+            state.data.filtered.clear();
             ScheduleCloudFetch();
         }
-        return;
-    }
-    if (!state.request->completed.load(std::memory_order_acquire)) {
-        RefreshCloudDownload();
-        return;
-    }
-    const auto request = std::move(state.request);
-    if (!OpStillValid(state.request_generation)) {
-        return;
-    }
-    if (request->operation == CloudResourceOperation::Fetch) {
-        ApplyCloudFetchResult(*request);
-    } else if (request->operation == CloudResourceOperation::Delete) {
-        ApplyCloudDeleteResult(*request);
     } else {
-        ApplyCloudDownloadResult(*request);
+        StartNextCloudDownload();
     }
 }
 
@@ -2614,61 +1673,23 @@ static void InvalidateSession() {
     if (st.chrome.list_body) {
         lv_obj_clean(st.chrome.list_body);
     }
-    s_preview.Reset();
     NetworkScreen::CloseTransfer();
     CloudRadioAbandon();
     CloudUsbPanelReset();
-    CancelStatusClearTimer();
     ++st.xfer.op_generation;
-    ++st.data.thumb_epoch;
-    st.data.thumbs.clear();
+    st.downloads.Reset(0);
+    st.data.items.clear();
     st.data.filtered.clear();
-    st.data.selected.clear();
-    st.data.cover_cache.clear();
-    st.data.status_text[0] = '\0';
-    st.data.multi = false;
-    st.data.batch_busy = false;
-    st.data.delete_busy = false;
-    st.data.suppress_row_click_until_us = 0;
-    st.data.suppress_row_click_idx = -1;
-    st.data.loading = false;
-    st.data.waiting_net = false;
-    st.data.covers_loading = false;
-    st.xfer.download_busy = false;
-    st.xfer.dl_job_total = 0;
-    st.xfer.dl_job_done = 0;
     CloseDialog();
-    HideDlProgressPage();
-    st.xfer.pending_index = -1;
-    st.xfer.action_index = -1;
 }
 
-static void ApplyStopTransferUi() {
-    auto& st = s_cloud;
-    const bool was_busy = st.xfer.download_busy || st.data.batch_busy || st.data.delete_busy || st.xfer.dl_page_open ||
-                          st.xfer.pending_index >= 0;
-    if (was_busy) {
-        ++st.xfer.op_generation;
-    }
-    st.xfer.download_busy = false;
-    st.data.batch_busy = false;
-    st.data.delete_busy = false;
-    st.xfer.dl_job_total = 0;
-    st.xfer.dl_job_done = 0;
-    CloseDialog();
-    HideDlProgressPage();
-    if (!ScreenAlive() || !was_busy) {
-        return;
-    }
-    if (s_preview.IsOpen()) {
-        return;
-    }
-    RenderListPage();
-}
-
-static void RequestStopTransfer(const char* /*why*/) {
+static void RequestStopTransfer() {
     CancelCloudRequest();
-    ApplyStopTransferUi();
+    ++s_cloud.xfer.op_generation;
+    CloseDialog();
+    if (ScreenAlive()) {
+        RenderListPage();
+    }
 }
 
 static bool Cloud_OnVkKey(const char* key) {
@@ -2683,7 +1704,7 @@ static bool Cloud_OnVkKey(const char* key) {
             return true;
         }
         if (home || std::strcmp(key, "vk_prev") == 0) {
-            RequestStopTransfer(home ? "wifi_vk_home" : "wifi_vk_prev");
+            RequestStopTransfer();
             ScreenLvAsync([](void*) {
                 if (ScreenAlive()) {
                     ScreenNavigateBack();
@@ -2698,25 +1719,8 @@ static bool Cloud_OnVkKey(const char* key) {
         }
         return true;
     }
-    if (st.xfer.dl_page_open) {
-        if (home || std::strcmp(key, "vk_prev") == 0) {
-            ScreenLvAsync([](void*) { AbortDownloadJobFromUi(); });
-            return true;
-        }
-        return true;
-    }
-    if (s_preview.IsOpen()) {
-        if (home || std::strcmp(key, "vk_prev") == 0) {
-            ScreenLvAsync([](void*) { CloseWallpaperPreview(); });
-            return true;
-        }
-        if (std::strcmp(key, "vk_next") == 0) {
-            return true;
-        }
-        return true;
-    }
     if (home) {
-        RequestStopTransfer("vk_home");
+        RequestStopTransfer();
         ScreenNavigateBack();
         return true;
     }
@@ -2728,18 +1732,7 @@ static bool Cloud_OnVkKey(const char* key) {
             RequestCloudRender();
             return true;
         }
-        if (st.data.multi) {
-            if (st.data.batch_busy || st.xfer.download_busy || st.data.delete_busy) {
-                return true;
-            }
-            ScreenLvAsync([](void*) {
-                if (ScreenAlive()) {
-                    ExitMultiMode(true);
-                }
-            });
-            return true;
-        }
-        RequestStopTransfer("vk_prev");
+        RequestStopTransfer();
         ScreenLvAsync([](void*) {
             if (!ScreenAlive()) {
                 return;
@@ -2767,7 +1760,7 @@ static bool Cloud_OnVkKey(const char* key) {
 static bool CloudPageRepeatStep(int page_delta) {
     auto& st = s_cloud;
     // 翻页看已有列表，不依赖 SyncBusy；等网中空列表 PageCount=1 自然不动
-    if (page_delta == 0 || s_preview.IsOpen() || st.dialogs.dialog_mask != nullptr || st.dialogs.action_mask != nullptr) {
+    if (page_delta == 0 || st.dialogs.dialog_mask != nullptr) {
         return false;
     }
     const int last = std::max(0, PageCount() - 1);
@@ -2787,7 +1780,7 @@ static bool CloudPageRepeatStep(int page_delta) {
 
 static bool Cloud_OnPageKey(const char* key, bool long_press) {
     auto& st = s_cloud;
-    if (st.data.mode != kCloudModeApp || s_preview.IsOpen() || st.xfer.pending_index >= 0 || st.xfer.dl_page_open) {
+    if (st.data.mode != kCloudModeApp || st.xfer.pending_index >= 0) {
         return false;
     }
     if (long_press) {
@@ -2816,19 +1809,13 @@ static void Cloud_OnScreenDeleted(lv_event_t* e) {
     }
 
     ScreenPaintCoalesceReset(&s_cloud_paint);
-    ScreenPaintCoalesceReset(&s_cloud_check_paint);
     InvalidateSession();
     if (auto* disp = Board::GetInstance().GetDisplay()) {
         disp->SetIdleStatusMode(IdleStatusMode::kClock);
     }
-    s_preview.Reset();
     st.chrome.screen = nullptr;
-    st.chrome.main_body = nullptr;
     st.chrome.list_body = nullptr;
     st.chrome.footer = nullptr;
-    st.chrome.sync_btn = nullptr;
-    st.chrome.sync_lbl = nullptr;
-    st.chrome.multi_bar = nullptr;
     st.chrome.page_lbl = nullptr;
     st.chrome.radio_status_lbl = nullptr;
     st.chrome.section_title = nullptr;
@@ -2855,13 +1842,6 @@ static void Cloud_OnScreenDeleted(lv_event_t* e) {
     }
     st.dialogs.storage_error_mask = nullptr;
     st.dialogs.dialog_mask = nullptr;
-    st.dialogs.action_mask = nullptr;
-    st.xfer.dl_page = nullptr;
-    st.xfer.dl_bar = nullptr;
-    st.xfer.dl_pct_lbl = nullptr;
-    st.xfer.dl_count_lbl = nullptr;
-    st.xfer.dl_title_lbl = nullptr;
-    st.xfer.dl_page_open = false;
 }
 
 static void Cloud_RebootAfterStorageError() {
@@ -2874,30 +1854,15 @@ static void Cloud_RebootAfterStorageError() {
 lv_obj_t* CloudScreen::Create() {
     auto& st = s_cloud;
     InvalidateSession();
-    CancelStatusClearTimer();
     st.data.items.clear();
     st.data.filtered.clear();
-    st.data.selected.clear();
-    st.data.thumbs.clear();
-    st.data.cover_cache.clear();
-    ++st.data.thumb_epoch;
+
     st.data.error.clear();
-    st.data.status_text[0] = '\0';
     st.data.page = 0;
-    st.data.mode = kCloudModeAp;
+    st.data.mode = kCloudModeApp;
     st.data.fetch_done = false;
-    st.data.covers_loading = false;
-    st.data.multi = false;
-    st.data.batch_busy = false;
-    st.data.delete_busy = false;
-    st.data.suppress_row_click_until_us = 0;
-    st.data.suppress_row_click_idx = -1;
-    st.chrome.main_body = nullptr;
     st.chrome.list_body = nullptr;
     st.chrome.footer = nullptr;
-    st.chrome.sync_btn = nullptr;
-    st.chrome.sync_lbl = nullptr;
-    st.chrome.multi_bar = nullptr;
     st.chrome.page_lbl = nullptr;
     st.chrome.radio_status_lbl = nullptr;
     st.chrome.section_title = nullptr;
@@ -2924,16 +1889,6 @@ lv_obj_t* CloudScreen::Create() {
     }
     st.dialogs.storage_error_mask = nullptr;
     st.dialogs.dialog_mask = nullptr;
-    st.dialogs.action_mask = nullptr;
-    st.xfer.dl_page = nullptr;
-    st.xfer.dl_bar = nullptr;
-    st.xfer.dl_pct_lbl = nullptr;
-    st.xfer.dl_count_lbl = nullptr;
-    st.xfer.dl_title_lbl = nullptr;
-    st.xfer.dl_page_open = false;
-    st.xfer.dl_job_total = 0;
-    st.xfer.dl_job_done = 0;
-    st.xfer.dl_shown_percent = -1;
 
     ScreenSetIsHome(false);
 
@@ -2957,8 +1912,7 @@ lv_obj_t* CloudScreen::Create() {
 
     s_last_user_sync_us = 0;
     BuildCloudMainChrome(scr, status.height);
-    s_preview.Build(scr, status.height, Cloud_ContentWidth(), StartWallpaperDownload);
-    EnterCloudMode(kCloudModeAp);
+    EnterCloudMode(kCloudModeApp);
 
     VkKey_AttachScreen(scr, kScreenId,
                        VkKeyScreenDesc{CloudScreen::Create, Cloud_OnVkKey, nullptr, nullptr, nullptr, nullptr,
@@ -2970,8 +1924,6 @@ lv_obj_t* CloudScreen::Create() {
             CloudScreen::ReloadApAfterStandby();
             if (s_cloud.data.mode == kCloudModeApp && !s_cloud.data.fetch_done) {
                 ScheduleCloudFetch();
-            } else {
-                ResumeCloudSideHttpAfterDl();
             }
         }
     }, InvalidateSession, 100});
@@ -2979,7 +1931,7 @@ lv_obj_t* CloudScreen::Create() {
 }
 
 void CloudScreen::StopTransfer() {
-    RequestStopTransfer("api");
+    RequestStopTransfer();
 }
 
 void CloudScreen::ParkApForStandby() {

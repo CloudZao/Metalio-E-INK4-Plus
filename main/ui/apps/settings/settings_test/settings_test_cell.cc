@@ -3,6 +3,7 @@
 #include <freertos/task.h>
 #include "ui/apps/settings/settings_test/settings_test_cell.h"
 #include "business/diagnostics/cell_diagnostic.h"
+#include "business/network/network_settings.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "assets/lang_cellular.h"
 #include "assets/lang_config.h"
@@ -152,6 +153,9 @@ static void StopCellStartTimer() {
 }
 
 void SettingsTestCell_StartAutoSequence() {
+    if (!NetworkSettingsSupportsCellular()) {
+        return;
+    }
     s_cell_lifecycle.Bind(SettingsTest_Ui().root_scr, {PollCellResult, [](UiPagePowerEvent event) {
         if (event == UiPagePowerEvent::PauseApplications) {
             SettingsTestCell_StopStartTimer();

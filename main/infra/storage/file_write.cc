@@ -47,7 +47,7 @@ bool WriteFileAtomic(const char* path, const uint8_t* data, size_t len, StorageE
     StorageStage failure = StorageStage::None;
     if (std::fwrite(data, 1, len, f) != len) {
         failure = StorageStage::Write;
-    } else if (std::fflush(f) != 0) {
+    } else if (std::fflush(f) != 0 || fsync(fileno(f)) != 0) {
         failure = StorageStage::Flush;
     }
     int native_error = errno;

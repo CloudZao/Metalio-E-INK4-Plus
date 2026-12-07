@@ -29,6 +29,8 @@ protected:
     std::atomic<int64_t> last_start_us_{0};
     std::mutex modem_operation_mu_;
     std::atomic<bool> powered_{true};
+    std::atomic<bool> user_enabled_{true}; // 用户关闭后不因唤醒或网络请求自动开启
+    std::atomic<bool> policy_paused_{false}; // 策略断网不修改用户开关
     std::atomic<int64_t> power_restored_us_{0};
     std::atomic<int> cached_csq_{99};
     std::atomic<bool> signal_busy_{false};
@@ -48,7 +50,8 @@ protected:
     /** 安全唤醒 StartOrRestart 的 WaitBits（短持锁取 handle） */
     void SignalWaitBits(uint32_t bits);
     /** 启动（或重建）模组并等待 Connected；可与 Ensure / 上升沿恢复共用 */
-    bool StartOrRestartModem(int timeout_ms);
+    bool StartOrRestartModem(int timeout_ms, bool resume = true);
+    esp_err_t DisableRadioLocked();
     /** P14 上升沿恢复任务入口（需访问 recover_busy_） */
     static void CellularRecoverTask(void* arg);
 
@@ -60,6 +63,9 @@ public:
     virtual void StartNetwork() override;
     virtual bool EnsureNetworkReady(int timeout_ms = 30000) override;
     virtual bool IsNetworkReady() override;
+
+    /** @brief 蜂窝网络关闭时返回开启提示，否则使用调用方提供的提示。 */
+    const char* GetNetworkErrorText(const char* fallback) override;
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) override;
     virtual NetworkInterface* GetNetwork() override;
 
@@ -91,6 +97,18 @@ public:
      * @brief 蜂窝供电恢复后异步重建网络，已有恢复任务时不重复创建
      */
     void RecoverAfterPowerOnAsync();
+
+    /** @brief 查询用户保存的蜂窝网络开关。 */
+    bool IsUserEnabled() const { return user_enabled_.load(); }
+
+    /** @brief 查询当前供电周期的模块控制通道是否已完成初始化，不等待网络请求。 */
+    bool IsModemReady();
+
+    /** @brief 关闭时发送 CFUN=0 并停止网络，开启时允许异步重建；成功后持久保存。 */
+    esp_err_t SetUserEnabled(bool enabled);
+
+    /** @brief 暂停蜂窝射频与网络，保留用户设置及共享供电。 */
+    esp_err_t PauseNetwork();
 
     /**
      * @brief 通过模组串行发送 AT 命令并收集响应

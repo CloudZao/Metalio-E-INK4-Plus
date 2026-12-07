@@ -2,11 +2,13 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <vector>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include "epdfont.h"
+#include "infra/diagnostics/firmware_memory.h"
 #include "fontpack_lvgl.h"
 
 static_assert(sizeof(epdfont_header_t) == 64, "epdfont_header_t size");
@@ -19,28 +21,43 @@ static constexpr size_t kMaxPageGlyphs = 512;
 static constexpr size_t kOverflowSlots = 16;
 static constexpr size_t kMaxBmpPerGlyph = 2048;
 static constexpr size_t kPageBitmapBudget = 96 * 1024;
+static constexpr size_t kGlyphInfoBudget = 512 * 1024; // 每个字体的字形信息缓存上限，包含缓存索引
+static constexpr size_t kGlyphCacheWays = 4;
 
 static const uint8_t kOpa2Table[4] = {0, 85, 170, 255};
 
+struct EpdfontGlyphCacheEntry {
+    uint32_t index = UINT32_MAX; // 无效项尚未读取
+    epdfont_glyph_t glyph{};
+};
+
+struct EpdfontGlyphCacheGroup {
+    EpdfontGlyphCacheEntry entries[kGlyphCacheWays]{};
+    uint32_t next = 0; // 组内循环替换位置
+};
+
+static constexpr size_t kGlyphCacheGroups = kGlyphInfoBudget / sizeof(EpdfontGlyphCacheGroup);
+
 struct EpdfontPageSlot {
     uint32_t glyph_index = UINT32_MAX;
-    uint16_t bmp_len = 0;
     uint32_t buf_off = 0;  // into page_bitmap_buf_
 };
 
 struct EpdfontOverflowSlot {
     uint32_t glyph_index = UINT32_MAX;
-    uint16_t bmp_len = 0;
     uint8_t* data = nullptr;
 };
 
 struct epdfont_t {
     FILE* fp = nullptr;
+    std::mutex mutex; // 串行保护文件定位、字形信息缓存与页缓存
     epdfont_header_t hdr{};
     uint8_t bpp = 2;
 
     epdfont_interval_t* intervals = nullptr;
-    epdfont_glyph_t* glyphs = nullptr;
+    epdfont_glyph_t* glyphs = nullptr; // 小字库完整缓存字形信息
+    EpdfontGlyphCacheGroup* glyph_cache = nullptr; // 大字库按需缓存，和整表互斥
+    bool glyph_read_failed = false; // 同一字体仅记录首次字形信息读取失败
 
     // 页级位图缓存（连续缓冲 + 索引）
     uint8_t* page_bitmap_buf = nullptr;
@@ -66,6 +83,36 @@ static bool SeekRead(FILE* fp, uint32_t off, void* dst, size_t n) {
         return false;
     }
     return ReadExact(fp, dst, n);
+}
+
+static bool ReadGlyph(epdfont_t* font, uint32_t index, epdfont_glyph_t& glyph) {
+    if (index >= font->hdr.glyph_count) {
+        return false;
+    }
+    if (font->glyphs) {
+        glyph = font->glyphs[index];
+        return true;
+    }
+    const uint32_t hash = index * 2654435761u;
+    auto& group = font->glyph_cache[(uint64_t(hash) * kGlyphCacheGroups) >> 32];
+    for (const auto& entry : group.entries) {
+        if (entry.index == index) {
+            glyph = entry.glyph;
+            return true;
+        }
+    }
+    const uint32_t offset = font->hdr.glyphs_offset + index * sizeof(epdfont_glyph_t);
+    if (!SeekRead(font->fp, offset, &glyph, sizeof(glyph))) {
+        if (!font->glyph_read_failed) {
+            ESP_LOGE(TAG, "operation=read_glyph_info index=%lu errno=%d", static_cast<unsigned long>(index), errno);
+            font->glyph_read_failed = true;
+        }
+        return false;
+    }
+    auto& entry = group.entries[group.next++ % kGlyphCacheWays];
+    entry.index = index;
+    entry.glyph = glyph;
+    return true;
 }
 
 static int FindInterval(const epdfont_t* f, uint32_t cp) {
@@ -104,28 +151,24 @@ static bool LookupGlyphIndex(const epdfont_t* f, uint32_t cp, uint32_t* out_gi) 
     return true;
 }
 
-static const uint8_t* FindCachedBitmap(epdfont_t* f, uint32_t gi, uint16_t* out_len) {
+static const uint8_t* FindCachedBitmap(epdfont_t* f, uint32_t gi) {
     for (size_t i = 0; i < f->page_slot_count; ++i) {
         if (f->page_slots[i].glyph_index == gi) {
-            if (out_len) {
-                *out_len = f->page_slots[i].bmp_len;
-            }
             return f->page_bitmap_buf + f->page_slots[i].buf_off;
         }
     }
     for (size_t i = 0; i < kOverflowSlots; ++i) {
         if (f->overflow[i].glyph_index == gi && f->overflow[i].data != nullptr) {
-            if (out_len) {
-                *out_len = f->overflow[i].bmp_len;
-            }
             return f->overflow[i].data;
         }
     }
     return nullptr;
 }
 
-static const uint8_t* LoadOverflowBitmap(epdfont_t* f, uint32_t gi) {
-    const epdfont_glyph_t& g = f->glyphs[gi];
+static const uint8_t* EnsureBitmap(epdfont_t* f, uint32_t gi, const epdfont_glyph_t& g) {
+    if (const uint8_t* cached = FindCachedBitmap(f, gi)) {
+        return cached;
+    }
     if (g.bmp_len == 0 || g.bmp_len > kMaxBmpPerGlyph) {
         return nullptr;
     }
@@ -135,10 +178,7 @@ static const uint8_t* LoadOverflowBitmap(epdfont_t* f, uint32_t gi) {
         heap_caps_free(slot.data);
         slot.data = nullptr;
     }
-    slot.data = static_cast<uint8_t*>(heap_caps_malloc(g.bmp_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (slot.data == nullptr) {
-        slot.data = static_cast<uint8_t*>(std::malloc(g.bmp_len));
-    }
+    slot.data = static_cast<uint8_t*>(FirmwareAllocatePsram(g.bmp_len));
     if (slot.data == nullptr) {
         slot.glyph_index = UINT32_MAX;
         return nullptr;
@@ -151,17 +191,7 @@ static const uint8_t* LoadOverflowBitmap(epdfont_t* f, uint32_t gi) {
         return nullptr;
     }
     slot.glyph_index = gi;
-    slot.bmp_len = g.bmp_len;
     return slot.data;
-}
-
-static const uint8_t* EnsureBitmap(epdfont_t* f, uint32_t gi) {
-    uint16_t len = 0;
-    const uint8_t* p = FindCachedBitmap(f, gi, &len);
-    if (p != nullptr) {
-        return p;
-    }
-    return LoadOverflowBitmap(f, gi);
 }
 
 static void UnpackToA8(const uint8_t* src, uint8_t bpp, uint16_t box_w, uint16_t box_h, uint8_t* dst,
@@ -197,6 +227,7 @@ static bool GetGlyphDscCb(const lv_font_t* font, lv_font_glyph_dsc_t* dsc_out, u
     if (f == nullptr || dsc_out == nullptr) {
         return false;
     }
+    std::lock_guard<std::mutex> lock(f->mutex);
     if (letter == '\t') {
         letter = ' ';
     }
@@ -204,7 +235,10 @@ static bool GetGlyphDscCb(const lv_font_t* font, lv_font_glyph_dsc_t* dsc_out, u
     if (!LookupGlyphIndex(f, letter, &gi)) {
         return false;
     }
-    const epdfont_glyph_t& g = f->glyphs[gi];
+    epdfont_glyph_t g{};
+    if (!ReadGlyph(f, gi, g)) {
+        return false;
+    }
     dsc_out->adv_w = g.adv_w;
     if (letter == '\t') {
         dsc_out->adv_w = static_cast<uint16_t>(dsc_out->adv_w * 2);
@@ -228,16 +262,17 @@ static const void* GetGlyphBitmapCb(lv_font_glyph_dsc_t* g_dsc, lv_draw_buf_t* d
     if (f == nullptr || g_dsc->gid.index == 0) {
         return nullptr;
     }
+    std::lock_guard<std::mutex> lock(f->mutex);
     const uint32_t gi = g_dsc->gid.index - 1;
-    if (gi >= f->hdr.glyph_count) {
+    epdfont_glyph_t g{};
+    if (!ReadGlyph(f, gi, g)) {
         return nullptr;
     }
-    const epdfont_glyph_t& g = f->glyphs[gi];
     if (g.width == 0 || g.height == 0 || g.bmp_len == 0) {
         return nullptr;
     }
 
-    const uint8_t* raw = EnsureBitmap(f, gi);
+    const uint8_t* raw = EnsureBitmap(f, gi, g);
     if (raw == nullptr) {
         return nullptr;
     }
@@ -345,48 +380,72 @@ epdfont_t* epdfont_open(const char* path) {
         return nullptr;
     }
 
-    auto* f = new (std::nothrow) epdfont_t();
-    if (f == nullptr) {
+    const size_t iv_bytes = sizeof(epdfont_interval_t) * hdr.interval_count;
+    const size_t gl_bytes = sizeof(epdfont_glyph_t) * hdr.glyph_count;
+    const size_t glyph_bytes = gl_bytes <= kGlyphInfoBudget ? gl_bytes :
+        kGlyphCacheGroups * sizeof(EpdfontGlyphCacheGroup);
+    const uint64_t glyph_end = uint64_t(hdr.glyphs_offset) + gl_bytes;
+    const bool have_length = std::fseek(fp, 0, SEEK_END) == 0;
+    const long length = have_length ? std::ftell(fp) : -1;
+    if (length < 0 || glyph_end > static_cast<uint64_t>(length) ||
+        uint64_t(hdr.intervals_offset) + iv_bytes > static_cast<uint64_t>(length) ||
+        hdr.bitmaps_offset > static_cast<uint64_t>(length)) {
+        ESP_LOGE(TAG, "font table bounds invalid errno=%d", errno);
+        std::fclose(fp);
+        return nullptr;
+    }
+    const size_t working_bytes = sizeof(epdfont_t) + iv_bytes + glyph_bytes + kPageBitmapBudget +
+                                 sizeof(EpdfontPageSlot) * kMaxPageGlyphs;
+    FirmwareMemoryDemand demand(working_bytes);
+    if (!FirmwarePsramCanAllocate(working_bytes)) {
+        ESP_LOGW(TAG, "operation=open result=memory_reserve");
+        std::fclose(fp);
+        return nullptr;
+    }
+    void* memory = FirmwareAllocatePsram(sizeof(epdfont_t));
+    auto* f = memory ? new (memory) epdfont_t() : nullptr;
+    if (!f) {
+        ESP_LOGE(TAG, "operation=open stage=context result=no_memory");
         std::fclose(fp);
         return nullptr;
     }
     f->fp = fp;
     f->hdr = hdr;
     f->bpp = bpp;
-
-    const size_t iv_bytes = sizeof(epdfont_interval_t) * hdr.interval_count;
-    const size_t gl_bytes = sizeof(epdfont_glyph_t) * hdr.glyph_count;
-    f->intervals = static_cast<epdfont_interval_t*>(heap_caps_malloc(iv_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    f->glyphs = static_cast<epdfont_glyph_t*>(heap_caps_malloc(gl_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (f->intervals == nullptr) {
-        f->intervals = static_cast<epdfont_interval_t*>(std::malloc(iv_bytes));
-    }
-    if (f->glyphs == nullptr) {
-        f->glyphs = static_cast<epdfont_glyph_t*>(std::malloc(gl_bytes));
-    }
-    if (f->intervals == nullptr || f->glyphs == nullptr) {
-        ESP_LOGE(TAG, "alloc intervals/glyphs fail");
+    f->intervals = static_cast<epdfont_interval_t*>(FirmwareAllocatePsram(iv_bytes));
+    if (!f->intervals) {
+        ESP_LOGE(TAG, "operation=open stage=intervals result=no_memory");
         epdfont_close(f);
         return nullptr;
     }
-    if (!SeekRead(fp, hdr.intervals_offset, f->intervals, iv_bytes) ||
-        !SeekRead(fp, hdr.glyphs_offset, f->glyphs, gl_bytes)) {
-        ESP_LOGE(TAG, "read tables fail");
+    if (!SeekRead(fp, hdr.intervals_offset, f->intervals, iv_bytes)) {
+        ESP_LOGE(TAG, "operation=open stage=intervals result=read_failed errno=%d", errno);
         epdfont_close(f);
         return nullptr;
+    }
+    void* glyph_memory = FirmwareAllocatePsram(glyph_bytes);
+    if (!glyph_memory) {
+        ESP_LOGE(TAG, "operation=open stage=glyph_info result=no_memory");
+        epdfont_close(f);
+        return nullptr;
+    }
+    if (gl_bytes <= kGlyphInfoBudget) {
+        f->glyphs = static_cast<epdfont_glyph_t*>(glyph_memory);
+        if (!SeekRead(fp, hdr.glyphs_offset, f->glyphs, gl_bytes)) {
+            ESP_LOGE(TAG, "operation=open stage=glyph_info result=read_failed errno=%d", errno);
+            epdfont_close(f);
+            return nullptr;
+        }
+    } else {
+        f->glyph_cache = static_cast<EpdfontGlyphCacheGroup*>(glyph_memory);
+        std::fill_n(f->glyph_cache, kGlyphCacheGroups, EpdfontGlyphCacheGroup{});
     }
 
     f->page_bitmap_cap = kPageBitmapBudget;
     f->page_bitmap_buf =
-        static_cast<uint8_t*>(heap_caps_malloc(f->page_bitmap_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (f->page_bitmap_buf == nullptr) {
-        f->page_bitmap_buf = static_cast<uint8_t*>(std::malloc(f->page_bitmap_cap));
-    }
+        static_cast<uint8_t*>(FirmwareAllocatePsram(f->page_bitmap_cap));
     f->page_slots = static_cast<EpdfontPageSlot*>(
-        heap_caps_malloc(sizeof(EpdfontPageSlot) * kMaxPageGlyphs, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (f->page_slots == nullptr) {
-        f->page_slots = static_cast<EpdfontPageSlot*>(std::malloc(sizeof(EpdfontPageSlot) * kMaxPageGlyphs));
-    }
+        FirmwareAllocatePsram(sizeof(EpdfontPageSlot) * kMaxPageGlyphs));
     if (f->page_bitmap_buf == nullptr || f->page_slots == nullptr) {
         ESP_LOGE(TAG, "alloc page cache fail");
         epdfont_close(f);
@@ -436,31 +495,17 @@ void epdfont_close(epdfont_t* font) {
     }
     if (font->fp != nullptr) {
         std::fclose(font->fp);
-        font->fp = nullptr;
     }
-    if (font->intervals) {
-        heap_caps_free(font->intervals);
-        font->intervals = nullptr;
+    heap_caps_free(font->intervals);
+    heap_caps_free(font->glyphs);
+    heap_caps_free(font->glyph_cache);
+    heap_caps_free(font->page_bitmap_buf);
+    heap_caps_free(font->page_slots);
+    for (const auto& slot : font->overflow) {
+        heap_caps_free(slot.data);
     }
-    if (font->glyphs) {
-        heap_caps_free(font->glyphs);
-        font->glyphs = nullptr;
-    }
-    if (font->page_bitmap_buf) {
-        heap_caps_free(font->page_bitmap_buf);
-        font->page_bitmap_buf = nullptr;
-    }
-    if (font->page_slots) {
-        heap_caps_free(font->page_slots);
-        font->page_slots = nullptr;
-    }
-    for (size_t i = 0; i < kOverflowSlots; ++i) {
-        if (font->overflow[i].data) {
-            heap_caps_free(font->overflow[i].data);
-            font->overflow[i].data = nullptr;
-        }
-    }
-    delete font;
+    font->~epdfont_t();
+    heap_caps_free(font);
 }
 
 const lv_font_t* epdfont_get_lv_font(const epdfont_t* font) {
@@ -479,6 +524,7 @@ bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len) {
     if (font == nullptr || utf8 == nullptr) {
         return false;
     }
+    std::lock_guard<std::mutex> lock(font->mutex);
     std::vector<uint32_t> cps;
     Utf8CollectCodepoints(utf8, len, cps);
     if (cps.empty()) {
@@ -499,7 +545,10 @@ bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len) {
         if (!LookupGlyphIndex(font, cp, &gi)) {
             continue;
         }
-        const epdfont_glyph_t& g = font->glyphs[gi];
+        epdfont_glyph_t g{};
+        if (!ReadGlyph(font, gi, g)) {
+            return false;
+        }
         if (g.bmp_len == 0) {
             continue;
         }
@@ -515,7 +564,8 @@ bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len) {
                 needs.end());
     std::sort(needs.begin(), needs.end(), [](const Need& a, const Need& b) { return a.bmp_off < b.bmp_off; });
 
-    epdfont_clear_page_cache(font);
+    font->page_bitmap_used = 0;
+    font->page_slot_count = 0;
     for (const Need& n : needs) {
         if (font->page_slot_count >= kMaxPageGlyphs) {
             break;
@@ -532,7 +582,6 @@ bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len) {
         }
         EpdfontPageSlot& slot = font->page_slots[font->page_slot_count++];
         slot.glyph_index = n.gi;
-        slot.bmp_len = n.bmp_len;
         slot.buf_off = static_cast<uint32_t>(font->page_bitmap_used);
         font->page_bitmap_used += n.bmp_len;
     }
@@ -540,12 +589,4 @@ bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len) {
     ESP_LOGD(TAG, "prewarm %u glyphs, %u bytes", static_cast<unsigned>(font->page_slot_count),
              static_cast<unsigned>(font->page_bitmap_used));
     return true;
-}
-
-void epdfont_clear_page_cache(epdfont_t* font) {
-    if (font == nullptr) {
-        return;
-    }
-    font->page_bitmap_used = 0;
-    font->page_slot_count = 0;
 }

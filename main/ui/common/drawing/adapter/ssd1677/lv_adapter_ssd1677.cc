@@ -21,8 +21,10 @@
 #include <font_awesome.h>
 #include "esp_lv_adapter.h"
 #include "esp_lv_fs.h"
+#include "src/display/lv_display_private.h"
 #include "mmap_generate_resources.h"
 #include "infra/tasks/task_create.h"
+#include "infra/storage/settings.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/display_ui.h"
 #include "sysmgmt/power/standby_presentation.h"
@@ -775,11 +777,7 @@ static void ReadTouchWithQuickPanel(lv_indev_t* indev, lv_indev_data_t* data) {
  */
 static constexpr uint8_t kLvglWhite = 0xFF;
 static constexpr int kPartialDirtyPadPx = 24;
-static_assert(BOARD_DISPLAY_PARTIALS_PER_FULL > 0 && BOARD_DISPLAY_PARTIALS_PER_FULL <= INT32_MAX - 2,
-              "Maintenance refresh count must fit a positive int32_t with two reserved partials");
-static_assert(BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS >= 0,
-              "Maintenance full-refresh interval must not be negative");
-static constexpr uint32_t kPartialsPerFull = BOARD_DISPLAY_PARTIALS_PER_FULL;
+static std::atomic<int> s_full_refresh_count{BOARD_DISPLAY_PARTIALS_PER_FULL};
 
 struct ReaderRippleRequest {
     lv_obj_t* screen = nullptr;
@@ -811,7 +809,6 @@ struct EpdFlushCtx {
     esp_err_t last_error = ESP_OK;  // 最近刷新结果，UI锁保护
     bool has_last = false;
     uint32_t partial_refresh_count = 0;
-    int64_t last_full_refresh_us = 0;  // 最近一次成功全刷的完成时刻，由显示锁保护
     bool defer_boot_paint = true;      // SetupUI 完成前只攒帧不上屏
     bool boot_fb_ready = false;
     bool defer_standby_paint = false;  // 进待机 settle：只攒帧，Park 再全刷
@@ -829,12 +826,10 @@ struct EpdFlushCtx {
     TaskHandle_t coalesce_task = nullptr;
 };
 
-// 仅周期清残影受最短间隔约束，首帧、待机和失败恢复仍可强制全刷。
 static bool IsMaintenanceRefreshDue(const EpdFlushCtx* ctx, uint32_t reserved_partials = 0) {
-    const bool count_due = ctx->partial_refresh_count >= kPartialsPerFull ||
-                           reserved_partials >= kPartialsPerFull - ctx->partial_refresh_count;
-    return count_due &&
-           (esp_timer_get_time() - ctx->last_full_refresh_us) / 1000 >= BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS;
+    const auto count = static_cast<uint32_t>(s_full_refresh_count.load());
+    return ctx->partial_refresh_count >= count ||
+           reserved_partials >= count - ctx->partial_refresh_count;
 }
 
 static EpdFlushCtx* s_refresh_ctx = nullptr;
@@ -1159,7 +1154,6 @@ static esp_err_t FullRefreshBothSame(EpdFlushCtx* ctx, const uint8_t* curr_fb, c
         ESP_LOGE(TAG, "%s refresh: %s", wait_tag, esp_err_to_name(err));
         return err;
     }
-    ctx->last_full_refresh_us = esp_timer_get_time();
     ReleaseRefreshCpu(ctx);
     return ESP_OK;
 }
@@ -1242,6 +1236,21 @@ static bool WantReaderGrayAa(void) {
     return epd_i1_glyph_aa_enabled != 0;
 }
 
+static void UpdateDisplayBufferShape(lv_event_t* event) {
+    auto* display = static_cast<lv_display_t*>(lv_event_get_target(event));
+    const uint32_t width = lv_display_get_horizontal_resolution(display);
+    const uint32_t height = lv_display_get_vertical_resolution(display);
+    lv_draw_buf_t* buffers[] = {display->buf_1, display->buf_2, display->buf_3};
+    for (auto* buffer : buffers) {
+        if (buffer && !lv_draw_buf_reshape(buffer, display->color_format, width, height, LV_STRIDE_AUTO)) {
+            ESP_LOGE(TAG, "operation=resize_draw_buffer resolution=%ux%u capacity=%u", static_cast<unsigned>(width),
+                     static_cast<unsigned>(height), static_cast<unsigned>(buffer->data_size));
+            abort();
+        }
+    }
+    // 旧方向的同步区域与像素排列已失效，由分辨率变更触发的全屏重绘重新建立。
+    lv_ll_clear(&display->sync_areas);
+}
 static void OnLvglRefrStart(lv_event_t* e) {
     ++s_submitted;
     // Gray AA rebuilds its entire mask each frame. Keep full rendering there
@@ -1864,7 +1873,8 @@ static void ShowWallpaperLoading(EpdFlushCtx* ctx) {
 }
 
 LvAdapterSsd1677::LvAdapterSsd1677(const esp_lcd_panel_handle_t panel, const esp_lcd_panel_io_handle_t panel_io,
-                                   const esp_lcd_touch_handle_t touch_handle, const int width, const int height) {
+                                   const esp_lcd_touch_handle_t touch_handle, const int width, const int height,
+                                   bool cellular_hardware) : cellular_hardware_(cellular_hardware) {
     instance_ = this;
     width_ = width;
     height_ = height;
@@ -1892,6 +1902,11 @@ LvAdapterSsd1677::LvAdapterSsd1677(const esp_lcd_panel_handle_t panel, const esp
     ESP_ERROR_CHECK(esp_timer_create(&notification_timer_args, &notification_timer_));
 
     epd_flush_ctx_ = new EpdFlushCtx();
+    {
+        Settings settings("screen");
+        const int count = settings.GetInt("full_refresh_n", BOARD_DISPLAY_PARTIALS_PER_FULL);
+        s_full_refresh_count.store(EpdFullRefreshCountSupported(count) ? count : BOARD_DISPLAY_PARTIALS_PER_FULL);
+    }
     s_refresh_ctx = epd_flush_ctx_;
     epd_flush_ctx_->panel = panel;
     epd_flush_ctx_->panel_w = SSD1677_PANEL_WIDTH;
@@ -1942,6 +1957,7 @@ LvAdapterSsd1677::LvAdapterSsd1677(const esp_lcd_panel_handle_t panel, const esp
     ScreenBindCpuRendering(disp);
     UiThemeApply(disp);
     DisplayUiBind(disp, SSD1677_PANEL_WIDTH, SSD1677_PANEL_HEIGHT);
+    lv_display_add_event_cb(disp, UpdateDisplayBufferShape, LV_EVENT_RESOLUTION_CHANGED, nullptr);
     lv_display_add_event_cb(
         disp,
         [](lv_event_t*) {
@@ -2046,7 +2062,7 @@ LvAdapterSsd1677::LvAdapterSsd1677(const esp_lcd_panel_handle_t panel, const esp
 
 void LvAdapterSsd1677::SetupUI() {
     DisplayUiScreenFactory pending = nullptr;
-    lv_obj_t* startup = DisplayUiCreateStartup(touch_indev_ != nullptr, false, pending);
+    lv_obj_t* startup = DisplayUiCreateStartup(touch_indev_ != nullptr, false, cellular_hardware_, pending);
     if (!startup) {
         return;
     }
@@ -3097,6 +3113,26 @@ bool LvAdapterSsd1677::ShowLowBatteryShutdownNotice(bool low_voltage) {
 EpdFrameBuffer EpdGetFrameBuffer() {
     auto* ctx = s_refresh_ctx;
     return ctx ? EpdFrameBuffer{ctx->last_fb, ctx->panel_w, ctx->panel_h, (ctx->panel_w + 7) / 8, 1} : EpdFrameBuffer{};
+}
+
+int EpdGetFullRefreshCount() {
+    return s_full_refresh_count.load();
+}
+
+bool EpdSetFullRefreshCount(int count) {
+    if (!s_refresh_ctx || !EpdFullRefreshCountSupported(count)) {
+        return false;
+    }
+    if (s_full_refresh_count.load() == count) {
+        return true;
+    }
+    Settings settings("screen", true);
+    if (!settings.SetInt("full_refresh_n", count) || !settings.Commit()) {
+        ESP_LOGE(TAG, "full refresh count save failed count=%d", count);
+        return false;
+    }
+    s_full_refresh_count.store(count);
+    return true;
 }
 
 EpdRefreshProfile EpdGetRefreshProfile() {

@@ -59,7 +59,8 @@ static esp_err_t i2c_master_read_slave(i2c_port_t port, uint8_t* data, size_t si
         return ESP_ERR_TIMEOUT;
     }
     const int64_t locked_us = esp_timer_get_time();
-    const esp_err_t ret = shared_i2c_bus_read_reg_stop_locked(port, s_pca9555_addr, (uint8_t)reg, data, size, 50);
+    const uint8_t command = (uint8_t)reg;
+    const esp_err_t ret = shared_i2c_bus_transmit_receive_locked(port, s_pca9555_addr, &command, 1, data, size, 50);
     const int64_t end_us = esp_timer_get_time();
     shared_i2c_bus_unlock();
     if (ret != ESP_OK) {
@@ -116,6 +117,19 @@ esp_err_t pca9555_read_input_ex(i2c_port_t i2c_port, int high_port, uint8_t* out
     esp_err_t err = i2c_master_read_slave(i2c_port, out, 1, REG_INPUT_PORT0 + high_port);
     if (err != ESP_OK) {
         ESP_LOGD("PCA9555", "%s failed: %s", __func__, esp_err_to_name(err));
+    }
+    return err;
+}
+
+esp_err_t pca9555_read_inputs(i2c_port_t port, uint8_t out[2]) {
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t values[2];
+    const esp_err_t err = i2c_master_read_slave(port, values, sizeof(values), REG_INPUT_PORT0);
+    if (err == ESP_OK) {
+        out[0] = values[0];
+        out[1] = values[1];
     }
     return err;
 }

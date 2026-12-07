@@ -14,6 +14,18 @@
 
 #define TAG "Board"
 
+static void (*s_load_preferences)() = nullptr;
+
+void BoardConfigurePreferences(void (*load)()) {
+    s_load_preferences = load;
+}
+
+void Board::LoadPreferences() {
+    if (s_load_preferences) {
+        s_load_preferences();
+    }
+}
+
 Board::Board() {
     Settings settings("board", true);
     uuid_ = settings.GetString("uuid");
@@ -23,7 +35,7 @@ Board::Board() {
             ESP_LOGE(TAG, "operation=save_device_identity result=storage_error; RAM retained");
         }
     }
-    ESP_LOGI(TAG, "UUID=%s SKU=%s", uuid_.c_str(), BOARD_NAME);
+    ESP_LOGD(TAG, "device identity ready board=%s", BOARD_NAME);
 }
 
 std::string Board::GenerateUuid() {

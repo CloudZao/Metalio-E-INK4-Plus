@@ -23,6 +23,8 @@ static std::atomic<bool> s_zone_early_pulse{true};
 // touch_feed 早震与 LVGL PRESSED 去重
 static uint32_t s_press_seq = 0;
 static uint32_t s_pulsed_seq = 0;
+static uint32_t s_ui_press_seq = 0;
+static bool s_ui_press_pulsed = false;
 
 static HapticFeedbackHapticZone s_zones[kMaxZones]{};
 static size_t s_zone_count = 0;
@@ -149,13 +151,23 @@ static void OnPressFeedback(lv_event_t* e) {
         WriteZoneCoords(z, obj);
     }
     portENTER_CRITICAL(&s_zone_mux);
-    if (s_press_seq != 0 && s_pulsed_seq == s_press_seq) {
-        portEXIT_CRITICAL(&s_zone_mux);
-        return;
-    }
-    // 占位，防止同一次按下多次 PRESSED / 抬手后晚到的 PRESSED 再震
-    if (s_press_seq != 0) {
-        s_pulsed_seq = s_press_seq;
+    if (s_ui_press_seq != 0) {
+        if (s_ui_press_pulsed) {
+            portEXIT_CRITICAL(&s_zone_mux);
+            return;
+        }
+        s_ui_press_pulsed = true;
+        if (s_press_seq == s_ui_press_seq) {
+            s_pulsed_seq = s_press_seq;
+        }
+    } else {
+        if (s_press_seq != 0 && s_pulsed_seq == s_press_seq) {
+            portEXIT_CRITICAL(&s_zone_mux);
+            return;
+        }
+        if (s_press_seq != 0) {
+            s_pulsed_seq = s_press_seq;
+        }
     }
     portEXIT_CRITICAL(&s_zone_mux);
     HapticPulseIfEnabled();
@@ -163,10 +175,30 @@ static void OnPressFeedback(lv_event_t* e) {
 
 void HapticBeginPress(void) {
     portENTER_CRITICAL(&s_zone_mux);
-    if (++s_press_seq == 0) {
+    s_press_seq = (s_press_seq + 1) & 0x7fffffff;
+    if (s_press_seq == 0) {
         ++s_press_seq;
     }
     s_pulsed_seq = 0;
+    portEXIT_CRITICAL(&s_zone_mux);
+}
+
+uint32_t HapticCapturePress(void) {
+    portENTER_CRITICAL(&s_zone_mux);
+    const uint32_t context = (s_press_seq << 1) | (s_press_seq != 0 && s_pulsed_seq == s_press_seq ? 1u : 0u);
+    portEXIT_CRITICAL(&s_zone_mux);
+    return context;
+}
+
+void HapticUseInputPress(uint32_t context) {
+    const uint32_t sequence = context >> 1;
+    portENTER_CRITICAL(&s_zone_mux);
+    if (sequence != s_ui_press_seq) {
+        s_ui_press_seq = sequence;
+        s_ui_press_pulsed = (context & 1u) != 0;
+    } else if ((context & 1u) != 0) {
+        s_ui_press_pulsed = true;
+    }
     portEXIT_CRITICAL(&s_zone_mux);
 }
 

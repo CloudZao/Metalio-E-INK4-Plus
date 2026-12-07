@@ -6,6 +6,7 @@
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -35,6 +36,14 @@
 #define TOUCH_FEED_PRIO 5
 #define TOUCH_FEED_STACK 4096
 
+#define TOUCH_EVENT_CAPACITY 32 // 最多保存 16 组无移动点击，不动态分配
+
+typedef struct {
+    touch_input_point_t point; // 该事件坐标、起点和早震状态
+    bool pressed; // 按下或移动为 true，抬起为 false
+    bool initial; // 按下边沿不得与移动合并
+} touch_input_event_t;
+
 static bool s_ok = false;
 static SemaphoreHandle_t s_irq_sem = NULL;
 static TaskHandle_t s_feed_task = NULL;
@@ -43,15 +52,19 @@ static touch_input_sample_cb_t s_sample_cb = NULL;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static touch_input_point_t s_ui_pt = {};
 static bool s_ui_pressed = false;      // 芯片侧：屏内仍按着
-static bool s_ui_seen = false;         // 本次按下是否已被 indev 读到
-static bool s_replay_press = false;    // 短按整段错过：下一次 read 回放 PRESSED
-static bool s_replay_release = false;  // 回放 PRESSED 后还需一次 RELEASED
+static touch_input_event_t s_events[TOUCH_EVENT_CAPACITY];
+static unsigned s_event_head, s_event_count;
+static touch_input_point_t s_read_point;
+static bool s_read_pressed, s_drop_until_release;
+static uint32_t s_event_overflows;
+static int64_t s_overflow_log_us;
 static bool s_ui_suppress = false;
-static volatile int s_feed_pause_depth = 0;  // 待机 / 落墨嵌套暂停（ISR 只读）
-static bool s_finger_down = false;           // feed 侧：芯片报有触点
+static volatile int s_feed_pause_depth = 0; // 待机及刷屏嵌套暂停
+static bool s_finger_down = false;
 static uint32_t s_samples, s_read_errors, s_irq_count;
 static int s_last_read_error;
 static int s_last_raw_x, s_last_raw_y;
+static int64_t s_error_log_us; // 读失败日志限频
 
 static esp_err_t ft_read(uint8_t reg, uint8_t* buf, size_t n) {
     if (n == 0) {
@@ -118,59 +131,97 @@ static void IRAM_ATTR touch_isr(void* /*arg*/) {
     }
 }
 
-/** 仅清 LVGL 边沿；保留 s_finger_down，否则盖板键每拍 suppress 会停采、松手收不到 */
+// 只清 UI 事件，保留触摸采样任务的物理按压状态。
 static void clear_ui_press_locked(void) {
+    s_event_head = 0;
+    s_event_count = 0;
     s_ui_pressed = false;
-    s_ui_seen = false;
-    s_replay_press = false;
-    s_replay_release = false;
+    s_read_pressed = false;
+    s_read_point.context = 0;
 }
 
-static void publish_ui(bool pressed, int lx, int ly, int raw_x, int raw_y) {
+static void publish_ui(bool pressed, int lx, int ly, int raw_x, int raw_y, uint32_t context) {
+    bool overflow = false, report = false;
+    uint32_t overflow_count = 0;
     portENTER_CRITICAL(&s_mux);
     if (s_ui_suppress) {
-        s_ui_pressed = false;
-        s_ui_seen = false;
-        // 盖板键占用：丢弃未完成的屏内回放，避免键抬起后误点 UI
-        s_replay_press = false;
-        s_replay_release = false;
-    } else if (pressed) {
-        s_ui_pt.x = lx;
-        s_ui_pt.y = ly;
-        s_ui_pt.raw_x = raw_x;
-        s_ui_pt.raw_y = raw_y;
-        if (!s_ui_pressed) {
-            s_ui_pt.start_x = lx;
-            s_ui_pt.start_y = ly;
-            // 新按下：清掉上一拍残留回放，等本拍被读或抬起时再排队
-            s_ui_seen = false;
-            s_replay_press = false;
-            s_replay_release = false;
+        clear_ui_press_locked();
+        if (!pressed) {
+            s_drop_until_release = false;
         }
-        s_ui_pressed = true;
+    } else if (s_drop_until_release) {
+        s_ui_pressed = pressed;
+        if (!pressed) {
+            s_drop_until_release = false;
+        }
     } else {
-        // 抬起时若 indev 从未读到 PRESSED，排队回放 press→release
-        if (s_ui_pressed && !s_ui_seen) {
-            s_replay_press = true;
-            s_replay_release = true;
+        const bool initial = pressed && !s_ui_pressed;
+        const bool changed = pressed != s_ui_pressed;
+        const bool moved = pressed && (lx != s_ui_pt.x || ly != s_ui_pt.y);
+        if (pressed) {
+            s_ui_pt.x = lx;
+            s_ui_pt.y = ly;
+            s_ui_pt.raw_x = raw_x;
+            s_ui_pt.raw_y = raw_y;
+            s_ui_pt.context = context;
+            if (initial) {
+                s_ui_pt.start_x = lx;
+                s_ui_pt.start_y = ly;
+            }
         }
-        s_ui_pressed = false;
-        s_ui_seen = false;
+        s_ui_pressed = pressed;
+        if (changed || moved) {
+            const unsigned tail = (s_event_head + s_event_count + TOUCH_EVENT_CAPACITY - 1) % TOUCH_EVENT_CAPACITY;
+            if (pressed && !initial && s_event_count && s_events[tail].pressed && !s_events[tail].initial) {
+                s_events[tail].point = s_ui_pt;
+            } else if (s_event_count < TOUCH_EVENT_CAPACITY) {
+                const unsigned index = (s_event_head + s_event_count++) % TOUCH_EVENT_CAPACITY;
+                s_events[index] = (touch_input_event_t){s_ui_pt, pressed, initial};
+            } else {
+                clear_ui_press_locked();
+                s_drop_until_release = pressed;
+                overflow = true;
+                overflow_count = ++s_event_overflows;
+                const int64_t now = esp_timer_get_time();
+                if (!s_overflow_log_us || now - s_overflow_log_us >= 2000000) {
+                    s_overflow_log_us = now;
+                    report = true;
+                }
+            }
+        }
     }
     portEXIT_CRITICAL(&s_mux);
+    if (overflow && s_sample_cb != NULL) {
+        s_sample_cb(TouchInputSampleCancelled, 0, 0, 0, 0);
+    }
+    if (report) {
+        ESP_LOGW(TAG, "operation=touch_queue result=overflow count=%lu; gesture cancelled",
+                 (unsigned long)overflow_count);
+    }
 }
 
 static void release_touch_sample(bool cancelled) {
     if (!s_finger_down) {
+        if (!cancelled) {
+            portENTER_CRITICAL(&s_mux);
+            const bool cancelled_gesture = s_drop_until_release;
+            s_drop_until_release = false;
+            s_ui_pressed = false;
+            portEXIT_CRITICAL(&s_mux);
+            if (cancelled_gesture && s_sample_cb != NULL) {
+                s_sample_cb(TouchInputSampleReleased, 0, 0, 0, 0);
+            }
+        }
         return;
     }
     s_finger_down = false;
     if (cancelled) {
         portENTER_CRITICAL(&s_mux);
         clear_ui_press_locked();
+        s_drop_until_release = true;
         portEXIT_CRITICAL(&s_mux);
     } else {
-        publish_ui(false, 0, 0, 0, 0);
+        publish_ui(false, 0, 0, 0, 0, 0);
     }
     if (s_sample_cb != NULL) {
         s_sample_cb(cancelled ? TouchInputSampleCancelled : TouchInputSampleReleased, 0, 0, 0, 0);
@@ -187,6 +238,12 @@ static void feed_one_sample(void) {
     s_last_read_error = read_result;
     if (read_result != ESP_OK) {
         ++s_read_errors;
+        const int64_t now = esp_timer_get_time();
+        if (!s_error_log_us || now - s_error_log_us >= 2000000) {
+            s_error_log_us = now;
+            ESP_LOGW(TAG, "operation=sample stage=i2c result=cancelled code=%d count=%lu pressed=%d",
+                     read_result, (unsigned long)s_read_errors, s_finger_down);
+        }
         release_touch_sample(true);
         return;
     }
@@ -220,11 +277,12 @@ static void feed_one_sample(void) {
     }
     s_finger_down = true;
 
+    uint32_t context = 0;
     if (s_sample_cb != NULL) {
-        s_sample_cb(TouchInputSamplePressed, raw_x, raw_y, lx, ly);
+        context = s_sample_cb(TouchInputSamplePressed, raw_x, raw_y, lx, ly);
     }
     // sample_cb 可能已 set_ui_suppress（盖板键）
-    publish_ui(true, lx, ly, raw_x, raw_y);
+    publish_ui(true, lx, ly, raw_x, raw_y, context);
 }
 
 static void touch_feed_task(void* /*arg*/) {
@@ -247,8 +305,8 @@ static void touch_feed_task(void* /*arg*/) {
         while (xSemaphoreTake(s_irq_sem, 0) == pdTRUE) {
         }
         feed_one_sample();
-        // INT 仍低（手指按着）再补采，避免只靠超时
-        if (gpio_get_level(TOUCH_INT_PIN) == 0) {
+        // 未读到触点但 INT 仍低时补采；按住阶段沿用周期，避免连续重复占用总线。
+        if (!s_finger_down && gpio_get_level(TOUCH_INT_PIN) == 0) {
             feed_one_sample();
         }
     }
@@ -257,10 +315,10 @@ static void touch_feed_task(void* /*arg*/) {
 bool touch_input_init(void) {
     s_ok = false;
     s_finger_down = false;
-    s_ui_pressed = false;
-    s_ui_seen = false;
-    s_replay_press = false;
-    s_replay_release = false;
+    clear_ui_press_locked();
+    s_drop_until_release = false;
+    s_event_overflows = 0;
+    s_overflow_log_us = s_error_log_us = 0;
     s_ui_suppress = false;
     s_feed_pause_depth = 0;
 
@@ -367,7 +425,7 @@ bool touch_input_has_pending_edges(void) {
     }
     bool pending = false;
     portENTER_CRITICAL(&s_mux);
-    pending = s_replay_press || s_replay_release;
+    pending = s_event_count != 0;
     portEXIT_CRITICAL(&s_mux);
     return pending;
 }
@@ -376,29 +434,29 @@ bool touch_input_read(touch_input_point_t* out) {
     if (!s_ok) {
         return false;
     }
-    bool pressed = false;
-    touch_input_point_t pt = {};
     portENTER_CRITICAL(&s_mux);
-    pt = s_ui_pt;
-    if (s_replay_press) {
-        // 刷屏期间错过的短按：先交付一次 PRESSED
-        s_replay_press = false;
-        pressed = true;
-    } else if (s_ui_pressed) {
-        s_ui_seen = true;
-        pressed = true;
-    } else if (s_replay_release) {
-        // 回放的 RELEASED：本拍返回 false，清标志
-        s_replay_release = false;
-        pressed = false;
-    } else {
-        pressed = false;
+    if (s_event_count) {
+        const touch_input_event_t* event = &s_events[s_event_head];
+        s_read_point = event->point;
+        s_read_pressed = event->pressed;
+        s_event_head = (s_event_head + 1) % TOUCH_EVENT_CAPACITY;
+        --s_event_count;
     }
+    const touch_input_point_t point = s_read_point;
+    const bool pressed = s_read_pressed;
     portEXIT_CRITICAL(&s_mux);
     if (out != NULL) {
-        *out = pt;
+        *out = point;
     }
     return pressed;
+}
+
+void touch_input_discard_pending(void) {
+    portENTER_CRITICAL(&s_mux);
+    const bool held = s_ui_pressed || s_drop_until_release;
+    clear_ui_press_locked();
+    s_drop_until_release = held;
+    portEXIT_CRITICAL(&s_mux);
 }
 
 bool touch_input_ok(void) {

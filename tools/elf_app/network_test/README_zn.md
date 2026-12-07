@@ -2,7 +2,7 @@
 
 **中文** | [English](README.md)
 
-通过正式 ELF 网络接口验证 HTTP/HTTPS、WebSocket/WSS、TCP/TLS、固定远端 UDP、DNS 和 ICMP Ping。配套电脑端使用 Service Lab 的“服务 → 网络测试”，不需要另启回显脚本。支持 397、470，要求内容区至少 600×1000，以及支持缓冲容量、空闲断网计时、网络准备、DNS 和 Ping 接口的宿主网络能力。固件与测试 ELF 需配套更新。应用进入后调用 `network_prepare` 自动尝试联网，不发送业务请求；准备失败后可检查 Wi-Fi 设置，再点击“读取服务与证书”重试。
+通过正式 ELF 网络接口验证 HTTP/HTTPS、WebSocket/WSS、TCP/TLS、固定远端 UDP、DNS 和 ICMP Ping。配套电脑端使用 Service Lab 的“服务 → 网络测试”，不需要另启回显脚本。支持 397、470，要求内容区至少 480×720，以及支持缓冲容量、空闲断网计时、网络准备、DNS 和 Ping 接口的宿主网络能力。固件与测试 ELF 需配套更新。应用进入后调用 `network_prepare` 自动尝试联网，不发送业务请求；准备失败后可检查 Wi-Fi 设置，再点击“读取服务与证书”重试。
 
 ## 使用
 

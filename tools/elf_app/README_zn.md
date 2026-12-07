@@ -15,8 +15,12 @@
 - [番茄钟](pomodoro/README_zn.md)：离线专注与休息计时。
 - [重力迷宫](gravity_maze/README_zn.md)：倾斜控制、计分与循环音乐。
 - [录音机](recorder/README_zn.md)：单条录音的采集、保存与播放。
+- [MP3 播放器](mp3_player/README_zn.md)：目录选曲、播放、URL 下载、流式播放与文件删除。
 - [摄像与图片](imaging/README_zn.md)：摄像头取景、图片与显示效果。
 - [网络测试](network_test/README_zn.md)：协议收发、DNS/Ping 及生命周期验证。
+
+- [打地鼠](whack_mole/README_zn.md)：九宫格点击、难度与音频反馈。
+- [旋转测试](rotation_test/README_zn.md)：四向切换、布局尺寸与触摸位置验证。
 
 构建目标不等于应用已适配该设备。各应用文档注明实际内容区和能力要求，尤其不能把能生成 397 ELF 理解为能在 397 上运行。
 
@@ -105,13 +109,15 @@ $compiler = '<riscv32-esp-elf-gcc.exe 的完整路径>'
 ./tools/elf_app/build_app.ps1 -Compiler '<xtensa-esp32s3-elf-gcc.exe 的完整路径>' -AppDirectory ./tools/elf_app/hello -Target esp32s3 -OutputDirectory ./tools/elf_app/hello/build/397
 ```
 
-`-Target` 默认为 `esp32s31`，保留原输出路径；选择 `esp32s3` 时默认输出到 `<应用>/build/esp32s3`，可用 `-OutputDirectory` 指定其他目录。脚本会选择架构参数和配套二进制工具，并检查运行时导入。本地安装 JSON 的 target 必须为 `esp32s3`，大小与 SHA256 必须对应生成的 ELF，两者放在设备同一个应用目录。397 原生支持黑白，图片区域默认抖点，16/8 灰阶模式不可用。
+`-Target` 默认为 `esp32s31`，默认输出到 `<应用>/build/470`；选择 `esp32s3` 时输出到 `<应用>/build/397`，可用 `-OutputDirectory` 指定其他目录。脚本会选择架构参数和配套二进制工具，并检查运行时导入。本地安装 JSON 的 target 必须为 `esp32s3`，大小与 SHA256 必须对应生成的 ELF，两者放在设备同一个应用目录。397 原生支持黑白，图片区域默认抖点，16/8 灰阶模式不可用。
 
 
 
 ## 3. 构建与工程组织
 
 [build_app.ps1](build_app.ps1) 编译 `<目录名>.c`，加入当前 SDK 和 `tools/elf_app/common/` 的头文件路径。若应用目录有 `build_content.py`，先运行它；随后检查动态导入，再嵌入 `icon.pbm` 和可选 `assets.bin`。脚本不会自动编译目录中的其他 `.c` 文件；较小逻辑可按现有示例拆成私有头内实现，多源文件项目需要维护等价的自定义构建流程。
+
+各应用直接维护一套源码、原始资源和中英文 README。重力迷宫保留 `gravity_maze.c` 与 `gravity_maze_397.c`，图标、引擎和音乐共用；公共构建脚本在 `esp32s3` 目标存在 `<应用名>_397.c` 时选择该文件，输出仍使用应用名。资源脚本运行期间通过 `XZ_APP_TARGET` 获取目标，英文阅读据此生成对应分页；构建结束后恢复原环境值。
 
 当前标准编译选项如下；使用自定义构建时保留目标架构、位置无关代码、入口、导入检查和资源段处理：
 
@@ -182,6 +188,22 @@ if ((api->capabilities & required) != required || !api->host_context ||
 
 为存档定义版本、长度和必要校验。读取后先验证，再恢复状态；不要直接信任保存的数据。保存关键交互，长时间运行时限频保存，不逐帧或逐秒写 SD，也不只依赖退出回调保存。
 
+### 屏幕方向：`XZ_APP_CAP_ORIENTATION`
+
+`set_orientation(host, orientation)` 异步请求竖屏、左横屏、右横屏或倒置竖屏，方向值由 `xz_app_orientation_t` 定义；返回 `XZ_APP_OK` 表示已接纳，重复请求保留最后方向。刷新忙、画面切换或下拉菜单可见时延后执行。`get_orientation(host)` 返回已应用方向或负错误码；待机、唤醒恢复及离页期间接口返回 `XZ_APP_ERR_NOT_READY`，非法方向返回 `XZ_APP_ERR_INVALID`。
+
+`set_on_layout(host, callback, context)` 注册布局通知，空回调取消。注册时立即通知当前方向与内容区宽高；实际旋转后先更新 `api->width` / `api->height`，再调用回调，由应用调整或重建自己的子控件。相同方向不重复通知。调用前检查字段边界、能力位及函数指针。回调只在 UI 线程执行，不得阻塞或删除宿主根容器。
+
+宿主同步转换触摸坐标、调整状态栏，关闭托管键盘并请求整屏刷新。待机唤醒保留应用方向，退出前恢复进入应用时的方向；方向不持久化，也不自动订阅重力感应。
+
+### 顶部状态栏：`XZ_APP_CAP_STATUS_BAR`
+
+`set_status_bar_visible(host, visible)` 异步设置本应用顶部状态栏，`0` 隐藏、`1` 显示；其他值返回 `XZ_APP_ERR_INVALID`。默认显示，后一次请求覆盖前一次；方向与显隐请求可以合并为一次布局更新。返回 `XZ_APP_OK` 表示已接纳，刷新忙、画面切换或下拉菜单可见时等待执行。待机、唤醒恢复或离页时返回 `XZ_APP_ERR_NOT_READY`。
+
+`get_status_bar_visible(host)` 返回已应用的 `0` / `1`，或负错误码。调用前检查对应字段边界、能力位和函数指针。显隐实际变化后，宿主先更新内容区位置和 `api->width` / `api->height`，再通过 `set_on_layout` 通知应用重排；相同状态不重复通知。隐藏时使用完整逻辑 UI 高度，不改变板型物理边距；仍保留低电量警告、系统返回和全局下拉菜单。状态栏内的通知随状态栏隐藏，需要面向用户反馈的应用应使用自己的内容区提示。
+
+切换显隐会关闭托管键盘并请求整屏刷新。待机唤醒保留本应用设置，退出后新页面默认显示状态栏；不保存到系统设置。
+
 ### 扩展控件：`XZ_APP_CAP_WIDGETS`
 
 - `container`：固定区域传 `scroll_y == 0`，纵向滚动区域传非零。列表由容器与文本、按钮组合，没有单独列表数据模型；黑白图形使用绘图接口。
@@ -226,9 +248,28 @@ if ((api->capabilities & required) != required || !api->host_context ||
 
 ### 音频播放：`XZ_APP_CAP_AUDIO`
 
-托管前台播放，与录音互斥。`audio_get_caps` 查询实际支持的格式、来源与输出参数；当前支持 Ogg 封装单声道 Opus（`XZ_APP_AUDIO_OGG_OPUS`）及 16kHz 单声道 16 位 PCM WAV（`XZ_APP_AUDIO_WAV_PCM`），来源为应用资源节（`XZ_APP_AUDIO_ASSET`，用 `offset`/`length` 指定区域）或产品 SD 根目录下的相对路径（`XZ_APP_AUDIO_SD`，路径逐段校验，拒绝 `.`、`..` 与非法文件名）。`audio_play` 接纳请求后由宿主后台任务打开文件、解码和输出，返回成功仅表示请求已接纳；新请求替换当前播放。`audio_pause` 暂停或继续，暂停会关闭文件并归还音频硬件；`audio_stop` 请求停止，后台自行收尾。`audio_set_volume` 设置系统音量 0—100，与系统音量键共用，立即生效并持久化。`audio_get_status` 查询状态、结果码、进度、循环次数与当前系统音量，按调用方 `struct_size` 复制。
+托管前台播放，与录音互斥。`audio_get_caps` 查询实际支持的格式、来源与输出参数；当前支持 Ogg 封装单声道 Opus（`XZ_APP_AUDIO_OGG_OPUS`）、16kHz 单声道 16 位 PCM WAV（`XZ_APP_AUDIO_WAV_PCM`）及 MP3（`XZ_APP_AUDIO_MP3`），来源为应用资源节（`XZ_APP_AUDIO_ASSET`，用 `offset`/`length` 指定区域）、产品 SD 根目录下的相对路径（`XZ_APP_AUDIO_SD`，路径逐段校验，拒绝 `.`、`..` 与非法文件名）或 HTTP/HTTPS 直链（`XZ_APP_AUDIO_URL`，使用 `path` 传入 URL）。`audio_play` 接纳请求后由宿主后台任务打开文件、解码和输出，返回成功仅表示请求已接纳；新请求替换当前播放。`audio_pause` 暂停或继续，暂停会关闭本地文件并归还音频硬件；`audio_stop` 请求停止，后台自行收尾。`audio_set_volume` 设置系统音量 0—100，与系统音量键共用，立即生效并持久化。`audio_get_status` 查询状态、结果码、进度、循环次数与当前系统音量，按调用方 `struct_size` 复制。
 
-系统对话、录音测试等音频业务优先于应用播放：被抢占时播放失败或中断，`result` 为 `XZ_APP_ERR_BUSY`。待机、离页与推白等待期间自动暂停并归还硬件，恢复前台后继续。播放期间宿主保持功放与运行频率并阻止无操作待机；应用仍应在退出回调或离页前停止不需要的播放。
+系统对话、录音测试等音频业务优先于应用播放：被抢占时播放失败或中断，`result` 为 `XZ_APP_ERR_BUSY`。本地音频在待机、离页与推白等待期间自动暂停并归还硬件，恢复前台后继续；URL 音频在离开前台时停止并关闭连接，需要重新播放。播放期间宿主保持功放与运行频率并阻止无操作待机；应用仍应在退出回调或离页前停止不需要的播放。
+
+MP3 支持 MPEG-1/2/2.5 Layer III、8—48kHz、单声道或立体声及 CBR/VBR；宿主混合双声道并通过低通重采样输出 16kHz 单声道。支持跳过 ID3 标签，本地来源识别 Xing/Info 时长和编码延迟信息；不扫描全文件建立时长索引，没有可用时长标签时 `duration_ms` 在播放结束前为零。输入中途切换采样率或声道数不受支持。MP3 使用有界 PSRAM 读取缓冲，不整文件缓存；暂停保留解码及滤波状态，循环重新打开音频区域。不提供拖动定位、标签展示或其他 MPEG 音频层。应用须先检查 `audio_get_caps` 返回的 `formats & XZ_APP_AUDIO_MP3`，旧固件不支持该格式。
+
+`xz_app_audio_config_t.flags` 默认置零，保留系统 Idle 检查。应用可显式设置 `XZ_APP_AUDIO_SKIP_IDLE_CHECK`，允许音频模式和硬件正常、无其他音频占用时在系统尚未进入 Idle 的阶段播放；该标志适用于所有播放来源，不跳过初始化、实际资源占用或硬件就绪检查。录音仍沿用默认 Idle 检查。新字段追加在结构末尾，宿主按 `struct_size` 判断是否存在，旧 ELF 的短结构按 `flags = 0` 处理；保持 ABI 版本不变。旧固件不识别此标志，使用时需更新宿主固件。
+
+URL 来源复用 `audio_play`、`audio_pause`、`audio_stop` 和 `audio_get_status`，三种格式沿用上述编码限制。先检查 `audio_get_caps` 的 `sources & XZ_APP_AUDIO_URL`，再设置 `source = XZ_APP_AUDIO_URL`、`format` 和 `path`；`offset`、`length`、`loop` 必须为零。无需由 ELF 读取网络分块或调用下载接口，宿主分块接收并解码，不保存到 SD 卡。
+
+URL 播放仅支持直接返回 HTTP 200 的 GET 音频地址，HTTPS 使用系统信任根；不跟随重定向，不提供自定义认证头、定位、循环或断线重连。网络采用有界接收缓冲，暂停保留连接、压缩数据与解码状态，缓冲满后停止消费网络数据；服务器仍可能因长时间暂停主动断开。连接及主动读取的超时为 15 秒，整首播放不设总期限。网络失败通过音频状态返回错误码，重新播放会建立新请求。WAV 要求 `fmt ` 位于 `data` 前；Ogg 校验每页 CRC，不预读尾部，收到 EOS 页后更新时长。网络 MP3 按帧顺序解码，总时长在结束时确定，不应用 Xing/Info 编码延迟裁剪。
+
+播放 SD 根目录下的 `music/example.mp3`（先检查音频接口及上述格式能力）：
+
+```c
+xz_app_audio_config_t config = {0};
+config.struct_size = sizeof(config);
+config.source = XZ_APP_AUDIO_SD;
+config.format = XZ_APP_AUDIO_MP3;
+config.path = "music/example.mp3";
+int result = api->audio_play(api->host_context, &config);
+```
 
 ### 托管联网：`XZ_APP_CAP_NETWORK`
 
@@ -264,7 +305,56 @@ ICMP 回显受路由、目标主机及防火墙策略影响；无回复不证明
 
 联网错误新增 `XZ_APP_ERR_TIMEOUT` 与 `XZ_APP_ERR_CANCELLED`，`error_code` 为可选底层数值码。状态中的收发字节数只计应用正文或负载并饱和到 UINT32_MAX，不包括协议开销，也不证明对端已经处理。接口不构成原生 ELF 的安全沙箱。[网络测试应用](network_test/README_zn.md)提供使用示例。
 
+### 应用文件与 URL 下载：`XZ_APP_CAP_FILES`
+
+`storage_write` 是每键最多 16KiB 的私有配置存储，不是下载接口。HTTP 已支持分块接收；新文件接口支持大文件分块读写，`download_start` 在宿主网络线程直接落盘，不把整文件放入 RAM，也不要求应用通过定时器搬运网络分块。
+
+文件路径相对 `metalio/e-ink/apps/<installedName>/`，例如 `music/song.mp3`。仅允许本应用目录；拒绝绝对路径、盘符、反斜杠、`.`、`..`、空路径段及宿主 `.xz-` 临时文件、`.cloud-backup` 备份。业务文件必须放在子目录中，安装根目录的 ELF、安装清单及其它根文件不可读取、覆盖、改名或删除。空字符串仅用于查询安装目录的属性或目录内容。根目录列表只显示业务目录；卸载不会递归删除手动添加的业务目录。
+
+检查 `download_start` 字段边界、`XZ_APP_CAP_FILES` 及所用函数指针。`file_start(host, config, &id)` 复制路径及写入内容，在后台执行；每应用同时一个文件任务，完成后可提交下一任务，旧结果随新任务替换或 `file_close` 撤销。`file_get_status` 返回 RUNNING、COMPLETE、ERROR 或 CANCELLED，成功接纳不等于操作完成。结果结构按 `struct_size` 容量复制。后台仍在收尾时新任务返回 BUSY；离页、推白、待机或退出会取消文件任务，已接纳的单次提交可能已经完成，不能把取消当成回滚。
+
+- STAT 返回一项属性；LIST 每页至多 16 项，用 `file_get_entry` 按索引复制，`next_cursor` 非零时继续下一页。目录顺序由文件系统决定；目录变化后应从零重新列举，不承诺分页快照稳定。
+- MKDIR 创建单级目录，父目录须存在；已有同名目录视为成功。RENAME 可在本应用目录内移动，不覆盖目标。REMOVE 只删除文件或空目录，不递归删除。
+- READ/WRITE 的 `length` 每次至多 64KiB，这是分块容量而非文件总量限制。READ 用 `file_get_data` 复制完整本次结果，空缓冲查询大小；不足返回 LIMIT，结果仍保留。到达 EOF 返回零字节。文件总大小受 SD 文件系统及底层偏移类型限制。
+- WRITE 默认在已有文件的 `offset` 位置原位写入；失败或取消可能已写入部分字节。设置 `XZ_APP_FILE_TRUNCATE` 且 `offset=0` 时，先写同目录临时文件、刷盘关闭，再事务替换完整文件，失败保留旧文件。可用此方式创建文件，再按偏移继续分块写入。
+
+下载同时要求 `XZ_APP_CAP_NETWORK`。`download_start(host, net_config, path, overwrite, &id)` 仅支持 HTTP/HTTPS GET 直链，复用网络句柄、`network_get_status`、`network_get_header` 和 `network_close`，不向 `network_read` 入队。HTTPS 沿用现有证书验证及可选信任根。请求头会复制，禁止记录 URL、凭据及正文。`timeout_ms` 为 1000—INT_MAX 毫秒的总期限；准备网络最多等待 60 秒，剩余期限用于传输与落盘。`receive_buffer_size` 仍须为正，用于底层 HTTP 接收缓冲；不额外分配应用接收队列。`response_size_limit=0` 不限制响应总量。
+
+目标父目录必须先创建；`overwrite=0` 遇到已有文件返回 EXISTS，`overwrite=1` 完整接收后才替换。只接纳 HTTP 200，不自动跟随重定向、重试或断点续传。`received_bytes` 是累计交给文件写入的字节数（32 位饱和计数），不是最终提交证明；COMPLETE 且 `worker_running=0` 才表示刷盘、提交及资源收尾完成。有 Content-Length 时核对最终长度；取消、网络失败、空间不足或写入失败会清理临时文件并保留旧目标，异常断电的 FAT 原子性不作保证。未完成临时文件在下一次相同业务目录的下载中覆盖清理。
+
+宿主需启用 FatFS 打开文件保护（`CONFIG_FATFS_FS_LOCK>0`，工程默认 32 项），否则不发布文件能力。正在被音频、图片等模块打开的文件不能执行冲突写入、删除或改名；失败通过结果码及底层错误码报告，应用应先释放使用者再重试。
+
+同一应用的下载与 MKDIR/READ/WRITE/RENAME/REMOVE 串行，冲突返回 BUSY；STAT/LIST 仍可查询。长下载不能通过后台工作阻止手动待机；离页或待机会请求取消，网络后端收尾仍计入系统待机及升级检查。
+
+例如先创建业务目录，轮询完成后再发起下载：
+
+```c
+xz_app_file_config_t directory = {0};
+directory.struct_size = sizeof(directory);
+directory.operation = XZ_APP_FILE_MKDIR;
+directory.path = "downloads";
+int result = api->file_start(api->host_context, &directory, &file_id);
+```
+
+确认该文件任务 COMPLETE 后：
+
+```c
+xz_app_net_config_t request = {0};
+request.struct_size = sizeof(request);
+request.protocol = XZ_APP_NET_HTTP;
+request.address = user_url;
+request.method = "GET";
+request.timeout_ms = 300000;
+request.receive_buffer_size = 4096;
+int result = api->download_start(api->host_context, &request,
+    "downloads/example.bin", 0, &network_id);
+```
+
+需要把下载的音频或图片交给现有 SD 来源接口时，用 `file_get_sd_path(host, path, buffer, capacity)` 换算为产品根相对路径。例如 `music/song.mp3` 转为 `apps/<installedName>/music/song.mp3`，再传给 `audio_play`。返回值为不含终止符的 UTF-8 字节数，缓冲容量须包含终止符；超过现有 SD 来源接口的 240 字节路径上限返回 LIMIT。换算不访问文件，也不证明文件存在。
+
 ### 返回值
+
+文件操作另提供 `XZ_APP_ERR_EXISTS`，表示目标已存在或目录非空，需要先确认目标再重试。
 
 `XZ_APP_OK` 为零；`XZ_APP_ERR_INVALID` 为参数错误，`XZ_APP_ERR_NOT_READY` 为环境未就绪，`XZ_APP_ERR_NOT_FOUND` 为对象不存在，`XZ_APP_ERR_LIMIT` 为资源或容量上限，`XZ_APP_ERR_IO` 为存储、采集或未细分的解码失败，`XZ_APP_ERR_MEMORY` 为分配失败，`XZ_APP_ERR_UNSUPPORTED` 为格式或功能未支持，`XZ_APP_ERR_BUSY` 为资源被其他业务占用。并非所有函数都返回这些值：控件创建检查空指针，定时器创建检查零，文本与存储读取检查非负字节数，`get_local_date` 检查 1；`void` 函数没有结果码。不要把所有“非零”统一解释为失败。
 

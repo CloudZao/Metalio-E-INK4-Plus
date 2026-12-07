@@ -16,7 +16,7 @@
 
 ## 兼容性与限制
 
-内容区至少 600×900，需要时间、定时器、存储、控件、退出、提示和防自动待机能力。运行时阻止无操作待机，不保网；电源键仍可主动待机。断电可能丢失最近快照之后的进度；无后台响铃或唤醒。
+内容区至少 480×720，需要时间、定时器、存储、控件、退出、提示和防自动待机能力。运行时阻止无操作待机，不保网；电源键仍可主动待机。断电可能丢失最近快照之后的进度；无后台响铃或唤醒。
 
 [pomodoro.c](pomodoro.c) · [公共接口与生命周期](../README_zn.md#5-能力接口)
 
@@ -26,6 +26,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/pomodoro -Target esp32s31 -OutputDirectory ./tools/elf_app/pomodoro/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/pomodoro -Target esp32s3 -OutputDirectory ./tools/elf_app/pomodoro/build/397
 ```
 
 输出为本应用目录下的 `build/470/pomodoro.elf`。环境、安装清单和发布要求见[公共说明](../README_zn.md#8-发布与设备操作)。

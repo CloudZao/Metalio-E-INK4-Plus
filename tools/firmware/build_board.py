@@ -41,7 +41,6 @@ def main():
         parser.error(str(error))
     build = (args.build_dir or ROOT / "build" / args.board).resolve()
     defaults = [ROOT / "sdkconfig.defaults"]
-    # ESP-IDF 自动在每个 defaults 文件后加载对应的 .<target> 文件。
     defaults.append(board_dir / "sdkconfig.defaults")
     build.mkdir(parents=True, exist_ok=True)
     marker = build / "board-profile.txt"
@@ -57,7 +56,8 @@ def main():
     if config.exists() and not any(key + "=y" in config.read_text(encoding="utf-8").splitlines()
                                    for key in (selection, selection + "_GLOBAL")):
         parser.error("Existing sdkconfig selects a different board or product variant")
-    marker.write_text(args.board + "\n", encoding="utf-8")
+    if not marker.exists():
+        marker.write_text(args.board + "\n", encoding="utf-8")
     selected_defaults = build / "board-selection.defaults"
     selected_text = "".join("CONFIG_" + choice + "=y\n" if "CONFIG_" + choice == selection
                             else "# CONFIG_" + choice + " is not set\n" for choice in choices)

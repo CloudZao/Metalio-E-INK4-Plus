@@ -296,6 +296,10 @@ esp_err_t shared_i2c_bus_write_reg_locked(i2c_port_t port, uint8_t addr, uint8_t
     if (err != ESP_OK) {
         return err;
     }
+    if (len <= 1) {
+        const uint8_t bytes[2] = {reg, len ? data[0] : 0};
+        return i2c_master_transmit(device, bytes, len + 1, timeout_ms);
+    }
     i2c_master_transmit_multi_buffer_info_t buffers[] = {
         {.write_buffer = &reg, .buffer_size = 1},
         {.write_buffer = data, .buffer_size = len},

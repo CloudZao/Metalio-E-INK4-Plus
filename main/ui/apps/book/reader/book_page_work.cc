@@ -7,7 +7,6 @@
 #include "ui/apps/book/book_geom.h"
 #include "ui/apps/book/book_nav.h"
 #include "ui/apps/book/book_screen_priv.h"
-#include "ui/common/drawing/ui_theme.h"
 
 static constexpr const char* kTag = "ReaderPageWork";
 static std::atomic<ReaderPageResult*> completed{nullptr};
@@ -26,7 +25,6 @@ bool StartReaderPageWork(std::unique_ptr<ReaderPageResult> result) {
     loading_chapter.store(false);
     work->loading_chapter = &loading_chapter;
     work->result = std::move(result);
-    work->result->dark = UiThemeIsDark();
     work->prewarm = PrewarmPageFont;
     work->completed = [](std::unique_ptr<ReaderPageResult> result) {
         completed.store(result.release(), std::memory_order_release);
@@ -51,7 +49,7 @@ bool StartReaderPageWork(std::unique_ptr<ReaderPageResult> result) {
     work->text_left = area.x1;
     work->text_top = area.y1;
     if (work->background && st.reader.background_mode == work->background &&
-        st.reader.background_dark == work->result->dark && st.reader.background_image &&
+        st.reader.background_image &&
         st.reader.background_image->width == work->screen_width &&
         st.reader.background_image->height == work->screen_height) {
         work->background_image = st.reader.background_image;

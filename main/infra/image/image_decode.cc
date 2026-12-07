@@ -308,7 +308,8 @@ bool DecodeImageFileToL8(const char* path, int max_w, int max_h, RasterImage& ou
         }
         return false;
     }
-    FirmwareMemoryDemand demand(size_t(std::max(0, max_w)) * std::max(0, max_h) * 2 + 256 * 1024);
+    const size_t working_bytes = size_t(std::max(0, max_w)) * std::max(0, max_h) * 2 + 256 * 1024;
+    FirmwareMemoryDemand demand(working_bytes);
     std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"), std::fclose);
     if (!file) {
         CaptureStorageError(storage_error, StorageStage::Open, errno);
@@ -398,7 +399,8 @@ bool DecodeImageFileToL8(const char* path, int max_w, int max_h, RasterImage& ou
         }
         return false;
     };
-    if (sz > 4 * 1024 * 1024) {
+    // 压缩输入与解码工作区同时驻留；预算不足时直接复用文件流解码。
+    if (sz > 4 * 1024 * 1024 || !FirmwarePsramCanAllocate(static_cast<size_t>(sz), working_bytes)) {
         if (!rewind_file()) {
             return false;
         }

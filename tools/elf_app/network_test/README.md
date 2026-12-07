@@ -2,7 +2,7 @@
 
 **English** | [中文](README_zn.md)
 
-Verify HTTP/HTTPS, WebSocket/WSS, TCP/TLS, fixed-peer UDP, DNS and ICMP Ping through the public ELF network API. Use Service Lab’s Services → Network tests on the computer; no separate echo script is required. The app supports 397 and 470 with a content area of at least 600×1000 and a host network API supporting configurable buffers, idle-disconnect timing, network preparation, DNS and Ping. Update firmware and test ELF together. On entry, the app calls `network_prepare` to attempt networking without sending business requests. If preparation fails, check Wi-Fi settings and retry with Prepare services.
+Verify HTTP/HTTPS, WebSocket/WSS, TCP/TLS, fixed-peer UDP, DNS and ICMP Ping through the public ELF network API. Use Service Lab’s Services → Network tests on the computer; no separate echo script is required. The app supports 397 and 470 with a content area of at least 480×720 and a host network API supporting configurable buffers, idle-disconnect timing, network preparation, DNS and Ping. Update firmware and test ELF together. On entry, the app calls `network_prepare` to attempt networking without sending business requests. If preparation fails, check Wi-Fi settings and retry with Prepare services.
 
 ## Use
 

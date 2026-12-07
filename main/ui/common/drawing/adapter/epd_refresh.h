@@ -2,6 +2,19 @@
 #include <cstdint>
 #include "config.h"
 
+inline constexpr int kEpdFullRefreshOptions[] = BOARD_DISPLAY_FULL_REFRESH_OPTIONS;
+inline constexpr int kEpdFullRefreshOptionCount = sizeof(kEpdFullRefreshOptions) / sizeof(kEpdFullRefreshOptions[0]);
+
+static constexpr bool EpdFullRefreshCountSupported(int count) {
+    for (int option : kEpdFullRefreshOptions) {
+        if (option == count && option > 0 && option <= INT32_MAX - 2) {
+            return true;
+        }
+    }
+    return false;
+}
+static_assert(EpdFullRefreshCountSupported(BOARD_DISPLAY_PARTIALS_PER_FULL));
+
 enum class EpdRefreshProfile : int {
     Clear = 0,     // 清晰档
     Balanced = 1,  // 均衡档
@@ -46,7 +59,13 @@ enum class EpdEffect : int {
     Wipe,    // 按翻页方向推白
 };
 
-/** @brief 读取 EPDiy 页面刷新方式，适用于应用切换、开关机及待机，默认推白。 */
+/** @brief 读取周期全刷的局刷次数阈值。 */
+int EpdGetFullRefreshCount();
+
+/** @brief 设置周期全刷次数并请求保存，仅支持板级声明的选项。 */
+bool EpdSetFullRefreshCount(int count);
+
+/** @brief 读取 EPDiy 页面刷新方式，适用于应用切换、开关机及待机，默认直接刷新。 */
 EpdEffect EpdGetScreenEffect();
 
 /** @brief 设置 EPDiy 页面刷新方式并请求保存，仅支持推白和直接刷新。 */

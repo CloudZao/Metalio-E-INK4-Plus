@@ -14,7 +14,7 @@ static int AppInit(int argc, char** argv) {
     if (app->abi_version != XZ_APP_ABI_VERSION || app->struct_size < offsetof(xz_app_api_t, asset_context)) return 0;
     if (!app->label || !app->button || !app->set_text) return 0;
     zh = app->language && app->language[0] == 'z';
-    return app->width >= 600 && app->height >= 1000;
+    return app->width >= 480 && app->height >= 720;
 }
 static void ResetText(void) { text_len = 0; text[0] = 0; }
 static void Add(const char* value) {

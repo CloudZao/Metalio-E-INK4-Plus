@@ -42,7 +42,8 @@ extern "C" {
 
 #define SD_FILE_NAME_MAX_BYTES 246                            // 用户文件名的 UTF-8 字节上限，包含扩展名
 #define SD_FILE_NAME_CAPACITY (SD_FILE_NAME_MAX_BYTES + 1)    // 文件名缓冲区，包含终止符
-#define SD_FILE_PATH_CAPACITY (512 + sizeof(SD_MOUNT_POINT))  // 与传输服务一致的完整路径容量
+#define SD_WEB_PATH_CAPACITY 512                             // AP 网页路径容量，包含终止符，不含挂载点
+#define SD_FILE_PATH_CAPACITY (SD_WEB_PATH_CAPACITY + sizeof(SD_MOUNT_POINT)) // 含挂载点的完整路径容量
 
 /** @brief 检查用户文件名长度及 FAT 不允许的名称字符 */
 static inline int SdIsValidFileName(const char* name) {
@@ -59,6 +60,27 @@ static inline int SdIsValidFileName(const char* name) {
         }
     }
     return 1;
+}
+
+/** @brief 检查相对路径字节数及目录段，拒绝绝对路径、空段和上级目录。 */
+static inline int SdIsValidRelativePath(const char* path, size_t max_bytes) {
+    if (path == NULL || path[0] == '\0' || path[0] == '/' || strlen(path) > max_bytes ||
+        strchr(path, '\\') != NULL || strchr(path, ':') != NULL) {
+        return 0;
+    }
+    const char* part = path;
+    for (;;) {
+        const char* end = strchr(part, '/');
+        const size_t length = end ? (size_t)(end - part) : strlen(part);
+        if (length == 0 || (length == 1 && part[0] == '.') ||
+            (length == 2 && part[0] == '.' && part[1] == '.')) {
+            return 0;
+        }
+        if (end == NULL) {
+            return 1;
+        }
+        part = end + 1;
+    }
 }
 
 /** @brief 获取不截断 UTF-8 字符且不超过字节预算的前缀长度 */
@@ -87,8 +109,13 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_SETTINGS SD_APP_ROOT "/settings"                 // 用户配置
 #define SD_PATH_KEY_BINDINGS SD_PATH_SETTINGS "/key_bindings.json"  // 按键绑定配置
 #define SD_PATH_WIFI_CONFIG SD_PATH_SETTINGS "/wificonfig.json"  // 无线网络配置
+#define SD_PATH_SYS_CONFIG SD_PATH_SETTINGS "/sys_config.json"  // 系统配置与设备校准镜像
+#define SD_PATH_READER_DATA SD_PATH_SETTINGS "/reader_data.json"  // 阅读摘要镜像，不包含逐本记录
 
 #define SD_PATH_SYSTEM SD_PATH_SETTINGS "/system"  // 系统持久数据
+#define SD_PATH_TELEPHONY SD_PATH_SYSTEM "/telephony"  // 通讯录与通话记录
+#define SD_PATH_PHONE_CONTACTS SD_PATH_TELEPHONY "/contacts.json"
+#define SD_PATH_CALL_LOG SD_PATH_TELEPHONY "/call_log.json"
 #define SD_PATH_LOGS SD_PATH_SYSTEM "/logs"
 #define SD_PATH_RUNTIME_LOG SD_PATH_LOGS "/metalio_logs.txt"
 #define SD_PATH_COREDUMP SD_PATH_LOGS "/metalio_coredump.elf"
@@ -115,8 +142,6 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_WALLPAPER_APP_TEMP SD_PATH_TEMP "/wallpaper"       // 壁纸应用缓存
 #define SD_PATH_WALLPAPER_TEMP SD_PATH_WALLPAPER_APP_TEMP "/work"  // 图片解码系数后备文件
 #define SD_PATH_WALLPAPER_META SD_PATH_WALLPAPER_APP_TEMP "/meta"  // 壁纸名称元数据
-#define SD_PATH_TRANSFER_TEMP SD_PATH_TEMP "/transfer"             // 传输应用缓存
-#define SD_PATH_TRANSFER_WORK SD_PATH_TRANSFER_TEMP "/work"        // 下载和预览工作文件
 
 #define SD_PATH_BOOK_FONT SD_PATH_FONTS "/misans_40_2.ef"                   // 默认阅读字体
 #define SD_PATH_BOOK_FONT_ALT SD_PATH_FONTS "/font_misans_regular_25_2.ef"  // 备用阅读字体

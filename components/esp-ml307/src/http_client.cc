@@ -794,6 +794,8 @@ void HttpClient::AddBodyData(std::string data) {
             return;
         }
         if (!available) {
+            // 无总期限的流式请求允许消费者暂停；背压不等同于网络接收超时。
+            if (!request_deadline_us_) continue;
             last_error_ = ETIMEDOUT;
             connection_error_.store(true);
             xEventGroupSetBits(event_group_handle_, EC801E_HTTP_EVENT_ERROR);

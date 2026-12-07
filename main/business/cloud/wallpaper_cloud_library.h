@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <string>
-#include <vector>
 #include "business/cloud/book_cloud_library.h"
 
 struct CloudWallpaperTask {
@@ -16,9 +15,6 @@ struct CloudWallpaperTask {
 
     /** @brief 本地落盘路径 */
     std::string LocalPath() const;
-
-    /** @brief 本地是否已存在对应文件 */
-    bool IsDownloaded() const;
 };
 
 /** @brief 列表标题：imageName_originalFilename */
@@ -35,6 +31,3 @@ bool WriteWallpaperMeta(const char* wallpaper_path, const std::string& image_nam
 bool DownloadCloudWallpaper(const CloudWallpaperTask& task, std::string& err_out,
                             CloudDownloadProgressFn on_progress = nullptr, void* progress_user = nullptr,
                             DownloadGate* gate = nullptr, const char* save_path = nullptr, bool overwrite = false);
-
-/** @brief 删除本地云壁纸文件及元数据 */
-bool DeleteCloudWallpaperLocal(const CloudWallpaperTask& task, std::string& err_out);

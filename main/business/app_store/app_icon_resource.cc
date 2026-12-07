@@ -91,6 +91,8 @@ std::shared_ptr<const AppStoreIcon> AppStoreIconsReadElf(FILE* file, size_t size
 }
 
 void AppStoreIconsSetSource(lv_obj_t* image, const void* source, int edge) {
+    lv_obj_set_style_image_recolor(image, lv_obj_get_style_text_color(image, LV_PART_MAIN), 0);
+    lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, 0);
     if (edge > 0 && edge <= 65535 && lv_image_src_get_type(source) == LV_IMAGE_SRC_VARIABLE) {
         const auto* original = static_cast<const lv_image_dsc_t*>(source);
         if (original->header.cf == LV_COLOR_FORMAT_I1 && original->header.w == 128 && original->header.h == 128 &&

@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import textwrap
 import unicodedata
@@ -20,6 +21,9 @@ for i, match in enumerate(matches):
     title = body.split('\n', 1)[0].strip()
     chapters.append((title, body))
 chapters.append(('Project Gutenberg License', text[end:]))
+compact = os.environ.get("XZ_APP_TARGET") == "esp32s3"
+line_width = 28 if compact else 42
+page_lines = 8 if compact else 12
 pages = []
 index = []
 for title, body in chapters:
@@ -27,11 +31,11 @@ for title, body in chapters:
     for paragraph in re.split(r'\n\s*\n', body.strip()):
         plain = ' '.join(paragraph.split())
         if plain:
-            lines.extend(textwrap.wrap(plain, width=42, break_long_words=True, break_on_hyphens=False))
+            lines.extend(textwrap.wrap(plain, width=line_width, break_long_words=True, break_on_hyphens=False))
             lines.append('')
     start = len(pages)
-    for at in range(0, len(lines), 12):
-        pages.append('\n'.join(lines[at:at+12]).rstrip())
+    for at in range(0, len(lines), page_lines):
+        pages.append('\n'.join(lines[at:at+page_lines]).rstrip())
     index.append((title, start, len(pages)-start))
 words = []
 seen = set()

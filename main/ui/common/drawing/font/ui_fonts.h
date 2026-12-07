@@ -22,8 +22,12 @@ const lv_font_t* UiFontCompact(const lv_font_t* preferred);
 struct UiFontResource;
 using UiFontResourcePtr = std::shared_ptr<UiFontResource>;
 
-/** @brief 在后台加载 fonts_ttf 内的 TTF/OTF 字体及本机字号；空文件名表示默认字体。 */
-UiFontResourcePtr UiFontLoadFile(const char* file);
+/**
+ * @brief 后台加载字体；预览仅加载单字号及有界文件缓存，空文件名表示默认字体。
+ * @param preview_only 是否仅加载预览资源，不可用于正式应用
+ * @param error 失败原因：FreeType 错误码，-1 表示存储卡不可访问
+ */
+UiFontResourcePtr UiFontLoadFile(const char* file, bool preview_only = false, int* error = nullptr);
 
 /** @brief 取得预览字体，调用方须保留资源所有权；介质代次变化后返回空。 */
 const lv_font_t* UiFontPreview(const UiFontResourcePtr& resource);

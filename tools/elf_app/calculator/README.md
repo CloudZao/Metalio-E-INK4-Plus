@@ -16,7 +16,7 @@ Enter `2 + 3 × 4 =` to obtain `20`. Enter a new number after division-by-zero o
 
 ## Compatibility and limits
 
-Requires at least 600×900 content space; the current 397 content area is too small. Results are not persisted.
+Requires at least 480×720 content space. Results are not persisted.
 
 [calculator.c](calculator.c) · [Shared interfaces and lifecycle](../README.md#5-capability-interfaces)
 
@@ -26,6 +26,7 @@ From the repository root, activate the matching ESP toolchain and set `$compiler
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/calculator -Target esp32s31 -OutputDirectory ./tools/elf_app/calculator/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/calculator -Target esp32s3 -OutputDirectory ./tools/elf_app/calculator/build/397
 ```
 
 Output is `build/470/calculator.elf` relative to this app. See [shared instructions](../README.md#8-publishing-and-device-operations) for the environment, installation manifest and publication requirements.
@@ -38,15 +39,17 @@ Build the original calculator from the repository root:
 
 ```powershell
 $compiler = '<full path to riscv32-esp-elf-gcc.exe>'
-./tools/elf_app/calculator/build.ps1 -Compiler $compiler
+./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/calculator -Target esp32s31
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/calculator -Target esp32s3
 ```
 
-The output is `tools/elf_app/calculator/calculator.elf`. To start another app, copy the directory and keep the directory name and main source name consistent:
+The output is `tools/elf_app/calculator/build/470/calculator.elf`. To start another app, copy the directory and keep the directory name and main source name consistent:
 
 ```powershell
 Copy-Item -LiteralPath ./tools/elf_app/calculator -Destination ./tools/elf_app/my_app -Recurse
 Rename-Item -LiteralPath ./tools/elf_app/my_app/calculator.c -NewName my_app.c
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/my_app
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/my_app -Target esp32s3
 ```
 
 Keep the `app_main` argument, ABI, interface availability and content-area size checks. Adapt layout, callbacks and business logic to the new app; do not link LVGL or ESP-IDF directly. Replace the calculator-specific `calculator_engine.h` as needed, create your own `icon.pbm` and upload under a new app ID. Passing entry, resource and import checks does not verify device interaction; follow the [shared validation checklist](../README.md#9-validation-and-troubleshooting) before publishing.

@@ -23,6 +23,7 @@
 #include "business/reader/book_reader_prefs.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/drawing/rendering/epd_content_policy.h"
 
 // One-bit output needs a stippled texture to retain the reference's light gray blocks.
 static const lv_image_dsc_t* EmptyWeekTexture() {
@@ -268,6 +269,7 @@ void RenderReadingHome() {
         } else {
             lv_obj_set_style_bg_image_src(bar, EmptyWeekTexture(), 0);
             lv_obj_set_style_bg_image_tiled(bar, true, 0);
+            EpdSetContentRole(bar, EpdContentRole::UiMonochrome);
         }
         lv_obj_set_pos(bar, i * day_w + (day_w - bw) / 2, chart_bottom - bar_h);
         Book_DisableScroll(bar);

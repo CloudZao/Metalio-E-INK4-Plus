@@ -16,7 +16,7 @@
 
 ## 兼容性与限制
 
-内容区至少 600×1000，且当前实现要求完整的现有接口结构及资源读取函数。SD 不可用或读取失败时校验失败。
+内容区至少 480×720，且当前实现要求完整的现有接口结构及资源读取函数。SD 不可用或读取失败时校验失败。
 
 [package_check.c](package_check.c) · [公共接口与生命周期](../README_zn.md#5-能力接口)
 
@@ -26,6 +26,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/package_check -Target esp32s31 -OutputDirectory ./tools/elf_app/package_check/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/package_check -Target esp32s3 -OutputDirectory ./tools/elf_app/package_check/build/397
 ```
 
 输出为本应用目录下的 `build/470/package_check.elf`。环境、安装清单和发布要求见[公共说明](../README_zn.md#8-发布与设备操作)。

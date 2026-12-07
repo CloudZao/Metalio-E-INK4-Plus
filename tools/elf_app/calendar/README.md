@@ -16,7 +16,7 @@ February 2024 includes day 29. Startup and Today read the host date; when unavai
 
 ## Compatibility and limits
 
-Requires at least 600×1000. No lunar calendar, holidays, reminders or background calendar sync; a missing host date is not a valid today.
+Requires at least 480×720. No lunar calendar, holidays, reminders or background calendar sync; a missing host date is not a valid today.
 
 [calendar.c](calendar.c) · [Shared interfaces and lifecycle](../README.md#5-capability-interfaces)
 
@@ -26,6 +26,7 @@ From the repository root, activate the matching ESP toolchain and set `$compiler
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/calendar -Target esp32s31 -OutputDirectory ./tools/elf_app/calendar/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/calendar -Target esp32s3 -OutputDirectory ./tools/elf_app/calendar/build/397
 ```
 
 Output is `build/470/calendar.elf` relative to this app. See [shared instructions](../README.md#8-publishing-and-device-operations) for the environment, installation manifest and publication requirements.

@@ -5,13 +5,17 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <string>
 #include <esp_log.h>
+#include <font_awesome.h>
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/fixed_footer.h"
 #include "ui/apps/app_store/app_store_screen.h"
 #include "assets/lang_app_store.h"
 #include "assets/lang_config.h"
+#include "assets/lang_screen.h"
 #include "infra/storage/sd_paths.h"
+#include "infra/diagnostics/firmware_memory.h"
 #include "business/app_store/app_store_icons.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/storage/settings.h"
@@ -22,12 +26,18 @@
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_options.h"
 #include "ui/common/widgets/screen_text.h"
+#include "ui/common/widgets/ime/zh_CN/screen_pinyin_input.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/input/screen_gesture.h"
+#include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/drawing/ui_scale.h"
 #include "ui/common/runtime/screen_common_nav.h"
 
-enum class AppStoreScreenFilter { All, Uninstalled, Installed, Downloading };
+LV_FONT_DECLARE(font_awesome_30_1);
+
+// 默认分类展示全部应用。
+enum class AppStoreScreenFilter { All, Recommend, Game, Office, Puzzle, Focus, Trend };
 
 struct AppStoreScreenPage {
     ScreenFixedFooter detail_frame;  // 详情滚动内容与固定操作区
@@ -46,14 +56,21 @@ struct AppStoreScreenPage {
     lv_obj_t* list_frame = nullptr;                           // 列表外框
     lv_obj_t* count = nullptr;                                // 当前筛选及应用数量
     lv_obj_t* list = nullptr;                                 // 横向应用行列表
-    lv_obj_t* title = nullptr;                                // 商店标题
+    lv_obj_t* page_label = nullptr;                           // 底栏页码 current/total
     lv_obj_t* detail_title = nullptr;                         // 详情标题
+    lv_obj_t* toolbar = nullptr;                              // 筛选与刷新工具栏
+    lv_obj_t* search_row = nullptr;                           // 标题与工具栏之间的搜索框
+    lv_obj_t* search_input = nullptr;                         // 搜索输入
+    lv_obj_t* search_clear = nullptr;                         // 清空搜索
+    lv_obj_t* search_panel = nullptr;                         // 拼音输入遮罩层
+    lv_obj_t* search_keyboard = nullptr;                      // 拼音键盘
+    UiModal search_modal;                                    // 搜索输入期间的按键与离页处理
     lv_obj_t* refresh_button = nullptr;                       // 刷新入口
     lv_obj_t* notice = nullptr;                               // 仅覆盖标题区域的通知
     lv_obj_t* filter_button = nullptr;                        // 工具栏左侧筛选入口
     lv_obj_t* filter_overlay = nullptr;                       // 点击外部关闭的悬浮筛选层
     lv_obj_t* filters = nullptr;                              // 带边框的筛选面板
-    lv_obj_t* choices[4] = {};                                // 筛选选项按钮
+    lv_obj_t* choices[7] = {};                                // 应用类别筛选按钮
     lv_obj_t* status = nullptr;                               // 仅显示空状态
     lv_obj_t* detail = nullptr;                               // 应用详情页面层
     bool detail_expanded[2] = {true, true};                   // 应用描述与更新说明分别保存展开状态
@@ -61,7 +78,6 @@ struct AppStoreScreenPage {
     lv_obj_t* confirmation = nullptr;                         // 删除确认框
     AppStoreScreenFilter filter = AppStoreScreenFilter::All;  // 当前生效条件
     AppStoreOperation pending_operation = AppStoreOperation::Scan;  // 当前工作类型
-    bool list_dirty = false;  // 下载筛选成员变化后延后到轮询重建，保留事件中的控件
     bool expanded = false;    // 筛选是否展开
     bool empty = true;        // 当前筛选没有应用
     uint32_t retry_tick = 0;  // 跨页面请求收尾后的有限频率重试
@@ -75,12 +91,43 @@ struct AppStoreScreenPage {
     AppStoreItem selected;                                              // 详情或操作目标快照
     std::string server;                                                 // 已配置的商店 API 基址
     std::string scan_error;                                             // 本轮本地扫描错误，保留到加载结果提示
-    AppStoreCatalogPage pagination;                                     // 当前在线页，列表仅保留单页
-    size_t local_page = 1;                                              // 本地筛选页
-    std::vector<AppStoreItem> catalog;                                  // UI 线程持有的服务器应用
+    std::string search_query;                                           // 应用名称搜索关键字
+    AppStoreCatalogPage pagination;                                     // 在线目录进度；catalog 累计已拉取页
+    size_t local_page = 1;                                              // 本地列表页，从一开始
+    size_t list_pages = 1;                                              // 当前筛选结果总页数
+    std::vector<AppStoreItem> catalog;                                  // UI 线程持有的已累计服务器应用
     std::vector<AppStoreItem> installed;                                // UI 线程持有的已安装应用
     std::shared_ptr<AppStoreResult> pending;                      // 在途操作
 };
+
+static constexpr int kStoreSearchH = 84;   // 与工具栏同高
+static constexpr int kStoreSearchGap = 12; // 搜索框与工具栏间距
+// 列表下边与百问底栏操作条下边线对齐（操作条 BOTTOM_MID 且 y=-UiSy(4)）
+static constexpr lv_coord_t kStoreListBottomInset = UiSy(4);
+static constexpr lv_coord_t kStorePageLabelH = UiSy(28);  // 框内页码带，对齐百问 kPageIndicatorH
+
+static constexpr lv_coord_t kStoreListIcon = UiSx(84);
+static constexpr lv_coord_t kStoreListRowMin = UiSy(96);
+static constexpr lv_coord_t kStoreListPadVer = UiSy(12);
+static constexpr lv_coord_t kStoreListPadHor = UiSx(6);
+static constexpr lv_coord_t kStoreListPadCol = UiSx(16);
+static constexpr lv_coord_t kStoreListTextGap = UiSy(6);
+static constexpr lv_coord_t kStoreListActionW = UiSx(96);
+static constexpr lv_coord_t kStoreListActionH = UiSy(42);
+static size_t StoreListPageSize(lv_obj_t* list) {
+    lv_obj_update_layout(list);
+    const int height = lv_obj_get_content_height(list);
+    const int text_height = UiFont(UiFontRole::Large)->line_height +
+                            2 * UiFont(UiFontRole::Caption)->line_height + 2 * kStoreListTextGap;
+    const int row_body = std::max<int>(kStoreListRowMin,
+                                      std::max<int>(kStoreListIcon, text_height) + 2 * kStoreListPadVer);
+    const int row_pitch = row_body + 1;
+    if (height <= 0) {
+        return 1;
+    }
+    // n 行占 n * body + (n - 1) 条分隔线
+    return std::max<size_t>(1, static_cast<size_t>((height + 1) / row_pitch));
+}
 
 struct AppStoreScreenRow {
     AppStoreScreenPage* page;    // 所属页面，仅在 UI 线程访问
@@ -105,6 +152,40 @@ static const AppStoreItem* Find(const std::vector<AppStoreItem>& items, const st
     }
     return nullptr;
 }
+
+static bool ContainsIgnoreAsciiCase(const std::string& text, const std::string& query) {
+    return query.empty() || std::search(text.begin(), text.end(), query.begin(), query.end(),
+        [](unsigned char a, unsigned char b) {
+            const auto lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+            return lower(a) == lower(b);
+        }) != text.end();
+}
+
+static bool NameMatches(const AppStoreItem& item, const std::string& query) {
+    return ContainsIgnoreAsciiCase(item.name, query) || ContainsIgnoreAsciiCase(item.name_en, query);
+}
+
+static bool EqualsIgnoreAsciiCase(const std::string& text, const char* value) {
+    return text.size() == std::strlen(value) && ContainsIgnoreAsciiCase(text, value);
+}
+
+static bool CategoryMatches(const AppStoreItem& item, AppStoreScreenFilter filter) {
+    if (filter == AppStoreScreenFilter::All) {
+        return true;
+    }
+    static const char* zh[] = {"", "推荐", "游戏", "办公", "益智", "专注", "潮流"};
+    static const char* en[] = {"", "Recommended", "Games", "Office", "Puzzle", "Focus", "Trend"};
+    const int index = static_cast<int>(filter);
+    return EqualsIgnoreAsciiCase(item.category, zh[index]) || EqualsIgnoreAsciiCase(item.category, en[index]) ||
+           EqualsIgnoreAsciiCase(item.category_en, zh[index]) || EqualsIgnoreAsciiCase(item.category_en, en[index]);
+}
+
+static void Layout(AppStoreScreenPage* page);
+static void Render(AppStoreScreenPage* page);
+static void RefreshStoreSearchClear(AppStoreScreenPage* page);
+static void ApplyStoreSearch(AppStoreScreenPage* page, const char* query);
+static void CloseStoreSearch(bool apply);
+static void OpenStoreSearch(lv_event_t* event);
 
 static UiModal s_window_modal;
 
@@ -137,13 +218,17 @@ static void Frame(lv_obj_t* object, int border, int offset) {
     lv_obj_set_style_shadow_offset_y(object, offset, 0);
 }
 
+static bool FlipStoreList(int direction);
+
 static bool ScrollStorePage(int direction) {
     auto* page = s_current;
-    if (!page || page->expanded || page->confirmation) {
+    if (!page || page->expanded || page->confirmation || page->search_panel) {
         return false;
     }
-    return ScreenScrollViewportPage(page->detail ? page->detail_frame.Content() : page->list, direction,
-                                     page->detail ? nullptr : page->list);
+    if (page->detail) {
+        return ScreenScrollViewportPage(page->detail_frame.Content(), direction, nullptr);
+    }
+    return FlipStoreList(direction);
 }
 
 static void StoreViewportGesture(lv_event_t* event) {
@@ -177,6 +262,7 @@ static lv_obj_t* Button(lv_obj_t* parent, const char* text, int width, int heigh
     Fixed(button);
     lv_obj_set_size(button, width, height);
     lv_obj_set_style_border_width(button, 2, 0);
+    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
     lv_obj_set_style_radius(button, 10, 0);
     lv_obj_set_style_pad_all(button, 6, 0);
     lv_obj_remove_flag(button, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -200,8 +286,69 @@ static void Icon(lv_obj_t* parent, const AppStoreItem& item, int edge) {
     lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
 }
 
-static void Render(AppStoreScreenPage* page, bool reset_scroll = false);
 static void Details(AppStoreScreenPage* page);
+
+static void RefreshStoreSearchClear(AppStoreScreenPage* page) {
+    lv_obj_set_flag(page->search_clear, LV_OBJ_FLAG_HIDDEN, lv_textarea_get_text(page->search_input)[0] == '\0');
+}
+
+static void ApplyStoreSearch(AppStoreScreenPage* page, const char* query) {
+    if (page->search_query != query) {
+        page->search_query = query;
+        page->local_page = 1;
+        Render(page);
+    }
+}
+
+static void CloseStoreSearch(bool apply) {
+    auto* page = s_current;
+    if (!page || !page->search_panel) {
+        return;
+    }
+    if (apply) {
+        ApplyStoreSearch(page, lv_textarea_get_text(page->search_input));
+    } else {
+        lv_textarea_set_text(page->search_input, page->search_query.c_str());
+    }
+    lv_obj_remove_state(page->search_input, LV_STATE_FOCUSED);
+    lv_obj_set_style_opa(page->search_input, LV_OPA_TRANSP, LV_PART_CURSOR);
+    page->search_modal.Unbind();
+    lv_obj_delete(page->search_panel);
+    page->search_panel = nullptr;
+    page->search_keyboard = nullptr;
+}
+
+static void OpenStoreSearch(lv_event_t* event) {
+    auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
+    if (!page || page->search_panel || page->detail || page->confirmation) {
+        return;
+    }
+    page->expanded = false;
+    Layout(page);
+    auto* panel = lv_obj_create(page->root);
+    page->search_panel = panel;
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, lv_pct(100), lv_pct(100));
+    Fixed(panel);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(panel, [](lv_event_t* e) {
+        if (lv_event_get_target(e) == lv_event_get_current_target(e)) {
+            CloseStoreSearch(false);
+        }
+    }, LV_EVENT_CLICKED, nullptr);
+    auto* keyboard = ScreenPinyinInputCreate(panel, page->search_input, []() { CloseStoreSearch(true); });
+    if (!keyboard) {
+        lv_obj_delete(panel);
+        page->search_panel = nullptr;
+        ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+        return;
+    }
+    page->search_keyboard = keyboard;
+    lv_obj_set_style_opa(page->search_input, LV_OPA_COVER, LV_PART_CURSOR);
+    lv_obj_add_state(page->search_input, LV_STATE_FOCUSED);
+    page->search_modal.Bind(panel, [](void*) { CloseStoreSearch(false); });
+    lv_obj_move_foreground(page->search_row);
+}
 
 static bool CanOpen(const AppStoreScreenPage* page) {
     return !page->pending || page->pending_operation == AppStoreOperation::Scan ||
@@ -271,9 +418,6 @@ static void CancelInstall(AppStoreScreenPage* page, const std::string& id) {
         page->notice_sticky = false;
         lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
     } else {
-        if (page->filter == AppStoreScreenFilter::Downloading) {
-            page->list_dirty = true;
-        }
         page->queue.erase(std::remove_if(page->queue.begin(), page->queue.end(),
                                          [&](const AppStoreItem& item) { return item.app_id == id; }),
                           page->queue.end());
@@ -284,9 +428,27 @@ static void CancelInstall(AppStoreScreenPage* page, const std::string& id) {
 }
 
 static void Layout(AppStoreScreenPage* page) {
-    const int top = ScreenStatusBarHeight() + 168;
+    const int bar = ScreenStatusBarHeight();
+    const int search_top = bar + 8;
+    const int toolbar_top = search_top + kStoreSearchH + kStoreSearchGap;
+    const int top = toolbar_top + kStoreSearchH + 16;
+    if (page->search_row) {
+        lv_obj_set_pos(page->search_row, 20, search_top);
+        lv_obj_set_size(page->search_row, LV_HOR_RES - 40, kStoreSearchH);
+    }
+    if (page->toolbar) {
+        lv_obj_set_pos(page->toolbar, 20, toolbar_top);
+        lv_obj_set_size(page->toolbar, LV_HOR_RES - 40, kStoreSearchH);
+    }
+    if (page->filters) {
+        lv_obj_set_pos(page->filters, 20, top);
+    }
     lv_obj_set_pos(page->list_frame, 20, top);
-    lv_obj_set_size(page->list_frame, LV_HOR_RES - 40, LV_VER_RES - top - 16);
+    lv_obj_set_size(page->list_frame, LV_HOR_RES - 40, LV_VER_RES - top - kStoreListBottomInset);
+    if (page->page_label) {
+        lv_obj_set_width(page->page_label, LV_PCT(100));
+        lv_obj_set_height(page->page_label, kStorePageLabelH);
+    }
     lv_obj_move_foreground(page->status);
     if (page->expanded) {
         lv_obj_remove_flag(page->filter_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -294,12 +456,13 @@ static void Layout(AppStoreScreenPage* page) {
     } else {
         lv_obj_add_flag(page->filter_overlay, LV_OBJ_FLAG_HIDDEN);
     }
-    const bool no_installed =
-        page->filter == AppStoreScreenFilter::Installed ||
-        (page->filter == AppStoreScreenFilter::All && page->catalog_failed && page->catalog.empty());
-    lv_label_set_text(page->status, no_installed                                ? LangString_STORE_NO_INSTALLED
-                                    : page->filter == AppStoreScreenFilter::All ? LangString_STORE_EMPTY
-                                                                                : LangString_STORE_NO_MATCH);
+    const bool searching = !page->search_query.empty();
+    const bool no_installed = !searching && page->filter == AppStoreScreenFilter::All && page->catalog_failed &&
+                              page->catalog.empty();
+    lv_label_set_text(page->status, no_installed ? LangString_STORE_NO_INSTALLED
+                                    : searching || page->filter != AppStoreScreenFilter::All
+                                        ? LangString_STORE_NO_MATCH
+                                        : LangString_STORE_EMPTY);
     lv_obj_set_style_text_align(page->status, LV_TEXT_ALIGN_CENTER, 0);
     if (page->detail || !page->empty || Working(page)) {
         lv_obj_add_flag(page->status, LV_OBJ_FLAG_HIDDEN);
@@ -308,15 +471,8 @@ static void Layout(AppStoreScreenPage* page) {
         lv_obj_align(page->status, LV_ALIGN_CENTER, 0, top / 2);
     }
     const bool notice_visible = !lv_obj_has_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
-    for (auto* title : {page->title, page->detail_title}) {
-        if (!title) {
-            continue;
-        }
-        if (notice_visible) {
-            lv_obj_add_flag(title, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
-        }
+    if (page->detail_title) {
+        lv_obj_set_flag(page->detail_title, LV_OBJ_FLAG_HIDDEN, notice_visible);
     }
     if (notice_visible) {
         lv_obj_move_foreground(page->notice);
@@ -341,34 +497,33 @@ static void SetBlocked(lv_obj_t* button, bool blocked) {
 }
 
 static void Feedback(AppStoreScreenPage* page) {
-    const char* labels[] = {LangString_STORE_ALL_APPS, LangString_STORE_UNINSTALLED, LangString_STORE_INSTALLED,
-                            LangString_STORE_DOWNLOADING};
-    unsigned counts[4] = {};
+    const char* labels[] = {LangString_STORE_CAT_OFFICIAL, LangString_STORE_CAT_RECOMMEND, LangString_STORE_CAT_GAME,
+                            LangString_STORE_CAT_OFFICE,   LangString_STORE_CAT_PUZZLE,    LangString_STORE_CAT_FOCUS,
+                            LangString_STORE_CAT_TREND};
+    unsigned counts[7] = {};
+    unsigned matched = 0;
     auto count_item = [&](const AppStoreItem& item) {
-        const bool installed = Find(page->installed, item.app_id) != nullptr;
         ++counts[0];
-        ++counts[installed ? 2 : 1];
-        if (Queued(page, item.app_id)) {
-            ++counts[3];
+        for (int i = 1; i < 7; ++i) {
+            if (CategoryMatches(item, static_cast<AppStoreScreenFilter>(i))) {
+                ++counts[i];
+            }
+        }
+        if (CategoryMatches(item, page->filter) && NameMatches(item, page->search_query)) {
+            ++matched;
         }
     };
-    for (const auto& item : page->catalog) {
-        count_item(item);
+    for (const auto& remote : page->catalog) {
+        const auto* local = Find(page->installed, remote.app_id);
+        count_item(local ? *local : remote);
     }
     for (const auto& item : page->installed) {
         if (!Find(page->catalog, item.app_id)) {
             count_item(item);
         }
     }
-    if (page->filter == AppStoreScreenFilter::All && !page->catalog.empty()) {
-        lv_label_set_text_fmt(page->count, "%s %zu", labels[0], page->pagination.total);
-    } else if (page->filter == AppStoreScreenFilter::Uninstalled) {
-        lv_label_set_text(page->count, LangString_STORE_PAGE_RESULTS);
-    } else {
-        lv_label_set_text_fmt(page->count, "%s %u", labels[static_cast<int>(page->filter)],
-                              counts[static_cast<int>(page->filter)]);
-    }
-    for (int i = 0; i < 4; ++i) {
+    lv_label_set_text_fmt(page->count, "%s %u", labels[static_cast<int>(page->filter)], matched);
+    for (int i = 0; i < 7; ++i) {
         lv_label_set_text_fmt(lv_obj_get_child(page->choices[i], 0), "%s %u", labels[i], counts[i]);
     }
     Layout(page);
@@ -418,6 +573,12 @@ static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const A
         Notice(page, LangString_STORE_SERVER_ERROR);
         return false;
     }
+    if (operation == AppStoreOperation::PageFetch &&
+        !FirmwarePsramCanAllocate(sizeof(AppStoreItem) * (page->catalog.size() + 1))) {
+        ESP_LOGW("AppStore", "operation=catalog stage=prefetch result=memory_budget count=%zu", page->catalog.size());
+        Notice(page, LangString_STORE_MEMORY_ERROR);
+        return false;
+    }
     if (AppStoreBusy()) {
         Notice(page, LangString_STORE_BUSY);
         return false;
@@ -436,9 +597,6 @@ static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const A
     page->progress_percent = 101;
     page->progress_verifying = false;
     page->progress_tick = 0;
-    if (page->filter == AppStoreScreenFilter::Downloading) {
-        page->list_dirty = true;
-    }
     page->pending = result;
     page->pending_operation = operation;
     const char* progress =
@@ -483,9 +641,6 @@ static void QueueInstall(AppStoreScreenPage* page, const AppStoreItem& item) {
         return;
     }
     page->queue.push_back(item);
-    if (page->filter == AppStoreScreenFilter::Downloading) {
-        page->list_dirty = true;
-    }
     if (!page->install_hold) {
         page->install_hold.emplace(PowerNeed::OtaDownload);
     }
@@ -820,7 +975,7 @@ static void Details(AppStoreScreenPage* page) {
     lv_obj_set_flex_flow(heading, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(heading, 28, 0);
-    Icon(heading, page->selected, 128);
+    Icon(heading, page->selected, kStoreListIcon);
     auto* name = Label(heading, AppStoreName(page->selected), LV_HOR_RES - 240, UiFontRole::Large);
     lv_obj_set_flex_grow(name, 1);
     Metadata(info, LangString_STORE_VERSION, page->selected.version);
@@ -917,78 +1072,38 @@ static void RowAction(lv_event_t* event) {
     }
 }
 
-static void PreviousPage(lv_event_t* event) {
-    auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
-    if (Working(page)) {
-        return;
-    }
-    const bool local = page->filter == AppStoreScreenFilter::Installed ||
-                       page->filter == AppStoreScreenFilter::Downloading ||
-                       (page->catalog.empty() && page->filter != AppStoreScreenFilter::Uninstalled);
-    if (local) {
-        if (page->local_page > 1) {
-            --page->local_page;
-            Render(page, true);
+static void CollectListItems(const AppStoreScreenPage* page, std::vector<const AppStoreItem*>& items) {
+    auto add_item = [&](const AppStoreItem& item) {
+        if (CategoryMatches(item, page->filter) && NameMatches(item, page->search_query)) {
+            items.push_back(&item);
         }
-    } else if (page->pagination.number > 1) {
-        Start(page, AppStoreOperation::PageFetch, {}, page->pagination.number - 1);
+    };
+    for (const auto& remote : page->catalog) {
+        const auto* local = Find(page->installed, remote.app_id);
+        add_item(local ? *local : remote);
     }
-}
-
-static void NextPage(lv_event_t* event) {
-    auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
-    if (Working(page)) {
-        return;
-    }
-    const bool local = page->filter == AppStoreScreenFilter::Installed ||
-                       page->filter == AppStoreScreenFilter::Downloading ||
-                       (page->catalog.empty() && page->filter != AppStoreScreenFilter::Uninstalled);
-    if (local) {
-        ++page->local_page;
-        Render(page, true);
-    } else if (page->pagination.more) {
-        Start(page, AppStoreOperation::PageFetch, {}, page->pagination.number + 1);
-    }
-}
-
-static void Render(AppStoreScreenPage* page, bool reset_scroll) {
-    page->list_dirty = false;
-    const int scroll_y = reset_scroll ? 0 : lv_obj_get_scroll_y(page->list);
-    lv_obj_clean(page->list);
-    std::vector<AppStoreItem> items;
-    const bool local_only = page->filter == AppStoreScreenFilter::Installed ||
-                            (page->catalog.empty() && page->filter != AppStoreScreenFilter::Uninstalled);
-    if (local_only) {
-        const size_t first = (page->local_page - 1) * 16;
-        for (size_t i = first; i < page->installed.size() && i - first < 16; ++i) {
-            items.push_back(page->installed[i]);
-        }
-    } else if (page->filter == AppStoreScreenFilter::Downloading) {
-        const size_t first = (page->local_page - 1) * 16;
-        for (size_t i = first; i < page->queue.size() && i - first < 16; ++i) {
-            items.push_back(page->queue[i]);
-        }
-        if (first == 0 && CurrentInstall(page, page->installing.app_id) && !Find(items, page->installing.app_id)) {
-            items.push_back(page->installing);
-        }
-    } else {
-        items = page->catalog;
-    }
-    for (auto& item : items) {
-        if (const AppStoreItem* local = Find(page->installed, item.app_id)) {
-            item = *local;
+    for (const auto& local : page->installed) {
+        if (!Find(page->catalog, local.app_id)) {
+            add_item(local);
         }
     }
     std::sort(items.begin(), items.end(),
-              [](const AppStoreItem& a, const AppStoreItem& b) { return a.app_id < b.app_id; });
+              [](const AppStoreItem* a, const AppStoreItem* b) { return a->app_id < b->app_id; });
+}
+
+static void Render(AppStoreScreenPage* page) {
+    lv_obj_clean(page->list);
+    std::vector<const AppStoreItem*> items;
+    CollectListItems(page, items);
+    const size_t page_size = StoreListPageSize(page->list);
+    page->list_pages = items.empty() ? 1 : (items.size() + page_size - 1) / page_size;
+    lv_obj_set_flag(page->list, kTouchUiPagedVerticalDrag, page->list_pages > 1);
+    page->local_page = std::clamp<size_t>(page->local_page, 1, page->list_pages);
+    const size_t first = (page->local_page - 1) * page_size;
     size_t count = 0;
-    for (const auto& item : items) {
+    for (size_t i = first; i < items.size() && i - first < page_size; ++i) {
+        const auto& item = *items[i];
         const bool installed = Find(page->installed, item.app_id) != nullptr;
-        if ((page->filter == AppStoreScreenFilter::Installed && !installed) ||
-            (page->filter == AppStoreScreenFilter::Uninstalled && installed) ||
-            (page->filter == AppStoreScreenFilter::Downloading && !Queued(page, item.app_id))) {
-            continue;
-        }
         if (count > 0) {
             auto* divider = Container(page->list);
             lv_obj_set_size(divider, LV_PCT(100), 1);
@@ -1000,84 +1115,74 @@ static void Render(AppStoreScreenPage* page, bool reset_scroll) {
         lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
         Fixed(object);
         lv_obj_set_size(object, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_min_height(object, 160, 0);
+        lv_obj_set_style_min_height(object, kStoreListRowMin, 0);
         lv_obj_set_style_radius(object, 0, 0);
         lv_obj_set_style_border_width(object, 0, 0);
-        lv_obj_set_style_pad_ver(object, 24, 0);
-        lv_obj_set_style_pad_hor(object, 8, 0);
-        lv_obj_set_style_pad_column(object, 24, 0);
+        lv_obj_set_style_pad_ver(object, kStoreListPadVer, 0);
+        lv_obj_set_style_pad_hor(object, kStoreListPadHor, 0);
+        lv_obj_set_style_pad_column(object, kStoreListPadCol, 0);
         lv_obj_set_flex_flow(object, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(object, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        Icon(object, item, 128);
+        Icon(object, item, kStoreListIcon);
         auto* text = Container(object);
         lv_obj_set_size(text, 0, LV_SIZE_CONTENT);
         lv_obj_set_flex_grow(text, 1);
         lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(text, 12, 0);
-        Label(text, AppStoreName(item), LV_PCT(100), UiFontRole::Large);
+        lv_obj_set_style_pad_row(text, kStoreListTextGap, 0);
+        auto* name = Label(text, AppStoreName(item), LV_PCT(100), UiFontRole::Large);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(name, UiFont(UiFontRole::Large)->line_height);
         const auto& summary = std::strcmp(LangCurrent(), "zh-CN") == 0 ? item.summary : item.summary_en;
         if (!summary.empty()) {
             auto* brief = Label(text, summary.c_str(), LV_PCT(100), UiFontRole::Caption);
             lv_label_set_long_mode(brief, LV_LABEL_LONG_DOT);
             lv_obj_set_height(brief, UiFont(UiFontRole::Caption)->line_height);
         }
-        Label(text, ("v" + item.version + "  " + SizeText(item.size)).c_str(), LV_PCT(100), UiFontRole::Caption);
+        auto* metadata = Label(text, ("v" + item.version + "  " + SizeText(item.size)).c_str(),
+                               LV_PCT(100), UiFontRole::Caption);
+        lv_label_set_long_mode(metadata, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(metadata, UiFont(UiFontRole::Caption)->line_height);
         auto* row = new AppStoreScreenRow{page, item, installed};
-        row->action =
-            Button(object, installed ? LangString_STORE_RUN : LangString_STORE_INSTALL, 142, 68, RowAction, row);
+        row->action = Button(object, installed ? LangString_STORE_RUN : LangString_STORE_INSTALL, kStoreListActionW,
+                             kStoreListActionH, RowAction, row);
         lv_obj_set_user_data(object, row);
         lv_obj_add_event_cb(object, RowEvent, LV_EVENT_ALL, row);
     }
-    page->empty = count == 0;
-    const bool local = local_only || page->filter == AppStoreScreenFilter::Downloading;
-    const size_t number = local ? page->local_page : page->pagination.number;
-    const size_t local_total = page->filter == AppStoreScreenFilter::Downloading
-                                   ? page->queue.size() + (CurrentInstall(page, page->installing.app_id) ? 1 : 0)
-                                   : page->installed.size();
-    const bool more = local ? number < ((local_total + 15) / 16) : page->pagination.more;
-    if (number > 1 || more) {
-        auto* navigation = Container(page->list);
-        lv_obj_set_size(navigation, LV_PCT(100), 76);
-        lv_obj_set_flex_flow(navigation, LV_FLEX_FLOW_ROW);
-        lv_obj_set_style_pad_column(navigation, 16, 0);
-        auto* previous = Button(navigation, LangString_STORE_PREVIOUS_PAGE, 180, 68, PreviousPage, page);
-        auto* next = Button(navigation, LangString_STORE_NEXT_PAGE, 180, 68, NextPage, page);
-        SetBlocked(previous, number <= 1 || Working(page));
-        SetBlocked(next, !more || Working(page));
+    page->empty = items.empty();
+    if (page->page_label) {
+        lv_label_set_text_fmt(page->page_label, "%zu/%zu", page->local_page, page->list_pages);
     }
     Feedback(page);
-    lv_obj_update_layout(page->list);
-    const int max_scroll = std::max<int>(0, lv_obj_get_scroll_y(page->list) + lv_obj_get_scroll_bottom(page->list));
-    lv_obj_scroll_to_y(page->list, std::min(scroll_y, max_scroll), LV_ANIM_OFF);
+}
+
+static bool FlipStoreList(int direction) {
+    auto* page = s_current;
+    if (!page || Working(page) || (direction > 0 ? page->local_page >= page->list_pages : page->local_page <= 1)) {
+        return false;
+    }
+    page->local_page = direction > 0 ? page->local_page + 1 : page->local_page - 1;
+    Render(page);
+    return true;
 }
 
 static void SetFilter(AppStoreScreenPage* page, AppStoreScreenFilter filter) {
     page->local_page = 1;
     page->filter = filter;
     page->expanded = false;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 7; ++i) {
         const bool selected = i == static_cast<int>(filter);
         lv_obj_set_style_bg_color(page->choices[i], selected ? UiColorForeground() : UiColorBackground(), 0);
         lv_obj_set_style_text_color(page->choices[i], selected ? UiColorBackground() : UiColorForeground(), 0);
     }
     Layout(page);
-    Render(page, true);
+    Render(page);
 }
 
-static void All(lv_event_t* event) {
-    SetFilter(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)), AppStoreScreenFilter::All);
-}
-
-static void Uninstalled(lv_event_t* event) {
-    SetFilter(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)), AppStoreScreenFilter::Uninstalled);
-}
-
-static void Installed(lv_event_t* event) {
-    SetFilter(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)), AppStoreScreenFilter::Installed);
-}
-
-static void Downloading(lv_event_t* event) {
-    SetFilter(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)), AppStoreScreenFilter::Downloading);
+static void OnCategoryClicked(lv_event_t* event) {
+    if (s_current) {
+        const auto filter = static_cast<AppStoreScreenFilter>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+        SetFilter(s_current, filter);
+    }
 }
 
 static void DismissFilter(lv_event_t* event) {
@@ -1119,9 +1224,6 @@ static bool Key(const char* key) {
 
 static void Tick(AppStoreScreenPage* page) {
     DeleteClosedLayers(page);
-    if (page->list_dirty) {
-        Render(page);
-    }
     if (!page->notice_sticky && !lv_obj_has_flag(page->notice, LV_OBJ_FLAG_HIDDEN) &&
         lv_tick_elaps(page->notice_tick) >= 3000) {
         lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
@@ -1155,8 +1257,18 @@ static void Tick(AppStoreScreenPage* page) {
         page->installed = std::move(result->installed);
     }
     if (result->fetched) {
-        page->catalog = std::move(result->catalog);
-        page->pagination = std::move(result->pagination);
+        if (operation == AppStoreOperation::PageFetch) {
+            for (auto& item : result->catalog) {
+                if (!Find(page->catalog, item.app_id)) {
+                    page->catalog.push_back(std::move(item));
+                }
+            }
+            page->pagination = std::move(result->pagination);
+        } else {
+            page->catalog = std::move(result->catalog);
+            page->pagination = std::move(result->pagination);
+            page->local_page = 1;
+        }
         page->catalog_failed = false;
         page->catalog_stale = false;
     }
@@ -1178,13 +1290,18 @@ static void Tick(AppStoreScreenPage* page) {
         local.release_notes_en = remote->release_notes_en;
         local.uploaded_at = remote->uploaded_at;
     }
+    const bool catalog_op =
+        operation == AppStoreOperation::Refresh || operation == AppStoreOperation::PageFetch;
+    const bool catalog_more = catalog_op && result->ok && result->fetched && page->pagination.more;
     if (operation == AppStoreOperation::Scan) {
         page->scan_error = result->error;
         page->next_load = AppStoreOperation::Refresh;
     } else {
         if (operation == AppStoreOperation::Refresh) {
-            page->loading = false;
             page->catalog_failed = !result->fetched;
+        }
+        if (catalog_op && !catalog_more) {
+            page->loading = false;
         }
         if (!result->ok) {
             const bool offline_installed = operation == AppStoreOperation::Refresh && page->scan_error.empty() &&
@@ -1195,12 +1312,12 @@ static void Tick(AppStoreScreenPage* page) {
                              : result->error.c_str());
         } else if (result->latest) {
             Notice(page, LangString_STORE_CURRENT);
-        } else if (operation == AppStoreOperation::Refresh || operation == AppStoreOperation::PageFetch) {
+        } else if (catalog_op && !catalog_more) {
             Notice(page, page->scan_error.empty() ? LangString_STORE_REFRESHED : page->scan_error.c_str());
         } else if (operation == AppStoreOperation::CheckUpdate || operation == AppStoreOperation::Detail) {
             page->notice_sticky = false;
             lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
-        } else {
+        } else if (!catalog_op) {
             Notice(page, operation == AppStoreOperation::Remove   ? LangString_STORE_REMOVED
                          : operation == AppStoreOperation::Update ? LangString_STORE_UPDATED
                                                                         : LangString_STORE_INSTALLED_DONE);
@@ -1229,6 +1346,13 @@ static void Tick(AppStoreScreenPage* page) {
     if (operation == AppStoreOperation::PageFetch && result->pagination.expired) {
         BeginRefresh(page);
         return;
+    }
+    if (catalog_more && !page->standby &&
+        Start(page, AppStoreOperation::PageFetch, {}, page->pagination.number + 1)) {
+        return;
+    }
+    if (catalog_op) {
+        page->loading = false;
     }
     if (!result->ok && result->error == LangString_STORE_UNAVAILABLE && operation != AppStoreOperation::Refresh &&
         operation != AppStoreOperation::PageFetch) {
@@ -1283,16 +1407,75 @@ lv_obj_t* AppStoreScreen::Create() {
     ScreenSetIsHome(false);
     page->root = Container(nullptr);
     lv_obj_set_style_text_font(page->root, UiFont(), 0);
-    const auto bar = ScreenCreateStatusBar(page->root);
-    page->title = Title(page->root, LangString_STORE_TITLE, bar.height);
-    auto* toolbar = Container(page->root);
-    lv_obj_set_pos(toolbar, 20, bar.height + 68);
-    lv_obj_set_size(toolbar, LV_HOR_RES - 40, 84);
-    Frame(toolbar, 2, 3);
-    page->count = Label(toolbar, "", LV_HOR_RES - 220, UiFontRole::Body);
+    ScreenCreateStatusBar(page->root);
+
+    // 顶栏下方复用书架风格搜索框，高度与工具栏一致。
+    page->search_row = Container(page->root);
+    lv_obj_set_flex_flow(page->search_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(page->search_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_border_width(page->search_row, 2, 0);
+    lv_obj_set_style_radius(page->search_row, UiSx(6), 0);
+    lv_obj_set_style_pad_hor(page->search_row, UiSx(10), 0);
+    lv_obj_set_style_pad_column(page->search_row, UiSx(10), 0);
+    Fixed(page->search_row);
+    lv_obj_add_flag(page->search_row, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(page->search_row);
+    lv_obj_add_event_cb(page->search_row, OpenStoreSearch, LV_EVENT_CLICKED, page);
+    auto* search_icon = Label(page->search_row, FONT_AWESOME_MAGNIFYING_GLASS, UiSx(32));
+    lv_obj_set_style_text_font(search_icon, &font_awesome_30_1, 0);
+    page->search_input = lv_textarea_create(page->search_row);
+    lv_obj_remove_style_all(page->search_input);
+    lv_obj_set_width(page->search_input, 0);
+    lv_obj_set_height(page->search_input, kStoreSearchH - UiSy(12));
+    lv_obj_set_flex_grow(page->search_input, 1);
+    lv_obj_set_style_text_font(page->search_input, UiFont(), 0);
+    lv_obj_set_style_text_color(page->search_input, UiColorForeground(), 0);
+    lv_textarea_set_one_line(page->search_input, true);
+    lv_textarea_set_max_length(page->search_input, 80);
+    lv_obj_set_scroll_dir(page->search_input, LV_DIR_HOR);
+    lv_textarea_set_placeholder_text(page->search_input, LangString_STORE_SEARCH_HINT);
+    lv_textarea_set_text(page->search_input, "");
+    lv_obj_set_style_border_color(page->search_input, UiColorForeground(), LV_PART_CURSOR);
+    lv_obj_set_style_border_width(page->search_input, 2, LV_PART_CURSOR);
+    lv_obj_set_style_border_side(page->search_input, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(page->search_input, 0, LV_PART_CURSOR);
+    lv_obj_set_style_opa(page->search_input, LV_OPA_TRANSP, LV_PART_CURSOR);
+    HapticAttachClick(page->search_input);
+    lv_obj_add_event_cb(page->search_input, OpenStoreSearch, LV_EVENT_CLICKED, page);
+    page->search_clear = Container(page->search_row);
+    lv_obj_set_size(page->search_clear, UiSx(36), kStoreSearchH - UiSy(8));
+    Fixed(page->search_clear);
+    lv_obj_add_flag(page->search_clear, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(page->search_clear);
+    lv_obj_add_event_cb(page->search_clear, [](lv_event_t* event) {
+        auto* current = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
+        if (!current) {
+            return;
+        }
+        if (current->search_keyboard) {
+            ScreenPinyinInputClear(current->search_keyboard);
+        } else {
+            lv_textarea_set_text(current->search_input, "");
+            ApplyStoreSearch(current, "");
+        }
+    }, LV_EVENT_CLICKED, page);
+    auto* clear_icon = Label(page->search_clear, FONT_AWESOME_XMARK, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_font(clear_icon, &font_awesome_30_1, 0);
+    lv_obj_center(clear_icon);
+    lv_obj_add_event_cb(page->search_input, [](lv_event_t* event) {
+        RefreshStoreSearchClear(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
+    }, LV_EVENT_VALUE_CHANGED, page);
+    RefreshStoreSearchClear(page);
+
+    page->toolbar = Container(page->root);
+    lv_obj_set_size(page->toolbar, LV_HOR_RES - 40, kStoreSearchH);
+    lv_obj_set_style_border_width(page->toolbar, 2, 0);
+    lv_obj_set_style_border_post(page->toolbar, true, 0);
+    lv_obj_set_style_radius(page->toolbar, 12, 0);
+    page->count = Label(page->toolbar, "", LV_HOR_RES - 220, UiFontRole::Body);
     lv_obj_align(page->count, LV_ALIGN_LEFT_MID, 86, 0);
-    auto icon_button = [page, toolbar](int x, lv_event_cb_t callback, const lv_point_precise_t* points, size_t count) {
-        auto* button = Button(toolbar, "", 60, 60, callback, page);
+    auto icon_button = [page](int x, lv_event_cb_t callback, const lv_point_precise_t* points, size_t count) {
+        auto* button = Button(page->toolbar, "", 60, 60, callback, page);
         lv_obj_set_style_border_width(button, 1, 0);
         lv_obj_clean(button);
         lv_obj_align(button, LV_ALIGN_LEFT_MID, x, 0);
@@ -1316,34 +1499,41 @@ lv_obj_t* AppStoreScreen::Create() {
     lv_obj_add_flag(page->filter_overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(page->filter_overlay, DismissFilter, LV_EVENT_CLICKED, page);
     page->filters = Container(page->filter_overlay);
-    lv_obj_set_pos(page->filters, 20, bar.height + 168);
     lv_obj_set_size(page->filters, LV_HOR_RES - 40, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(page->filters, 248, 0);
+    lv_obj_set_style_min_height(page->filters, 360, 0);
     lv_obj_set_flex_flow(page->filters, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(page->filters, 16, 0);
     lv_obj_set_style_pad_all(page->filters, 16, 0);
     lv_obj_set_style_border_width(page->filters, 2, 0);
     lv_obj_set_style_radius(page->filters, 12, 0);
     lv_obj_add_flag(page->filters, LV_OBJ_FLAG_CLICKABLE);
-    Label(page->filters, LangString_STORE_INSTALL_STATE, LV_PCT(100), UiFontRole::Body);
     auto* choices = ScreenCreateOptionGrid(page->filters, 2);
-    const char* labels[] = {LangString_STORE_ALL, LangString_STORE_UNINSTALLED, LangString_STORE_INSTALLED,
-                            LangString_STORE_DOWNLOADING};
-    lv_event_cb_t callbacks[] = {All, Uninstalled, Installed, Downloading};
+    const char* labels[] = {LangString_STORE_CAT_OFFICIAL, LangString_STORE_CAT_RECOMMEND, LangString_STORE_CAT_GAME,
+                            LangString_STORE_CAT_OFFICE,   LangString_STORE_CAT_PUZZLE,    LangString_STORE_CAT_FOCUS,
+                            LangString_STORE_CAT_TREND};
     const int width = (LV_HOR_RES - 92) / 2;
-    for (int i = 0; i < 4; ++i) {
-        page->choices[i] = Button(choices, labels[i], width, 68, callbacks[i], page, i == 0);
+    for (int i = 0; i < 7; ++i) {
+        page->choices[i] = Button(choices, labels[i], width, 68, OnCategoryClicked,
+                                  reinterpret_cast<void*>(static_cast<intptr_t>(i)), i == 0);
     }
     page->status = Label(page->root, "", LV_HOR_RES - 48, UiFontRole::Body);
     page->list_frame = Container(page->root);
     Frame(page->list_frame, 1, 2);
     lv_obj_set_style_pad_all(page->list_frame, 8, 0);
+    lv_obj_set_flex_flow(page->list_frame, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(page->list_frame, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(page->list_frame, 0, 0);
     page->list = Container(page->list_frame);
-    lv_obj_set_size(page->list, LV_PCT(100), LV_PCT(100));
-    ScreenConfigurePagedViewport(page->list, false, StoreViewportGesture);
-    lv_obj_set_style_pad_right(page->list, 24, 0);
+    lv_obj_set_width(page->list, LV_PCT(100));
+    lv_obj_set_flex_grow(page->list, 1);
+    ScreenConfigurePagedViewport(page->list, false);
+    lv_obj_add_event_cb(page->list, StoreViewportGesture, LV_EVENT_GESTURE, page->list);
     lv_obj_set_flex_flow(page->list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(page->list, 0, 0);
+    page->page_label = Label(page->list_frame, "1/1", LV_PCT(100), UiFontRole::Body);
+    lv_obj_set_style_text_align(page->page_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_height(page->page_label, kStorePageLabelH);
+    Fixed(page->page_label);
     page->notice = ScreenCreateToast(page->root, "");
     lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
     Settings settings("app_store", false);
@@ -1387,6 +1577,9 @@ void AppStoreScreen::SetStandby(bool standby) {
     }
     page->standby = standby;
     if (standby) {
+        if (page->search_panel) {
+            CloseStoreSearch(false);
+        }
         page->reload_on_wake = Working(page);
         if (page->pending) {
             page->pending->cancelled.store(true);

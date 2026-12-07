@@ -676,7 +676,7 @@ static void* Label(void* parent, int x, int y, int width, int height, const char
 }
 
 static void* Button(int x, int y, int width, const char* chinese, const char* english, unsigned action) {
-    void* widget = api->button(api->root, x, y, width, 64, zh ? chinese : english, Click, (void*)(uintptr_t)action);
+    void* widget = api->button(api->root, x, y, width, 44, zh ? chinese : english, Click, (void*)(uintptr_t)action);
     const xz_app_style_t style = {25, XZ_APP_ALIGN_CENTER, 10, 1, 0};
     if (widget) {
         api->set_style(widget, &style);
@@ -697,47 +697,48 @@ int app_main(int argc, char** argv) {
         !api->network_get_diagnostics ||
         !api->label || !api->button || !api->set_text || !api->set_style || !api->set_enabled ||
         !api->input || !api->get_text || !api->keyboard || !api->keyboard_close ||
-        !api->monotonic_ms || !api->timer_start || !api->set_on_exit || api->width < 600 || api->height < 1000) {
+        !api->monotonic_ms || !api->timer_start || !api->set_on_exit || api->width < 480 || api->height < 720) {
         return XZ_APP_ERR_UNSUPPORTED;
     }
     zh = api->language && api->language[0] == 'z';
-    const int width = api->width - 48;
-    const int column = (width - 24) / 3;
-    if (!Label(api->root, 24, 16, width, 48, zh ? "网络测试" : "Network tests")) {
+    const int width = api->width - 32;
+    const int column = (width - 16) / 3;
+    if (!Label(api->root, 16, 8, width, 32, zh ? "网络测试" : "Network tests")) {
         return XZ_APP_ERR_MEMORY;
     }
-    host_input = api->input(api->root, 24, 76, width - 150, 58, "", 253, 0, 0);
-    port_input = api->input(api->root, 24 + width - 134, 76, 134, 58, "8080", 5, 0, 0);
-    if (!host_input || !port_input || !Button(24, 148, width - 150, "填写主机 / IP", "Enter host / IP", 9) ||
-        !Button(24 + width - 134, 148, 134, "端口", "Port", 10)) {
+    host_input = api->input(api->root, 16, 44, width - 128, 40, "", 253, 0, 0);
+    port_input = api->input(api->root, 16 + width - 112, 44, 112, 40, "8080", 5, 0, 0);
+    if (!host_input || !port_input || !Button(16, 92, width - 128, "填写主机 / IP", "Enter host / IP", 9) ||
+        !Button(16 + width - 112, 92, 112, "端口", "Port", 10)) {
         return XZ_APP_ERR_MEMORY;
     }
-    const int probe_width = (width - 24) / 4;
-    const int prepare_width = width - 24 - 2 * probe_width;
-    run_buttons[0] = Button(24, 226, prepare_width, "读取服务与证书", "Prepare services", 0);
-    run_buttons[7] = Button(36 + prepare_width, 226, probe_width, "DNS", "DNS", 14);
-    run_buttons[8] = Button(48 + prepare_width + probe_width, 226, probe_width, "Ping", "Ping", 15);
-    run_buttons[1] = Button(24, 304, column, "HTTP", "HTTP", 1);
-    run_buttons[2] = Button(36 + column, 304, column, "WebSocket", "WebSocket", 2);
-    run_buttons[3] = Button(48 + column * 2, 304, column, "TCP", "TCP", 3);
-    run_buttons[4] = Button(24, 382, column, "UDP", "UDP", 4);
-    run_buttons[5] = Button(36 + column, 382, column, "全部测试", "Run all", 5);
-    run_buttons[6] = Button(48 + column * 2, 382, column, "持续 WS", "Repeat WS", 6);
+    const int probe_width = (width - 16) / 4;
+    const int prepare_width = width - 16 - 2 * probe_width;
+    const int y0 = 140;
+    run_buttons[0] = Button(16, y0, prepare_width, "读取服务与证书", "Prepare services", 0);
+    run_buttons[7] = Button(24 + prepare_width, y0, probe_width, "DNS", "DNS", 14);
+    run_buttons[8] = Button(32 + prepare_width + probe_width, y0, probe_width, "Ping", "Ping", 15);
+    run_buttons[1] = Button(16, y0 + 48, column, "HTTP", "HTTP", 1);
+    run_buttons[2] = Button(24 + column, y0 + 48, column, "WebSocket", "WebSocket", 2);
+    run_buttons[3] = Button(32 + column * 2, y0 + 48, column, "TCP", "TCP", 3);
+    run_buttons[4] = Button(16, y0 + 96, column, "UDP", "UDP", 4);
+    run_buttons[5] = Button(24 + column, y0 + 96, column, "全部测试", "Run all", 5);
+    run_buttons[6] = Button(32 + column * 2, y0 + 96, column, "持续 WS", "Repeat WS", 6);
     for (unsigned index = 0; index < 9; ++index) {
         if (!run_buttons[index]) {
             return XZ_APP_ERR_MEMORY;
         }
     }
-    idle_timer_button = Button(36 + (width - 12) / 2, 460, (width - 12) / 2,
+    idle_timer_button = Button(24 + (width - 8) / 2, y0 + 144, (width - 8) / 2,
                                "断网计时：关闭", "Idle timer: OFF", 13);
-    if (!Button(24, 460, (width - 12) / 2, "停止", "Stop", 8) || !idle_timer_button) {
+    if (!Button(16, y0 + 144, (width - 8) / 2, "停止", "Stop", 8) || !idle_timer_button) {
         return XZ_APP_ERR_MEMORY;
     }
-    status_label = Label(api->root, 24, 538, width, 90,
+    status_label = Label(api->root, 16, y0 + 196, width, 44,
                          zh ? "填写 Service Lab 的主机和 HTTP 端口" : "Enter the Service Lab host and HTTP port.");
-    results_label = Label(api->root, 24, 636, width, api->height - 720, "");
-    previous_button = Button(24, api->height - 76, (width - 12) / 2, "上一页", "Previous", 11);
-    next_button = Button(36 + (width - 12) / 2, api->height - 76, (width - 12) / 2, "下一页", "Next", 12);
+    results_label = Label(api->root, 16, y0 + 248, width, api->height - (y0 + 312), "");
+    previous_button = Button(16, api->height - 56, (width - 8) / 2, "上一页", "Previous", 11);
+    next_button = Button(24 + (width - 8) / 2, api->height - 56, (width - 8) / 2, "下一页", "Next", 12);
     if (!status_label || !results_label || !previous_button || !next_button || api->set_on_exit(api->host_context, Exit, 0) != XZ_APP_OK ||
         !api->timer_start(api->host_context, 1000, 1, Poll, 0)) {
         return XZ_APP_ERR_MEMORY;

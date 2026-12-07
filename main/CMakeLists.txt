@@ -327,6 +327,11 @@ file(GLOB STANDBY_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/standby/*.cc"
 )
 
+file(GLOB PHONE_SRCS ${APP_SOURCE_GLOB_FLAGS}
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/telephony/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/telephony/*.cc"
+)
+
 file(GLOB READER_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/reader/*.cc"
 )
@@ -353,6 +358,7 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/checklist/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/haptics/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/network/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/transfer/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/wallpaper/*.cc"
 )
@@ -403,6 +409,7 @@ idf_component_register(
         "business/mcp_tool/mcp_tools.cc"
         "business/yunxin_binding/yunxin_binding.cc"
         "infra/storage/settings.cc"
+        "sysmgmt/storage/user_config.cc"
         "infra/storage/key_bindings.cc"
         "infra/storage/sd_layout.cc"
         "infra/storage/sd_data_layout.cc"
@@ -465,6 +472,7 @@ idf_component_register(
         ${CLOUD_SCREEN_SRCS}
         ${WALLPAPER_SCREEN_SRCS}
         ${STANDBY_SCREEN_SRCS}
+        ${PHONE_SRCS}
         ${READER_SRCS}
         ${OTA_UI_SRCS}
         ${HOME_SCREEN_SRCS}
@@ -523,9 +531,10 @@ idf_component_register(
         app_update spi_flash esp_psram esp_wifi esp_netif esp_http_client esp_http_server
         mbedtls esp_timer efuse espcoredump 78__uart-uhci espressif__iot_eth esp_driver_i2c ${BOARD_REQUIRES}
         driver esp_driver_gpio esp_driver_i2s esp_driver_uart esp_driver_rmt esp_driver_ledc esp_driver_sdmmc esp_adc esp_lcd esp_hw_support esp_mm esp_event freertos log sdmmc
+    LDFRAGMENTS "boards/common/bus/i2c/i2c_critical.lf"
     PRIV_REQUIRES
         esp_driver_usb_serial_jtag
-        bt elf_loader espressif__zlib espressif__freetype espressif__esp_new_jpeg
+        bt elf_loader minimp3 espressif__zlib espressif__freetype espressif__esp_new_jpeg
         esp-wifi-connect esp-ml307 espressif__cjson 78__esp-opus-encoder 78__esp-opus
 )
 
@@ -540,7 +549,7 @@ if(TARGET freetype)
     target_compile_definitions(freetype PRIVATE
         FT_CONFIG_MODULES_H="${CMAKE_CURRENT_SOURCE_DIR}/ui/common/drawing/font/freetype_modules.h")
     # FreeType 在普通任务中执行；字形解释和栅格化可使用跳转表。
-    target_compile_options(freetype PRIVATE -O2 -fjump-tables -ftree-switch-conversion)
+    target_compile_options(freetype PRIVATE -Os -fjump-tables -ftree-switch-conversion)
 endif()
 # 设置页模拟 U 盘（TinyUSB MSC）；IDF 6.1/S31 无独立 idf::usb，依赖由 esp_tinyusb 带入
 if(TARGET idf::espressif__esp_tinyusb)

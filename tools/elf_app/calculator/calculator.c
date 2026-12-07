@@ -38,7 +38,7 @@ int app_main(int argc, char** argv) {
     if (argc != 1 || !argv || !argv[0]) return -1;
     api = (const xz_app_api_t*)argv[0];
     if (api->abi_version != XZ_APP_ABI_VERSION || api->struct_size < offsetof(xz_app_api_t, asset_context) ||
-        !api->label || !api->button || !api->set_text || api->width < 600 || api->height < 900) return -1;
+        !api->label || !api->button || !api->set_text || api->width < 480 || api->height < 720) return -1;
     styled = api->struct_size >= offsetof(xz_app_api_t, set_style) + sizeof(api->set_style) && api->set_style;
     chinese = api->language && api->language[0] == 'z';
     CalcReset(&calculator);
@@ -67,7 +67,7 @@ int app_main(int argc, char** argv) {
         void* button = api->button(api->root, pad + (int)(i % 4) * (key_width + gap), top + (int)(i / 4) * (key_height + gap),
             key_width, key_height, label, Click, (void*)(uintptr_t)key);
         if (!button) return -1;
-        ApplyStyle(button, key == '<' || key == '%' ? 30 : 36, XZ_APP_ALIGN_CENTER, 14, function ? 2 : 1, key == '=');
+        ApplyStyle(button, 30, XZ_APP_ALIGN_CENTER, 14, function ? 2 : 1, key == '=');
     }
     message_label = api->label(api->root, pad, api->height - 34, width, 32, "");
     ApplyStyle(message_label, 25, XZ_APP_ALIGN_CENTER, 0, 0, 0);

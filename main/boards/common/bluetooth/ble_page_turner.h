@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 constexpr int kBlePageTurnerMaxDevices = 6;
+
+/** @brief 校验已保存翻页器字节记录，包含格式、地址及按键映射。 */
+bool BlePageTurnerProfilesValid(const uint8_t* bytes, size_t length);
 
 enum class BlePageTurnerAction : uint8_t {
     kPrevious,  // 上一页
@@ -21,13 +25,15 @@ enum class BlePageTurnerState : uint8_t {
 };
 
 enum class BlePageTurnerModel : uint8_t {
-    kFree2,     // Free 2
-    kFree3R,    // Free3-R
-    kSmart1E,   // Smart 1-E
-    kHbtr002X,  // HBTR002-X
-    kHbtr003X,  // HBTR003-X
-    kFree2R,    // Free2-R
-    kCount,     // 机型数量，不用于持久化
+    kFree2,          // Free 2
+    kFree3R,         // Free3-R
+    kSmart1E,        // Smart 1-E
+    kHbtr002X,       // HBTR002-X
+    kHbtr003X,       // HBTR003-X
+    kFree2R,         // Free2-R
+    kKeyKeyMiniBLE1, // KeyKey Mini BLE1
+    kKeyKeyProBLE3,  // KeyKey Pro BLE3
+    kCount,          // 机型数量，不用于持久化
 };
 
 /** @brief 获取翻页器广播名称 */
@@ -45,6 +51,10 @@ constexpr const char* BlePageTurnerModelName(BlePageTurnerModel model) {
             return "HBTR002-X";
         case BlePageTurnerModel::kHbtr003X:
             return "HBTR003-X";
+        case BlePageTurnerModel::kKeyKeyMiniBLE1:
+            return "KeyKey Mini BLE1";
+        case BlePageTurnerModel::kKeyKeyProBLE3:
+            return "KeyKey Pro BLE3";
         default:
             return "";
     }
@@ -53,9 +63,9 @@ constexpr const char* BlePageTurnerModelName(BlePageTurnerModel model) {
 /** @brief 判断机型是否已有可学习的翻页按键协议 */
 constexpr bool BlePageTurnerSupportsButtonLearning(BlePageTurnerModel model) {
     return model == BlePageTurnerModel::kFree2 || model == BlePageTurnerModel::kFree2R ||
-           model == BlePageTurnerModel::kFree3R ||
-           model == BlePageTurnerModel::kSmart1E || model == BlePageTurnerModel::kHbtr002X ||
-           model == BlePageTurnerModel::kHbtr003X;
+           model == BlePageTurnerModel::kFree3R || model == BlePageTurnerModel::kSmart1E ||
+           model == BlePageTurnerModel::kHbtr002X || model == BlePageTurnerModel::kHbtr003X ||
+           model == BlePageTurnerModel::kKeyKeyMiniBLE1 || model == BlePageTurnerModel::kKeyKeyProBLE3;
 }
 
 struct BlePageTurnerDevice {

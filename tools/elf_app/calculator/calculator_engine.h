@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-#include "../common/decimal.h"
+#include "decimal.h"
 
 enum CalcError { CALC_OK, CALC_DIV_ZERO, CALC_RANGE };
 typedef struct {

@@ -23,11 +23,8 @@ static size_t EpubAvailableMemory() {
     #ifdef EBOOK_EMULATOR
     return std::numeric_limits<size_t>::max();
     #else
-    const size_t internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (internal <= kFirmwareInternalFloorBytes) {
-        return 0;
-    }
-    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) + internal - kFirmwareInternalFloorBytes;
+    const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return free > kFirmwarePsramReserveBytes ? free - kFirmwarePsramReserveBytes : 0;
     #endif
 }
 
@@ -237,13 +234,16 @@ bool EpubDocument::ParseContainer(bool load_toc) {
 }
 
 bool EpubDocument::ParseOpf(const std::string& opf_path, bool load_toc) try {
-    const size_t available = EpubAvailableMemory();
     size_t opf_size = 0;
     if (!zip_.GetUncompressedSize(opf_path.c_str(), &opf_size)) {
         error_ = zip_.Error();
         ESP_LOGE(TAG, "opf size lookup failed error=%d", static_cast<int>(error_));
         return false;
     }
+    #ifndef EBOOK_EMULATOR
+    FirmwareMemoryDemand demand(opf_size);
+    #endif
+    const size_t available = EpubAvailableMemory();
     if (opf_size >= available) {
         error_ = BookReadError::kNoMemory;
         ESP_LOGE(TAG, "opf read rejected bytes=%zu available=%zu", opf_size, available);

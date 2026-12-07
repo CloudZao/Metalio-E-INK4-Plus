@@ -2,13 +2,13 @@
 
 #include "lvgl.h"
 
-// 传输页：App 待收、热点文件页、模拟 U 盘。
+// 传输页：APP 推送下载、热点与 Wi-Fi 文件页、模拟 U 盘。
 class CloudScreen {
 public:
     /** @brief 创建云传输页 */
     static lv_obj_t* Create();
 
-    /** @brief 停止当前传输并收起进度 UI；须在UI线程调用 */
+    /** @brief 停止当前传输和下载队列；须在 UI 线程调用 */
     static void StopTransfer();
 
     /** @brief 电源键进待机前关掉 AP 热点，传输页保留 */

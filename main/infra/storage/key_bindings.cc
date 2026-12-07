@@ -164,7 +164,7 @@ static bool JsonShapeBounded(const char *text, size_t length) {
 
 static bool JsonMemoryAvailable() {
     #ifndef EBOOK_EMULATOR
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kFirmwareInternalFloorBytes + 16 * 1024) {
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 16 * 1024) {
         ESP_LOGE(TAG, "operation=config stage=json result=internal_budget");
         return false;
     }

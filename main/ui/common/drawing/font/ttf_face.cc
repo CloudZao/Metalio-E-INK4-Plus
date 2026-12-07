@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstdio>
 #include <cstring>
@@ -22,25 +23,28 @@ struct TtfFaceReadBlock {
 };
 
 struct TtfFaceFontSource {
-    bool memory_backed = false;             // 完整不可变快照，不依赖 SD 句柄或挂载代次
     bool transient = false;                 // 界面字体按次读文件，允许待机和虚拟 U 盘卸载
     unsigned generation = 0;                // 阻止旧字体对象读取重新挂载后的同名文件
     FILE* file = nullptr;                    // 同一字体不同字号共享的 SD 文件
     std::string path;                        // 源文件完整路径
     size_t size = 0;                         // 文件字节数
     time_t modified = 0;                     // 用于识别同名源文件替换
-    uint8_t* bytes = nullptr;                // 完整快照或有界读窗口的 PSRAM 数据
+    uint8_t* bytes = nullptr;                // 有界读窗口的 PSRAM 数据
     size_t block_count = 0;                  // 实际分配的窗口数量
     size_t position = SIZE_MAX;              // 文件句柄的已知读取位置
     uint64_t clock = 0;                      // 窗口访问次序
-    TtfFaceReadBlock blocks[kReadBlocks]{};  // 四路组相联索引
+    TtfFaceReadBlock* blocks = nullptr;      // 按实际窗口数量分配的四路组相联索引
     std::mutex mutex;                        // 串行化多个 FreeType 文件流的定位和读取
+    std::atomic<bool> reclaim_pending{false}; // 读取结束后归还被占用的可选窗口
+    FirmwareCacheReclaimer* reclaimer = nullptr; // 由源字体析构注销并释放
 
     ~TtfFaceFontSource() {
+        delete reclaimer;
         if (file) {
             std::fclose(file);
         }
         heap_caps_free(bytes);
+        heap_caps_free(blocks);
     }
 };
 
@@ -53,6 +57,23 @@ struct TtfFaceFontStream {
 static std::mutex source_mutex;
 static std::weak_ptr<TtfFaceFontSource> last_ui_source;
 static std::weak_ptr<TtfFaceFontSource> last_reader_source;
+
+static void ReleaseReadCache(TtfFaceFontSource& source) {
+    heap_caps_free(source.bytes);
+    source.bytes = nullptr;
+    heap_caps_free(source.blocks);
+    source.blocks = nullptr;
+    source.block_count = 0;
+}
+
+static void ReclaimReadCache(void* context) {
+    auto& source = *static_cast<TtfFaceFontSource*>(context);
+    source.reclaim_pending.store(true);
+    std::unique_lock<std::mutex> lock(source.mutex, std::try_to_lock);
+    if (lock.owns_lock() && source.reclaim_pending.exchange(false)) {
+        ReleaseReadCache(source);
+    }
+}
 
 static size_t ReadFile(TtfFaceFontSource& source, size_t offset, uint8_t* buffer, size_t count) {
     if (source.transient) {
@@ -89,7 +110,7 @@ static size_t ReadFile(TtfFaceFontSource& source, size_t offset, uint8_t* buffer
 
 static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char* buffer, unsigned long count) {
     auto* owner = static_cast<TtfFaceFontStream*>(stream->descriptor.pointer);
-    if (owner->source->transient && !owner->source->memory_backed &&
+    if (owner->source->transient &&
         owner->source->generation != SdAccessMountGeneration()) {
         if (owner->io_failed) {
             owner->io_failed->store(true, std::memory_order_release);
@@ -109,10 +130,7 @@ static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char*
     std::lock_guard<std::mutex> lock(source.mutex);
     const size_t wanted = std::min<unsigned long>(count, stream->size - offset);
     size_t got = 0;
-    if (source.memory_backed) {
-        std::memcpy(buffer, source.bytes + offset, wanted);
-        got = wanted;
-    } else if (!source.bytes) {
+    if (!source.bytes) {
         got = ReadFile(source, offset, buffer, wanted);
     } else {
         while (got < wanted) {
@@ -155,6 +173,9 @@ static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char*
     if (got < count && owner->io_failed) {
         owner->io_failed->store(true, std::memory_order_release);
     }
+    if (source.reclaim_pending.exchange(false)) {
+        ReleaseReadCache(source);
+    }
     return static_cast<unsigned long>(got);
 }
 
@@ -166,7 +187,6 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
     struct stat info{};
     const bool have_stat =
         stat(path, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0 && info.st_size <= LONG_MAX;
-    FirmwareMemoryDemand demand(have_stat && transient ? size_t(info.st_size) : kReadBlock * kReadBlocks);
     std::lock_guard<std::mutex> lock(source_mutex);
     auto& last_source = transient ? last_ui_source : last_reader_source;
     if (auto source = last_source.lock(); have_stat && source && source->path == path && source->transient == transient &&
@@ -175,19 +195,17 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
                                           source->modified == info.st_mtime) {
         return source;
     }
-    std::shared_ptr<TtfFaceFontSource> source;
-    if (transient) {
-        void* memory = heap_caps_malloc(sizeof(TtfFaceFontSource), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!memory) {
-            return {};
-        }
-        source = std::shared_ptr<TtfFaceFontSource>(new (memory) TtfFaceFontSource, [](TtfFaceFontSource* value) {
-            value->~TtfFaceFontSource();
-            heap_caps_free(value);
-        });
-    } else {
-        source = std::make_shared<TtfFaceFontSource>();
+    const size_t cache_budget = FirmwarePsramCacheBudget(0);
+    const size_t read_limit = transient ? size_t(64 * 1024) : kReadBlock * kReadBlocks;
+    FirmwareMemoryDemand demand(std::min(cache_budget, read_limit));
+    void* memory = FirmwareAllocatePsram(sizeof(TtfFaceFontSource));
+    if (!memory) {
+        return {};
     }
+    auto source = std::shared_ptr<TtfFaceFontSource>(new (memory) TtfFaceFontSource, [](TtfFaceFontSource* value) {
+        value->~TtfFaceFontSource();
+        heap_caps_free(value);
+    });
     source->transient = transient;
     source->generation = SdAccessMountGeneration();
     source->path = path;
@@ -214,31 +232,13 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
         return {};
     }
     if (transient) {
-        if (FirmwarePsramCanAllocate(source->size)) {
-            source->bytes = static_cast<uint8_t*>(
-                heap_caps_malloc(source->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (source->bytes) {
-                std::rewind(source->file);
-                if (std::fread(source->bytes, 1, source->size, source->file) == source->size) {
-                    source->memory_backed = true;
-                } else {
-                    heap_caps_free(source->bytes);
-                    source->bytes = nullptr;
-                    std::clearerr(source->file);
-                }
-            }
-        }
-    }
-    if (transient) {
         std::fclose(source->file);
         source->file = nullptr;
     }
-    if (source->memory_backed) {
-        last_source = source;
-        return source;
-    }
     constexpr size_t group = kReadBlock * kCacheWays;
-    const size_t file_budget = std::min(kReadBlock * kReadBlocks, (source->size + group - 1) / group * group);
+    const size_t file_budget = std::min({read_limit,
+                                       (source->size + group - 1) / group * group,
+                                       cache_budget / group * group});
     const size_t budgets[] = {file_budget, std::min<size_t>(file_budget, 256 * 1024),
                               std::min<size_t>(file_budget, 64 * 1024)};
     size_t previous = 0;
@@ -247,13 +247,27 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
             continue;
         }
         previous = budget;
-        if (!FirmwarePsramCanAllocate(budget)) {
+        const size_t slots = budget / kReadBlock;
+        std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
+        if (!FirmwarePsramCanAllocate(budget + slots * sizeof(TtfFaceReadBlock))) {
             continue;
         }
         source->bytes = static_cast<uint8_t*>(heap_caps_malloc(budget, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (source->bytes) {
-            source->block_count = budget / kReadBlock;
-            break;
+            source->blocks = static_cast<TtfFaceReadBlock*>(
+                heap_caps_malloc(slots * sizeof(TtfFaceReadBlock), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (source->blocks) {
+                source->block_count = slots;
+                std::fill_n(source->blocks, slots, TtfFaceReadBlock{});
+                break;
+            }
+            ReleaseReadCache(*source);
+        }
+    }
+    if (source->bytes) {
+        source->reclaimer = new (std::nothrow) FirmwareCacheReclaimer(ReclaimReadCache, source.get());
+        if (!source->reclaimer) {
+            ReleaseReadCache(*source);
         }
     }
     last_source = source;
@@ -261,10 +275,7 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
 }
 
 bool TtfOpenFace(FT_Library library, const char* path, FT_Face* face, std::atomic<bool>* io_failed, FT_Error* error,
-                 bool transient, bool* memory_backed) {
-    if (memory_backed) {
-        *memory_backed = false;
-    }
+                 bool transient) {
     if (error) {
         *error = FT_Err_Out_Of_Memory;
     }
@@ -273,7 +284,6 @@ bool TtfOpenFace(FT_Library library, const char* path, FT_Face* face, std::atomi
         if (!file) {
             return false;
         }
-        const bool snapshot = file->memory_backed;
         auto* source = new (std::nothrow) TtfFaceFontStream;
         if (!source) {
             return false;
@@ -292,47 +302,8 @@ bool TtfOpenFace(FT_Library library, const char* path, FT_Face* face, std::atomi
         if (error) {
             *error = result;
         }
-        if (memory_backed && result == 0) {
-            *memory_backed = snapshot;
-        }
         return result == 0;
     } catch (const std::bad_alloc&) {
         return false;
     }
-}
-
-bool TtfFaceSnapshotMatchesFile(FT_Face face) {
-    if (!face || !face->stream || face->stream->close != Close) {
-        return false;
-    }
-    auto* stream = static_cast<TtfFaceFontStream*>(face->stream->descriptor.pointer);
-    const auto source = stream->source;
-    if (!source || !source->memory_backed) {
-        return false;
-    }
-    SdAccessTransaction transaction;
-    if (!transaction) {
-        return false;
-    }
-    struct stat before{}, after{};
-    if (stat(source->path.c_str(), &before) != 0 || before.st_size != static_cast<off_t>(source->size)) {
-        return false;
-    }
-    auto* buffer = static_cast<uint8_t*>(heap_caps_malloc(kReadBlock, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!buffer) {
-        return false;
-    }
-    FILE* file = std::fopen(source->path.c_str(), "rb");
-    bool matches = file != nullptr;
-    for (size_t offset = 0; matches && offset < source->size; offset += kReadBlock) {
-        const size_t size = std::min(kReadBlock, source->size - offset);
-        matches = std::fread(buffer, 1, size, file) == size &&
-                  std::memcmp(buffer, source->bytes + offset, size) == 0;
-    }
-    if (file) {
-        std::fclose(file);
-    }
-    heap_caps_free(buffer);
-    return matches && stat(source->path.c_str(), &after) == 0 &&
-           before.st_size == after.st_size && before.st_mtime == after.st_mtime;
 }

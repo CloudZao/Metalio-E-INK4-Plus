@@ -9,9 +9,9 @@
 
 #define TAG "DisplaySetup"
 
-Display* DisplaySetup_Create(void) {
+Display* DisplaySetup_Create(bool cellular_hardware) {
     auto* disp = new LvAdapterEpdiy();
-    if (!disp->Init()) {
+    if (!disp->Init(cellular_hardware)) {
         ESP_LOGE(TAG, "LvAdapterEpdiy init fail");
         delete disp;
         return nullptr;

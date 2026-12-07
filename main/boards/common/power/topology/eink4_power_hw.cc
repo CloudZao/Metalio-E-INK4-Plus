@@ -42,6 +42,19 @@ static void EpdRstReleaseAfterLightSleep(void) {
     gpio_hold_dis(EPD_PIN_RST);
 }
 
+esp_err_t power_hw_cellular_voice_route_set(bool cellular) {
+    auto& io = IOExpander::getInstance();
+    return io.isInitialized() ? io.setLevel(IOExpander::Pin::PA_SWITCH, cellular) : ESP_ERR_INVALID_STATE;
+}
+
+// 待机和关机前恢复默认通路；硬件尚未就绪时无需操作。
+static void ResetAudioRouteToBluetooth() {
+    const esp_err_t err = power_hw_cellular_voice_route_set(false);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "operation=park_audio_route code=%d", int(err));
+    }
+}
+
 esp_err_t power_hw_pa_set(bool on) {
     static bool known = false;
     static bool last_on = false;
@@ -129,6 +142,7 @@ esp_err_t power_hw_prepare_power_off() {
         return ESP_ERR_INVALID_STATE;
     }
     power_hw_pa_set(false);
+    ResetAudioRouteToBluetooth();
     // 关机刷图前须保证外设轨在位；同步 known 态，但不重发 BT（即将断电）
     esp_err_t err_main = MainRailSetImpl(true, false);
     esp_err_t err_sock = io.setLevel(IOExpander::Pin::SCREEN_SOCKET_PWR, true);
@@ -307,6 +321,7 @@ esp_err_t power_hw_standby_rails_park(void) {
     if (err != ESP_OK) {
         return err;
     }
+    ResetAudioRouteToBluetooth();
     if (!s_standby_rails_prepared) {
         power_hw_network_prepare_off();
         s_standby_rails_prepared = true;

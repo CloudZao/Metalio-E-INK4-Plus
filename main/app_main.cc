@@ -6,15 +6,12 @@
 #include <esp_log.h>
 #include <nvs_flash.h>
 #include "business/conversation/activation_polling.h"
-#include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/storage/sd_access.h"
 #include "business/reader/list_thumbnail_cache.h"
 #include "infra/network/http/http_download_file.h"
-#include "infra/network/time/ntp_server.h"
 #include "sysmgmt/application.h"
 #include "sysmgmt/power/power_lifecycle.h"
-#include "ui/common/runtime/input/pager_key_handler.h"
 
 #define TAG "Main"
 
@@ -35,10 +32,8 @@ extern "C" void app_main(void) {
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
-    NtpServer::GetInstance().Initialize();
 
     ESP_LOGI(TAG, "Board bring-up");
-    BlePageTurnerInit(PagerKey_Receive);
     if (!Application::GetInstance().Start()) {
         ESP_LOGW(TAG, "startup incomplete");
     }

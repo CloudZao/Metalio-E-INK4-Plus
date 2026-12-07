@@ -16,6 +16,7 @@ const char yunxin_app_key[] = "";
 #endif
 const char yunxin_websocket_url[] = "";
 const char yunxin_token[] = "";
+const char cloudzao_dictionaries_url[] = "";
 const char cloudzao_book_tools_url[] = "";
 const char cloudzao_path_sinicloud_token[] = "";
 const char cloudzao_path_asr_transcribe[] = "";

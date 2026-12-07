@@ -14,9 +14,11 @@ For example, `nihao` offers **你好**, and `zhongguorenmin` offers **中国人�
 
 Backspace removes pending letters first, then complete characters before the cursor. Holding backspace clears the pending segment, or clears the field if the press started without a pending segment. Moving the cursor keeps typed letters and ends that composition. Back or tapping outside the field and keyboard cancels editing and restores the previous keyword. The cursor stays steady without blinking.
 
-The four-row key area uses 32.5% of screen height and fits the drawable width. Scaled side, top and bottom margins are retained. Keys reuse the system keyboard layout, borders and press feedback.
+The four-row key area uses 32.5% of screen height and fits the drawable width. Scaled side, top and bottom margins are retained. All input scenes share the same screen-bottom floating card geometry and padding, independent of page layout. Keys retain haptic feedback without pressed shading.
 
 ## SD dictionary
+
+When the dictionary is missing or invalid, the keyboard shows a notice and Download button. Other storage read failures do not offer a download. An offline device displays the existing network-state message without initiating a connection. Downloads reuse system HTTP, file commit and power management, retaining the network and preventing automatic standby while active. The centered dialog shows the downloading status and percentage. Cancel, closing input, leaving the page, manual standby or unavailable SD storage stops the transfer and cleans temporary data. The old dictionary remains until length and format validation succeed. Repeated taps do not submit another job, including while cancellation is finishing. Success hides the notice; candidates are queried on the next input rather than automatically querying the current text. The dictionary catalog endpoint is managed by `cloudzao_dictionaries_url` in `main/infra/network/endpoints/cloudzao_endpoints.c`.
 
 Extract the dictionary package onto the SD card so that the dictionary is at `metalio/e-ink/fonts_ime/zh-CN/pinyin-dictionary.bin`, with `pinyin-licenses` beside it. `fonts_ime` groups resources by language code; Chinese uses `zh-CN`, while keyboard layouts are still supplied by firmware. Extended characters continue to use `metalio/e-ink/fonts/extended-fonts.fontpack`; glyphs come from the system UI font and that extension. Missing, unreadable or invalid dictionary records produce a message while retaining typed letters for literal search.
 
@@ -32,4 +34,4 @@ Mapping and phrase pronunciations come from pypinyin 0.55.0 and its upstream pin
 
 ## Code organization
 
-Language-specific implementations use `ime/<language_code>`: `main/infra/ime/zh_CN` handles composition and dictionary lookup, `main/ui/common/widgets/ime/zh_CN` provides the Chinese input UI, and `tools/ime/zh_CN` contains the dictionary generator. The shared keyboard remains in the common widget layer. SD resources use `fonts_ime/zh-CN`.
+Language-specific implementations use `ime/<language_code>`: `main/infra/ime/zh_CN` handles composition and dictionary lookup, `main/ui/common/widgets/ime/zh_CN` provides the Chinese input UI, and `tools/ime/zh_CN` contains the dictionary generator. `main/business/ime` handles dictionary requests and download coordination. The shared keyboard remains in the common widget layer. SD resources use `fonts_ime/zh-CN`.

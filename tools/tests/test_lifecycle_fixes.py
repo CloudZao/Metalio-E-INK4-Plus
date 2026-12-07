@@ -148,7 +148,7 @@ struct RenderContext_t {
 static RenderContext_t* current;
 static StaticSemaphore_t s_scan_lock_storage;
 static SemaphoreHandle_t s_scan_lock;
-static int last_phase_average,last_phase_minimum,last_phase_maximum,s_prefill_lines=192;
+static int last_phase_average,last_phase_minimum,last_phase_maximum,s_prefill_lines=63;
 static int scenario, takes[2], resets, stopped, started;
 static bool acknowledged[2], expect_abort, callback_enabled;
 static int64_t now;
@@ -194,7 +194,7 @@ static void epd_lcd_get_stream_stats(int*,int*) {}
 static void lq_reset(int*) { CHECK(acknowledged[0] && acknowledged[1] && stopped); ++resets; }
 ''' + render_functions + r'''
 int main() {
- RenderContext_t ctx={}; current=&ctx; ctx.cycle_frames=1;
+ RenderContext_t ctx={}; current=&ctx; ctx.cycle_frames=1; ctx.lines_total=1;
  ctx.feed_done_smphr[0]=(void*)1; ctx.feed_done_smphr[1]=(void*)2; ctx.frame_done=(void*)3;
  ctx.prefill_done=(void*)4; ctx.feed_space[0]=(void*)5; ctx.feed_space[1]=(void*)6;
  const int scenarios[]={0,1,2,4};

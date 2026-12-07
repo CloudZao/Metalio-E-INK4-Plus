@@ -9,6 +9,7 @@
 #include "sysmgmt/power/policy/power_policy.h"
 
 struct AppNetwork;
+struct AppFiles;
 struct AppAudioPlayer;
 struct AppAudioRecorder;
 struct AppRuntimeImages;
@@ -53,6 +54,7 @@ struct AppRuntimeServicesState {
     xz_app_back_t on_back = nullptr;                  // 应用内部返回处理
     void* back_context = nullptr;                     // 返回回调数据
     std::shared_ptr<AppNetwork> network; // 后台只持有宿主会话，退出先撤销所有句柄
+    std::shared_ptr<AppFiles> files; // 仅管理本应用目录，后台不借用 ELF 缓冲
     std::shared_ptr<AppAudioRecorder> recorder; // 宿主录音会话，离页后后台保存
     std::shared_ptr<AppAudioPlayer> audio;            // 宿主音频会话，后台不访问 ELF 内存
     std::shared_ptr<AppRuntimeImages> images; // 托管图片与异步资源解码

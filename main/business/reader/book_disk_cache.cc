@@ -93,7 +93,7 @@ bool BookPageStore::CloneReadOnly(BookPageStore& out) const {
 
 bool BookPageStore::EnsureFile() const {
     if (!fp_ && !path_.empty()) {
-        fp_ = std::fopen(path_.c_str(), read_only_ ? "rb" : "r+b");
+        fp_ = std::fopen(path_.c_str(), read_only_ || finished_ ? "rb" : "r+b");
     }
     return fp_ != nullptr;
 }
@@ -127,6 +127,7 @@ void BookPageStore::clear() {
     error_ = BookReadError::kNone;
     count_only_ = false;
     read_only_ = false;
+    finished_ = false;
     for (int i = 0; i < 2; ++i) {
         cache_[i] = Page{};
         cached_[i] = SIZE_MAX;
@@ -143,6 +144,7 @@ void BookPageStore::swap(BookPageStore& other) noexcept {
     swap(error_, other.error_);
     swap(count_only_, other.count_only_);
     swap(read_only_, other.read_only_);
+    swap(finished_, other.finished_);
     for (int i = 0; i < 2; ++i) {
         swap(cache_[i], other.cache_[i]);
         swap(cached_[i], other.cached_[i]);
@@ -165,7 +167,7 @@ bool BookPageStore::Open(const std::string& book_path, bool count_only) {
 }
 
 bool BookPageStore::Push(Page&& page) {
-    if (!Good() || count_ >= INT_MAX) {
+    if (!Good() || finished_ || count_ >= INT_MAX) {
         return false;
     }
     if (count_only_) {
@@ -212,8 +214,16 @@ bool BookPageStore::Finish() {
     if (count_only_) {
         return Good();
     }
-    // FatFS 在关闭写句柄时发布文件长度，独立读句柄才能看到完整分页及索引。
-    return good_ = Good() && fp_ && Detach();
+    // 先关闭两个写句柄，再允许独立导航游标以只读方式借用。
+    const bool opened = fp_ != nullptr;
+    const bool index_finished = offsets_.Finish();
+    const bool closed = Detach();
+    if (!opened || !index_finished || !closed) {
+        good_ = false;
+        return false;
+    }
+    finished_ = true;
+    return true;
 }
 
 bool BookPageStore::TakeReadCache(BookPageStore& other) {

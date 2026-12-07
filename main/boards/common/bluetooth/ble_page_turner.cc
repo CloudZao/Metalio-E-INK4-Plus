@@ -15,9 +15,11 @@
 #include "infra/tasks/task_create.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "ble_page_turner.h"
+#include "infra/storage/settings.h"
 #include "free2_buttons.h"
 #include "free3r_buttons.h"
 #include "hbtr_gesture_buttons.h"
+#include "keykey_buttons.h"
 #include "smart1e_buttons.h"
 
 static constexpr const char* TAG = "BlePageTurner";
@@ -164,6 +166,9 @@ static void PersistEnabled() {
         }
         nvs_close(handle);
     }
+    if (rc == ESP_OK) {
+        SettingsNotifyCommitted("pager", "enabled");
+    }
     std::lock_guard<std::mutex> lock(s_mutex);
     if (rc == ESP_OK && s_status.enabled == enabled) {
         s_enabled_dirty = false;
@@ -275,7 +280,48 @@ static bool SaveProfiles() {
     if (rc != ESP_OK) {
         ESP_LOGW(TAG, "Save devices failed: %s", esp_err_to_name(rc));
     }
+    if (rc == ESP_OK) {
+        SettingsNotifyCommitted("pager", "devices");
+    }
     return rc == ESP_OK;
+}
+
+bool BlePageTurnerProfilesValid(const uint8_t* bytes, size_t length) {
+    if (!bytes || !length || bytes[0] < 1 || bytes[0] > 5) {
+        return false;
+    }
+    const bool legacy = bytes[0] < 5;
+    const size_t stride = bytes[0] == 3 ? 9 : 10;
+    const size_t offset = legacy ? 2 : 1;
+    if (length < offset || (length - offset) % stride) {
+        return false;
+    }
+    size_t count = (length - offset) / stride;
+    if (legacy) {
+        constexpr size_t kLegacySlots = 3;  // 旧格式固定槽位，仅用于迁移
+        if (count != kLegacySlots || bytes[1] > kLegacySlots) {
+            return false;
+        }
+        count = bytes[1];
+    }
+    if (count > kBlePageTurnerMaxDevices) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto* record = bytes + offset + i * stride;
+        if (record[0] > BLE_ADDR_RANDOM_ID || (record[7] && record[7] == record[8]) ||
+            (bytes[0] >= 4 && record[9] >= static_cast<uint8_t>(BlePageTurnerModel::kCount)) ||
+            (!legacy && (record[7] > 2 || record[8] > 2))) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            const auto* previous = bytes + offset + j * stride;
+            if (record[0] == previous[0] && !std::memcmp(record + 1, previous + 1, 6)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static void LoadProfiles() {
@@ -285,44 +331,24 @@ static void LoadProfiles() {
     }
     size_t length = 0;
     esp_err_t rc = nvs_get_blob(handle, "devices", nullptr, &length);
-    if (rc != ESP_OK || !length) {
+    if (rc != ESP_OK || !length || length > 1 + kBlePageTurnerMaxDevices * 10) {
         nvs_close(handle);
         return;
     }
     std::vector<uint8_t> bytes(length);
     rc = nvs_get_blob(handle, "devices", bytes.data(), &length);
     nvs_close(handle);
-    if (rc != ESP_OK || !length || bytes[0] < 1 || bytes[0] > 5) {
+    if (rc != ESP_OK) {
+        return;
+    }
+    if (!BlePageTurnerProfilesValid(bytes.data(), bytes.size())) {
+        ESP_LOGW(TAG, "operation=load_profiles result=invalid_record; defaults retained");
         return;
     }
     const bool legacy = bytes[0] < 5;
     const size_t stride = bytes[0] == 3 ? 9 : 10;
     const size_t offset = legacy ? 2 : 1;
-    if (length < offset || (length - offset) % stride) {
-        return;
-    }
-    size_t count = (length - offset) / stride;
-    if (legacy) {
-        constexpr size_t kLegacySlots = 3;  // 旧格式固定槽位，仅用于迁移
-        if (count != kLegacySlots || bytes[1] > kLegacySlots) {
-            return;
-        }
-        count = bytes[1];
-    }
-    for (size_t i = 0; i < count; ++i) {
-        const auto* record = bytes.data() + offset + i * stride;
-        if (record[0] > BLE_ADDR_RANDOM_ID || (record[7] && record[7] == record[8]) ||
-            (bytes[0] >= 4 && record[9] >= static_cast<uint8_t>(BlePageTurnerModel::kCount)) ||
-            (!legacy && (record[7] > 2 || record[8] > 2))) {
-            return;
-        }
-        for (size_t j = 0; j < i; ++j) {
-            const auto* previous = bytes.data() + offset + j * stride;
-            if (record[0] == previous[0] && !std::memcmp(record + 1, previous + 1, 6)) {
-                return;
-            }
-        }
-    }
+    const size_t count = legacy ? bytes[1] : (length - offset) / stride;
     s_profiles.resize(count);
     for (size_t i = 0; i < count; ++i) {
         const auto* record = bytes.data() + offset + i * stride;
@@ -520,7 +546,10 @@ static int Referenced(uint16_t connection, const ble_gatt_error* error, ble_gatt
                      Free3RButtonsIsButtonReport(reference[0], reference[1])) ||
                     (s_model == BlePageTurnerModel::kSmart1E &&
                      Smart1EButtonsIsButtonReport(reference[0], reference[1])) ||
-                    (IsHbtrGestureModel(s_model) && HbtrGestureButtonsIsButtonReport(reference[0], reference[1]));
+                    (IsHbtrGestureModel(s_model) && HbtrGestureButtonsIsButtonReport(reference[0], reference[1])) ||
+                    ((s_model == BlePageTurnerModel::kKeyKeyMiniBLE1 ||
+                      s_model == BlePageTurnerModel::kKeyKeyProBLE3) &&
+                     KeyKeyButtonsIsButtonReport(reference[0], reference[1]));
                 ++s_input_reports;
                 EnableNotifications();
             }
@@ -1027,8 +1056,11 @@ static int GapEvent(ble_gap_event* event, void*) {
                              report.attr_handle, report_id, length, offset, text);
                 }
             }
+            const int max_length = (s_model == BlePageTurnerModel::kKeyKeyMiniBLE1 ||
+                                    s_model == BlePageTurnerModel::kKeyKeyProBLE3) ? 8 : 4;
             if (report.conn_handle != s_connection || !s_input_reports ||
-                BlePageTurnerGetSnapshot().state != BlePageTurnerState::kConnected || length < 1 || length > 4) {
+                BlePageTurnerGetSnapshot().state != BlePageTurnerState::kConnected || length < 1 ||
+                length > max_length) {
                 break;
             }
             int index = 0;
@@ -1039,7 +1071,7 @@ static int GapEvent(ble_gap_event* event, void*) {
             if (index == s_report_count) {
                 break;
             }
-            uint8_t bytes[4];
+            uint8_t bytes[8];
             if (os_mbuf_copydata(report.om, 0, length, bytes)) {
                 ESP_LOGW(TAG, "Input read failed: handle=%u len=%d", report.attr_handle, length);
                 break;
@@ -1056,6 +1088,9 @@ static int GapEvent(ble_gap_event* event, void*) {
             const uint8_t key = s_model == BlePageTurnerModel::kSmart1E ? Smart1EButtonsDecode(bytes, length)
                                 : s_model == BlePageTurnerModel::kFree3R
                                     ? Free3RButtonsDecode(bytes, length)
+                                : (s_model == BlePageTurnerModel::kKeyKeyMiniBLE1 ||
+                                   s_model == BlePageTurnerModel::kKeyKeyProBLE3)
+                                    ? KeyKeyButtonsDecode(s_reports[index].id, bytes, length)
                                     : Free2ButtonsDecode(s_reports[index].id, bytes, length);
             if (key == kFree2ButtonsInvalid) {
                 break;

@@ -1,31 +1,20 @@
-#include "http_download_file.h"
-#include "assets/lang_screen.h"
-
 // xtensa-g++：本文件在 -Os 下曾 ICE
 #pragma GCC optimize("O1")
 
-#include <mbedtls/build_info.h>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <mutex>
-#include <new>
+#include <mbedtls/build_info.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
-#include <esp_random.h>
-#include <fcntl.h>
 #include <psa/crypto.h>
-#include <sys/stat.h>
 #include <unistd.h>
+#include "http_download_file.h"
+#include "assets/lang_screen.h"
 #include "assets/lang_config.h"
 #include "boards/common/board/board.h"
-#include "boards/common/storage/sd_access.h"
-#include "infra/storage/sd_data_layout.h"
-#include "infra/storage/sd_paths.h"
-#include "infra/storage/sd_work_file.h"
-#include "infra/network/endpoints/api_endpoints.h"
 #include "infra/network/http/api_http.h"
 
 static void (*s_activity_begin)() = nullptr;
@@ -69,47 +58,6 @@ static void ReportProgress(HttpDownloadProgressFn on_progress, void* progress_us
     }
 }
 
-static std::shared_ptr<HttpTempFile> HttpDownloadCreateHttpTempFile(std::string& err_out, HttpCacheApp app) try {
-    err_out.clear();
-    SdAccessTransaction transaction;
-    const unsigned index = static_cast<unsigned>(app);
-    static const SdWorkArea areas[] = {SdWorkArea::Transfer, SdWorkArea::Books, SdWorkArea::Wallpaper};
-    if (index >= 3) {
-        err_out = LangString_BOOK_BAD_ARG;
-        return {};
-    }
-    const char* directory_path = SdWorkDirectory(areas[index]);
-    if (!transaction || !SdEnsureDirectory(directory_path)) {
-        err_out = LangString_BOOK_WRITE_FAIL;
-        return {};
-    }
-    static std::mutex cache_mutex;
-    static bool cleaned[3] = {};
-    std::lock_guard<std::mutex> lock(cache_mutex);
-    if (!cleaned[index]) {
-        if (!SdDataCleanWorkFiles(directory_path, "http-")) {
-            err_out = LangString_BOOK_WRITE_FAIL;
-            return {};
-        }
-        cleaned[index] = true;
-    }
-    auto cache = std::make_shared<HttpTempFile>();
-    cache->path.reserve(SD_FILE_PATH_CAPACITY);
-    char path[SD_FILE_PATH_CAPACITY];
-    const int fd = SdCreateWorkFile(areas[index], "http-", path, sizeof(path));
-    if (fd >= 0) {
-        cache->path = path;
-        if (close(fd) == 0) {
-            return cache;
-        }
-    }
-    err_out = LangString_BOOK_WRITE_FAIL;
-    return {};
-} catch (const std::bad_alloc&) {
-    err_out = LangString_BOOK_OUT_OF_MEMORY;
-    return {};
-}
-
 void HttpDownloadConfigureActivity(void (*begin)(), void (*end)()) {
     if ((begin == nullptr) != (end == nullptr)) {
         ESP_LOGE("HttpDownload", "operation=configure result=invalid_activity_callbacks");
@@ -119,32 +67,9 @@ void HttpDownloadConfigureActivity(void (*begin)(), void (*end)()) {
     s_activity_end = end;
 }
 
-HttpTempFile::~HttpTempFile() {
-    SdAccessTransaction transaction;
-    if (transaction && !path.empty() && unlink(path.c_str()) != 0 && errno != ENOENT) {
-        ESP_LOGW(TAG, "HTTP cache cleanup failed");
-    }
-}
-
-std::shared_ptr<HttpTempFile> DownloadHttpToCache(const char* url, std::string& err_out, DownloadGate* gate,
-                                                  HttpDownloadCancelledFn cancelled, void* context, HttpCacheApp app) {
-    SdAccessTransaction transaction;
-    if (!transaction) {
-        LogStorageError("HttpDisk", transaction.Error());
-        err_out = LangString_BOOK_WRITE_FAIL;
-        return {};
-    }
-    auto cache = HttpDownloadCreateHttpTempFile(err_out, app);
-    if (!cache || !DownloadHttpToFile(url, cache->path.c_str(), nullptr, 0, nullptr, nullptr, err_out, gate, cancelled,
-                                      context)) {
-        return {};
-    }
-    return cache;
-}
-
 bool DownloadHttpToFile(const char* url, const char* tmp_path, const char* expected_sha256, uint64_t expected_total,
                         HttpDownloadProgressFn on_progress, void* progress_user, std::string& err_out,
-                        DownloadGate* gate, HttpDownloadCancelledFn cancelled, void* context, StorageError* storage_error) {
+                        DownloadGate* gate, StorageError* storage_error) {
     StorageError local_error;
     if (!storage_error) {
         storage_error = &local_error;
@@ -293,7 +218,7 @@ bool DownloadHttpToFile(const char* url, const char* tmp_path, const char* expec
     };
 
     while (ok) {
-        if ((gate != nullptr && gate->IsCancelled()) || (cancelled && cancelled(context))) {
+        if (gate != nullptr && gate->IsCancelled()) {
             ok = false;
             err_out = LangString_BOOK_CANCELLED;
             break;
@@ -380,7 +305,7 @@ bool DownloadHttpToFile(const char* url, const char* tmp_path, const char* expec
 
     const bool hash_matches = !check_hash || Sha256EqualIgnoreCase(hex, expected_sha256);
     if (!hash_matches) {
-        ESP_LOGW(TAG, "sha256 mismatch expect=%.16s... got=%.16s... (metadata only)", expected_sha256, hex);
+        ESP_LOGW(TAG, "operation=download stage=sha256 result=mismatch action=keep_file_metadata_only");
     }
 
     ESP_LOGI(TAG, "downloaded %llu bytes integrity=%s (psram io %u)", static_cast<unsigned long long>(total),

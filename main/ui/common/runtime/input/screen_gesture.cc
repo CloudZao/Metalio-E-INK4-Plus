@@ -60,7 +60,8 @@ static bool ControlOwnsDrag(lv_point_t point, bool horizontal) {
         }
         for (auto* object = target; object; object = lv_obj_get_parent(object)) {
             if (horizontal) {
-                if (lv_obj_check_type(object, &lv_slider_class) || lv_obj_check_type(object, &lv_switch_class) ||
+                if (lv_obj_has_flag(object, kTouchUiOwnsHorizontalDrag) ||
+                    lv_obj_check_type(object, &lv_slider_class) || lv_obj_check_type(object, &lv_switch_class) ||
                     lv_obj_check_type(object, &lv_textarea_class) || lv_obj_check_type(object, &lv_keyboard_class)) {
                     return true;
                 }

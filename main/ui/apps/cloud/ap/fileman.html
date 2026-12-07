@@ -717,7 +717,7 @@ window.addEventListener("popstate", function () {
 });
 function labelOf(job) {
   if (job.status === "saving") return "@@WEB_FILEMAN_SAVING_ON_DEVICE@@";
-  if (job.status === "wait") return "@@WEB_FILEMAN_WAITING@@";
+  if (job.status === "wait") return "@@TRANSFER_WAITING@@";
   if (job.status === "done") return "@@WEB_FILEMAN_COMPLETED@@";
   if (job.status === "cancel") return "@@WEB_FILEMAN_CANCELLED@@";
   return job.err || "@@WEB_FILEMAN_FAILED@@";
@@ -777,7 +777,7 @@ function paintUploads() {
     row.dataset.status = j.status;
     const sending = j.status === "up", waiting = j.status === "wait";
     const pct = j.status === "saving" || j.status === "done" ? 100 : j.total ? Math.min(100,Math.round(j.loaded/j.total*100)) : 0;
-    row.querySelector(".job-state").textContent = sending ? j.cancelling ? "@@WEB_FILEMAN_CANCELLING@@" : j.noProgress ? "@@WEB_FILEMAN_UPLOADING@@" : pct + "%" : j.status === "fail" ? "@@WEB_FILEMAN_UPLOAD_FAILED@@" : labelOf(j);
+    row.querySelector(".job-state").textContent = sending ? j.cancelling ? "@@TRANSFER_CANCELLING@@" : j.noProgress ? "@@WEB_FILEMAN_UPLOADING@@" : pct + "%" : j.status === "fail" ? "@@WEB_FILEMAN_UPLOAD_FAILED@@" : labelOf(j);
     const speed = row.querySelector(".job-speed"); speed.hidden = !sending || j.noProgress;
     speed.textContent = fmt(Math.round(j.speed || 0)) + "/s";
     const action = row.querySelector("button");

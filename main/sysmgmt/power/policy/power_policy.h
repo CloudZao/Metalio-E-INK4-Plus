@@ -3,7 +3,7 @@
  * 业务直接 PowerPolicy::GetInstance()；勿经 Board 转发。
  *
  * 档位摘要：Full=电话/BT；NetActive=满频保网（PA 另算）；
- * AppIdle=关 WiFi + 允许CPU按活跃/空闲状态调频；断网前可暂留 NetActive（30/60/120s 或永不）。
+ * AppIdle=暂停网络 + 允许CPU按活跃/空闲状态调频；断网前可暂留 NetActive（30/60/120s 或永不）。
  * PA：Full（电话/BT）、Speaking、音频测试或 LocalPlayback；Connecting/Listening 保网但不拉 PA。
  * 翻译页 UiKeepNet 不参与 PA_en。
  * StandbyInhibit / UsbVirtualDisk：禁无操作进待机，不硬占网、不拉 PA。

@@ -41,9 +41,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_TEST_CAMERA_FAIL, "拍照失败，请检查摄像头连接。", "Capture failed. Check the camera connection.")                                                                           \
     X(TOUCH_MISSING_HINT, "未检测到触摸屏，请关机后检查连接。",                                                                                                                            \
       "Touchscreen not detected. Power off and check the connection.")                                                                                                                     \
-    X(STORE_PREVIOUS_PAGE, "上一页", "Previous")                                                                                                                                           \
-    X(STORE_NEXT_PAGE, "下一页", "Next")                                                                                                                                                   \
-    X(STORE_PAGE_RESULTS, "本页未安装应用", "Not installed on this page")                                                                                                                  \
     X(STORE_READING_INSTALLED, "正在读取已安装应用…", "Reading installed apps…")                                                                                                           \
     X(STORE_FETCHING, "正在获取商店应用…", "Fetching store apps…")                                                                                                                         \
     X(STORE_FETCHING_DETAIL, "正在获取应用详情…", "Fetching app details…")                                                                                                                 \
@@ -61,11 +58,14 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(STORE_INSTALLED_DONE, "应用已安装", "App installed")                                                                                                                                 \
     X(STORE_UPDATED, "应用已更新", "App updated")                                                                                                                                          \
     X(STORE_REMOVED, "应用已删除", "App uninstalled")                                                                                                                                      \
-    X(STORE_ALL, "全部", "All")                                                                                                                                                            \
-    X(STORE_ALL_APPS, "全部应用", "All apps")                                                                                                                                              \
-    X(STORE_DOWNLOADING, "下载中", "Downloading")                                                                                                                                          \
-    X(STORE_UNINSTALLED, "未安装", "Not installed")                                                                                                                                        \
-    X(STORE_INSTALL_STATE, "安装状态", "Installation")                                                                                                                                     \
+    X(STORE_CAT_OFFICIAL, "官方推荐", "Official")                                                                                                                                          \
+    X(STORE_CAT_RECOMMEND, "推荐", "Recommended")                                                                                                                                          \
+    X(STORE_CAT_GAME, "游戏", "Games")                                                                                                                                                     \
+    X(STORE_CAT_OFFICE, "办公", "Office")                                                                                                                                                  \
+    X(STORE_CAT_PUZZLE, "益智", "Puzzle")                                                                                                                                                  \
+    X(STORE_CAT_FOCUS, "专注", "Focus")                                                                                                                                                    \
+    X(STORE_CAT_TREND, "潮流", "Trend")                                                                                                                                                    \
+    X(STORE_SEARCH_HINT, "搜索应用名称", "Search app name")                                                                                                                            \
     X(STORE_DETAILS, "应用详情", "App details")                                                                                                                                            \
     X(STORE_VERSION, "当前版本", "Version")                                                                                                                                                \
     X(STORE_SIZE, "应用大小", "App size")                                                                                                                                                  \
@@ -212,7 +212,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_TEXT_DIRECTION, "文字方向", "Text direction")                                                                                                                                   \
     X(BOOK_TEXT_LEFT_TO_RIGHT, "从左往右", "Left to right")                                                                                                                                \
     X(BOOK_TEXT_RIGHT_TO_LEFT, "从右往左", "Right to left")                                                                                                                                \
-    X(BOOK_TURN_SLIDE, "左右滑动", "Slide")                                                                                                                                                \
     X(BOOK_TURN_PUSH, "推白翻页", "Wipe")                                                                                                                                                  \
     X(BOOK_TURN_TITLE, "翻页设置", "Page turn settings")                                                                                                                                   \
     X(BOOK_SHAKE_TURN, "晃动翻页", "Shake to turn")                                                                                                                                        \
@@ -577,13 +576,9 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_NET_CFUN1, "正在重新搜网…\nAT+CFUN=1", "Searching network…\nAT+CFUN=1")                                                                                                     \
     X(SETTINGS_NET_CFUN1_FAIL, "恢复4G通信失败，请重试或重启设备",                                                                                                                         \
       "Could not restore 4G. Retry or restart the device.")                                                                                                                                \
-    X(SETTINGS_NET_CUR_DASH, "当前：--", "Current: --")                                                                                                                                    \
     X(SETTINGS_NET_ECSIMCFG_FAIL, "AT+ECSIMCFG 执行失败", "AT+ECSIMCFG failed")                                                                                                            \
-    X(SETTINGS_NET_MODE_4G, "4G 上网", "Cellular")                                                                                                                                         \
-    X(SETTINGS_NET_MODE_WIFI, "WiFi 上网", "Wi-Fi")                                                                                                                                        \
     X(SETTINGS_NET_NOT_4G, "当前不在 4G 模式，无法切换", "Not in 4G mode, cannot switch")                                                                                                  \
     X(SETTINGS_NET_NO_4G, "未检测到 4G 模块", "No 4G module")                                                                                                                              \
-    X(SETTINGS_NET_REBOOT_HINT, "切换连接方式后，设备将自动重启", "The device will restart after changing the connection mode.")                                                        \
     X(SETTINGS_NET_SIM_EXT, "外置卡", "External SIM")                                                                                                                                      \
     X(SETTINGS_NET_SIM_INT, "内置卡", "Internal SIM")                                                                                                                                      \
     X(SETTINGS_NET_SIM_TASK_FAIL, "无法启动 SIM 切换任务", "Cannot start SIM switch task")                                                                                                 \
@@ -647,6 +642,51 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(HOME_APP_WALLPAPER, "壁纸", "Walls")                                                                                                                                                 \
     X(HOME_APP_CLOUD, "传输", "Transfer")                                                                                                                                                  \
     X(HOME_APP_SETTINGS, "设置", "Settings")                                                                                                                                               \
+    X(HOME_APP_PHONE, "电话", "Phone")                                                                                                                                                     \
+    X(PHONE_DIAL, "拨打", "Call")                                                                                                                                                          \
+    X(PHONE_HANGUP, "挂断", "End")                                                                                                                                                         \
+    X(PHONE_PREPARING, "正在检查网络…", "Checking network…")                                                                                                                               \
+    X(PHONE_DIALING, "正在呼叫…", "Calling…")                                                                                                                                              \
+    X(PHONE_ALERTING, "对方振铃中…", "Ringing…")                                                                                                                                           \
+    X(PHONE_ACTIVE_FMT, "通话中 %02d:%02d", "In call %02d:%02d")                                                                                                                           \
+    X(PHONE_ENDING, "正在挂断…", "Ending…")                                                                                                                                                \
+    X(PHONE_ENDED, "通话已结束", "Call ended")                                                                                                                                             \
+    X(PHONE_REMOTE_ENDED, "对方已挂断", "Call ended by the other party")                                                                                                                   \
+    X(PHONE_NEED_4G, "Wi-Fi 模式无法拨打电话\n请到设置中切换到 4G", "Calls need 4G.\nSwitch to 4G in Settings.")                                                                         \
+    X(PHONE_INTERNAL_SIM, "内置卡无法拨打电话\n请到设置中切换到外置卡", "The built-in SIM can't make calls.\nSwitch to the external SIM.")                                               \
+    X(PHONE_SIM_NOT_READY, "SIM 卡未就绪，请检查外置卡", "SIM not ready. Check the external SIM.")                                                                                        \
+    X(PHONE_MODEM_BUSY, "4G 模块忙，请稍后重试", "4G module busy. Try again later.")                                                                                                       \
+    X(PHONE_DIAL_FAILED, "拨号失败", "Call failed")                                                                                                                                        \
+    X(PHONE_BUSY, "对方忙", "Line busy")                                                                                                                                                   \
+    X(PHONE_NETWORK_LOST, "网络中断，通话已结束", "Network lost. Call ended.")                                                                                                             \
+    X(PHONE_START_FAILED, "系统忙，请稍后重试", "System busy. Try again later.")                                                                                                           \
+    X(PHONE_NO_VOLTE, "VoLTE 未注册，无法通话\n请确认 SIM 卡已开通 VoLTE", "VoLTE not registered.\nCheck that the SIM supports VoLTE.")                                                   \
+    X(PHONE_AUDIO_ROUTE_FAILED, "音频切换失败，未拨号", "Audio switch failed; no call placed") \
+    X(PHONE_AUDIO_ERROR_FMT, "音频切换失败：%s（%d），未拨号", "Audio switch failed: %s (%d). No call placed.") \
+    X(PHONE_AUDIO_NOT_READY, "设备未就绪", "device not ready") \
+    X(PHONE_AUDIO_UNSUPPORTED, "设备不支持通话音频", "call audio unsupported") \
+    X(PHONE_AUDIO_TIMEOUT, "通信超时，请重试", "communication timed out; retry") \
+    X(PHONE_AUDIO_IO, "通信异常，请重试", "communication error; retry") \
+    X(PHONE_TAB_CALLS, "通话", "Calls")                                                                                                                                                    \
+    X(PHONE_TAB_CONTACTS, "通讯录", "Contacts")                                                                                                                                            \
+    X(PHONE_TAB_DIALPAD, "拨号键盘", "Keypad")                                                                                                                                             \
+    X(PHONE_FILTER_MISSED, "未接", "Missed")                                                                                                                                               \
+    X(PHONE_DIR_OUT, "已拨", "Outgoing")                                                                                                                                                   \
+    X(PHONE_DIR_IN, "已接", "Incoming")                                                                                                                                                    \
+    X(PHONE_CONTACTS_EMPTY, "暂无联系人\n点击右上角 + 新增", "No contacts.\nTap + to add one.")                                                                                            \
+    X(PHONE_CONTACTS_SEARCH_HINT, "搜索姓名或号码", "Search name or number")                                                                                                               \
+    X(PHONE_CONTACTS_SEARCH_EMPTY, "未找到匹配的联系人", "No matching contacts.")                                                                                                          \
+    X(PHONE_ADD_TITLE, "新增联系人", "New contact")                                                                                                                                        \
+    X(PHONE_NAME, "姓名", "Name")                                                                                                                                                          \
+    X(PHONE_NUMBER, "手机号码", "Phone number")                                                                                                                                            \
+    X(PHONE_NAME_HINT, "请输入姓名", "Enter a name")                                                                                                                                       \
+    X(PHONE_NUMBER_HINT, "请输入手机号码", "Enter a phone number")                                                                                                                         \
+    X(PHONE_NUMBER_INVALID, "请输入正确的号码", "Enter a valid number")                                                                                                                    \
+    X(PHONE_CONTACT_EXISTS, "该号码已在通讯录中", "This number is already saved")                                                                                                          \
+    X(PHONE_CONTACT_FULL, "通讯录已满", "Contacts are full")                                                                                                                               \
+    X(PHONE_EDIT_TITLE, "修改联系人", "Edit contact")                                                                                                                                      \
+    X(PHONE_CONTACT_NOT_FOUND, "联系人不存在", "Contact not found")                                                                                                                        \
+    X(PHONE_CALLS_EMPTY, "暂无通话记录", "No calls yet")                                                                                                                                   \
     X(HOME_DATE_PLACEHOLDER, "--月--日", "--/--")                                                                                                                                          \
     X(HOME_DATE_FMT, "%02d月%02d日", "%02d/%02d")                                                                                                                                          \
     X(HOME_DATE_SLASH_PLACEHOLDER, "----.-.--", "----.-.--")                                                                                                                               \
@@ -664,7 +704,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "Battery voltage critically low. Shutting down.")                                                                                                                                    \
     X(COMMON_UNKNOWN, "未知", "Unknown")                                                                                                                                                   \
     X(POWERED_OFF, "已关机", "Powered off")                                                                                                                                                \
-    X(SETTINGS_TAB_NETWORK, "网络设置", "Network settings")                                                                                                                                \
     X(SETTINGS_TAB_THEME, "主题", "Theme")                                                                                                                                                 \
     X(SETTINGS_TAB_LANGUAGE, "语言", "Language")                                                                                                                                           \
     X(SETTINGS_TAB_HAPTIC, "震动", "Haptic")                                                                                                                                               \
@@ -701,6 +740,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_SCREEN_MARGIN_BOTTOM, "下移", "Down")                                                                                                                                       \
     X(SETTINGS_SCREEN_MARGIN_LEFT, "左移", "Left")                                                                                                                                         \
     X(SETTINGS_SCREEN_MARGIN_RIGHT, "右移", "Right")                                                                                                                                       \
+    X(SETTINGS_SCREEN_FULL_REFRESH_COUNT, "全刷间隔", "Full refresh interval")                                                                                                                  \
+    X(SETTINGS_SCREEN_FULL_REFRESH_HINT, "每隔指定次数刷新触发一次全刷", "Trigger a full refresh after the selected number of refreshes.")                                                                \
     X(SETTINGS_SCREEN_PAGE_EFFECT, "翻页效果", "Page transition")                                                                                                                          \
     X(SETTINGS_SCREEN_PAGE_WIPE, "推白翻页", "White wipe")                                                                                                                                 \
     X(SETTINGS_SCREEN_PAGE_DIRECT, "直接刷新", "Direct refresh")                                                                                                                           \
@@ -763,6 +804,15 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_PAGER_EMPTY, "未找到翻页器，请开启后重新扫描", "No page turner found. Turn it on and scan again.")                                                                          \
     X(SETTINGS_TAB_TEST, "测试", "Test")                                                                                                                                                   \
     X(SETTINGS_TAB_ABOUT, "关于", "About")                                                                                                                                                 \
+    X(SETTINGS_THEME_MODE, "显示模式", "Display mode") \
+    X(SETTINGS_THEME_DAY, "白天模式", "Day mode") \
+    X(SETTINGS_THEME_NIGHT, "黑夜模式", "Night mode") \
+    X(SETTINGS_THEME_NIGHT_HINT, "黑夜模式建议搭配清晰模式使用，且可能加重残影", \
+      "Night mode is recommended with Clear refresh mode and may increase ghosting.") \
+    X(QUICK_FULL_REFRESH, "全刷", "Full") \
+    X(QUICK_DISPLAY, "显示", "Mode") \
+    X(QUICK_THEME_DAY, "白天", "Day") \
+    X(QUICK_THEME_NIGHT, "黑夜", "Night") \
     X(SETTINGS_THEME_TITLE, "首页样式", "Home style")                                                                                                                                      \
     X(SETTINGS_THEME_PIXEL, "像素视界", "Pixel Vision")                                                                                                                                    \
     X(HOME_PIXEL_TODAY, "今日事项", "Today")                                                                                                                                               \
@@ -819,12 +869,10 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_CONV_DISABLING, "正在关闭…", "Disabling…")                                                                                                                                  \
     X(SETTINGS_CONV_BUSY, "忙，请稍候", "Busy, please wait")                                                                                                                               \
     X(SETTINGS_CONV_CONNECTING, "连接网络…", "Connecting…")                                                                                                                                \
-    X(SETTINGS_STORAGE_PC_BUSY, "内存卡：电脑占用中", "SD: in use by PC")                                                                                                                  \
-    X(SETTINGS_STORAGE_INSERTED, "内存卡：已插入", "SD: inserted")                                                                                                                         \
+    X(SETTINGS_STORAGE_PC_BUSY, "内存卡：电脑使用中", "SD: in use by PC")                                                                                                                  \
+    X(SETTINGS_STORAGE_INSERTED, "内存卡：已插入，正在检测容量...", "SD: inserted, checking capacity...")                                                                                                                         \
     X(SETTINGS_STORAGE_MISSING, "内存卡：未检测到", "SD: not detected")                                                                                                                    \
-    X(SETTINGS_STORAGE_CAP_DASH, "容量：—", "Capacity: —")                                                                                                                                 \
-    X(SETTINGS_STORAGE_CAP_EXPORT, "容量：导出中，停用后可查看", "Capacity: exporting; disable to view")                                                                                   \
-    X(SETTINGS_STORAGE_CAP_FMT, "已用 %.1fGB / 总计 %.1fGB", "Used %.1fGB / Total %.1fGB")                                                                                                          \
+    X(SETTINGS_STORAGE_CAP_FMT, "内存卡：%.1fGB/%.1fGB", "SD: %.1fGB/%.1fGB")                                                                                                          \
     X(SETTINGS_STORAGE_CAP_FAIL, "容量：读取失败", "Capacity: read failed")                                                                                                                \
     X(SETTINGS_STORAGE_USB_OFF, "停用模拟 U 盘", "Disable USB disk")                                                                                                                       \
     X(SETTINGS_STORAGE_USB_ON, "启用模拟 U 盘", "Enable USB disk")                                                                                                                         \
@@ -834,7 +882,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_STORAGE_USB_HINT_SWITCHING, "正在切换，请稍候…", "Switching, please wait…")                                                                                                 \
     X(SETTINGS_STORAGE_USB_HINT_ENABLING, "正在启用模拟 U 盘…", "Enabling USB disk…")                                                                                                      \
     X(SETTINGS_STORAGE_USB_HINT_DISABLING, "正在停用模拟 U 盘…", "Disabling USB disk…")                                                                                                    \
-    X(SETTINGS_STORAGE_USB_HINT_HOST, "已启用，请在电脑访问，\n停用前请先弹出",                                                                                                            \
+    X(SETTINGS_STORAGE_USB_HINT_HOST, "已启用虚拟U盘，停用前请先弹出",                                                                                                            \
       "Enabled, open it on the PC\nEject before turning it off")                                                                                                                           \
     X(SETTINGS_STORAGE_USB_HINT_LOCAL, "已启用，主机未占用；点停用恢复 USB 调试",                                                                                                          \
       "Enabled — host idle; disable to restore USB debug")                                                                                                                                 \
@@ -845,23 +893,31 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_STORAGE_USB_HINT_NO_SD, "未检测到内存卡", "No SD card detected")                                                                                                            \
     X(SETTINGS_STORAGE_USB_HINT_FORMAT, "内存卡需要格式化 (FAT32)", "SD card needs formatting (FAT32)")                                                                                    \
     X(SETTINGS_STORAGE_USB_HINT_HOST_BUSY, "操作失败，请先在电脑上弹出 U 盘", "Failed — eject the disk on PC first")                                                                       \
-    X(BT_MODE_TITLE, "模式切换", "Mode selection")                                                                                                                                         \
+    X(NETWORK_SWITCH_CONFIRM, "确认", "Confirm") \
+    X(NETWORK_SWITCH_CONFIRM_FMT, "是否切换至 %s？\n切换后设备将重启。", "Switch to %s?\nThe device will restart.") \
+    X(SIM_QUERY_FAILED, "SIM 卡查询失败，请重试", "SIM query failed. Try again.") \
+    X(CELLULAR_NETWORK, "蜂窝网络", "Cellular network") \
+    X(CELLULAR_DISABLED, "4G 已关闭，请先在下拉面板开启", "4G is off. Enable it in quick controls.") \
+    X(BT_MODE_TITLE, "工作模式", "Operating mode")                                                                                                                                         \
     X(BT_NAME_TITLE, "蓝牙名称", "Bluetooth name")                                                                                                                                         \
     X(BT_RESET_TITLE, "蓝牙复位", "Bluetooth reset")                                                                                                                                       \
     X(BT_RESET_ACTION, "点击复位蓝牙芯片", "Tap to reset Bluetooth chip")                                                                                                                  \
-    X(BT_CURRENT_MODE, "当前模式", "Current mode")                                                                                                                                         \
+    X(BT_MODE_FEATURES, "模式特有功能", "Mode-specific features") \
+    X(BT_HELP, "说明", "Help") \
+    X(BT_MODE_HELP_TITLE, "模式与功能说明", "Modes and features") \
+    X(BT_MODE1_HELP, "使用本机麦克风和扬声器，无需配对蓝牙设备。\n选择本机音频后，即可使用设备上的语音和音频功能；从其他模式切回时，声音恢复由本机播放。", \
+      "Use the built-in microphone and speaker without Bluetooth pairing.\nSelect Local audio to use voice and audio features on the device. Switching back from another mode restores playback through the built-in speaker.") \
+    X(BT_MODE2_HELP, "将设备声音播放到蓝牙音箱或耳机。\n先让音箱或耳机进入配对状态，选择蓝牙发送，再进入蓝牙设备管理扫描并连接。听音频选择音乐模式；语音对话选择通话模式，耳机需支持麦克风和通话功能。", \
+      "Play device audio through a Bluetooth speaker or headset.\nPut it in pairing mode, select Bluetooth transmit, then open Bluetooth device manager to scan and connect. Choose Music for playback or Call for voice conversations; calls require a headset with microphone and calling support.") \
+    X(BT_MODE3_HELP, "将设备作为蓝牙音箱，接收手机等设备的声音。\n选择蓝牙接收后，在手机等设备的蓝牙设置中查找并连接本页显示的蓝牙名称，再从手机播放音频。音源和播放控制由手机等发送设备管理。", \
+      "Use this device as a Bluetooth speaker for a phone or another audio source.\nSelect Bluetooth receive, pair from the source's Bluetooth settings using the name shown on this page, then play audio. Control playback on the source device.") \
+    X(BT_MODE5_HELP, "向电脑发送蓝牙按键和麦克风语音。\n选择蓝牙键盘与语音，在电脑上配对并选择蓝牙麦克风。打开 HID 测试页和电脑上的空白文本框，点击测试按键；按住 Alt 可测试组合键。实际功能取决于蓝牙模块固件及电脑支持。", \
+      "Send Bluetooth keystrokes and microphone audio to a computer.\nSelect Bluetooth keyboard & voice, pair on the computer and select the Bluetooth microphone. Open the HID test page and a blank text field on the computer to test keys and Alt combinations. Availability depends on module firmware and computer support.") \
     X(BT_MODE1_DESC, "使用本机麦克风和扬声器", "Use the built-in microphone and speaker")                                                                                                  \
     X(BT_MODE2_DESC, "连接蓝牙音箱或耳机播放声音", "Play audio through a Bluetooth speaker or headset")                                                                                    \
     X(BT_MODE3_DESC, "接收手机等设备播放的声音", "Receive audio played by a phone or other device")                                                                                        \
     X(BT_MODE5_DESC, "向连接设备发送按键和语音", "Send keystrokes and voice to the connected device")                                                                                      \
-    X(BT_NAME_EDIT_HINT, "输入新名称，点击勾选键后确认修改。",                                                                                                                             \
-      "Enter a new name, then tap the checkmark to review the change.")                                                                                                                    \
-    X(BT_NAME_CONFIRM_FMT, "是否将蓝牙名称修改为“%s”？\n模块将重启约 700 ms，当前连接会中断。",                                                                                            \
-      "Change Bluetooth name to “%s”?\nThe module will restart (~700 ms) and disconnect.")                                                                                                 \
-    X(BT_NAME_CONFIRM, "确认修改", "Confirm change")                                                                                                                                       \
-    X(BT_NAME_RESTARTING, "名称已发送，蓝牙正在重启", "Name sent; Bluetooth restarting")                                                                                                   \
-    X(BT_NAME_FAILED, "名称操作失败，请重试", "Name operation failed; try again")                                                                                                          \
-    X(BT_NAME_INVALID, "名称需为 1～63 字节，不能含控制字符", "Use 1–63 bytes without control characters")                                                                                 \
+    X(BT_NAME_FAILED, "名称查询失败，请重试", "Name query failed; try again")                                                                                                          \
     X(BT_MODE1, "本机音频", "Local audio")                                                                                                                                                 \
     X(BT_MODE2, "蓝牙发送", "Bluetooth transmit")                                                                                                                                          \
     X(BT_MODE3, "蓝牙接收", "Bluetooth receive")                                                                                                                                           \
@@ -891,7 +947,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BT_HID_DISCONNECTED, "HID 未连接，请先在电脑配对并连接", "HID disconnected; pair and connect on PC")                                                                                 \
     X(BT_HID_SEND_FAILED, "快捷键发送失败，请重试", "Could not send shortcut; try again")                                                                                                  \
     X(BT_HID_NEED_MODE5, "请先切换到模式5", "Switch to mode 5 first")                                                                                                                      \
-    X(BT_SELECT_MODE, "请选择蓝牙模式", "Select a Bluetooth mode")                                                                                                                         \
     X(BT_MUSIC_BTN, "音乐模式", "Music")                                                                                                                                                   \
     X(BT_CALL_BTN, "通话模式", "Call")                                                                                                                                                     \
     X(BT_MODE1_SET, "模式1 已设置", "Mode 1 set")                                                                                                                                          \
@@ -1164,7 +1219,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_NET_NOT_READY, "网络未就绪", "Network not ready")                                                                                                                               \
     X(BOOK_NO_CONTINUE, "暂无可续", "Nothing to continue")                                                                                                                                 \
     X(BOOK_NO_DOWNLOAD_URL, "缺少下载地址", "Missing download URL")                                                                                                                        \
-    X(BOOK_NO_LOCAL_FILE, "无本地文件", "No local file")                                                                                                                                   \
     X(BOOK_NO_NETWORK, "无网络", "No network")                                                                                                                                             \
     X(BOOK_NO_RECENT, "暂无最近阅读", "No recent books")                                                                                                                                   \
     X(BOOK_NO_SD, "未检测到 SD 卡\n请插入后重试", "No SD card\nInsert and retry")                                                                                                          \
@@ -1209,6 +1263,10 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "Stopping. Please wait for the current file cleanup to finish...")                                                                                                                   \
     X(BOOK_SHELF_TITLE, "我的书架", "My bookshelf")                                                                                                                                        \
     X(BOOK_SEARCH_HINT, "搜索全部书籍", "Search all books") \
+    X(PINYIN_DICT_MISSING, "中文词表不存在，请下载", "Chinese dictionary missing. Download it.")                                                                                                       \
+    X(PINYIN_DICT_INVALID, "中文词表无效，请重新下载", "Chinese dictionary invalid. Download it again.")                                                                                                \
+    X(DICTIONARY_FETCH_FAILED, "无法获取词表，请稍后重试", "Could not retrieve the dictionary. Try again later.")                                                                                      \
+    X(DICTIONARY_PROGRESS_FMT, "下载中\n%d%%", "Downloading\n%d%%")                                                                                        \
     X(PINYIN_DICT_UNAVAILABLE, "中文词表不可用，请检查词表", "Chinese dictionary unavailable. Check dictionary.") \
     X(PINYIN_MODE_KEY, "中", "CN") \
     X(PINYIN_INPUT_FULL, "关键词已达长度上限，请删除部分文字", "Keyword is too long. Delete some text.") \
@@ -1238,58 +1296,45 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_WRITE_FAIL, "写文件失败", "Write failed")                                                                                                                                       \
     X(CLOUD_API_ERROR, "接口返回错误", "API error")                                                                                                                                        \
     X(CLOUD_CANCELLED, "已取消", "Cancelled")                                                                                                                                              \
-    X(CLOUD_CANCELLING, "正在取消…", "Cancelling…")                                                                                                                                        \
     X(CLOUD_CONN_FAIL, "创建连接失败", "Connection failed")                                                                                                                                \
-    X(CLOUD_CONNECT_NET, "连接网络…", "Connecting…")                                                                                                                                       \
     X(CLOUD_CONNECTING_NET, "正在联网…", "Connecting…")                                                                                                                                    \
-    X(CLOUD_COVER_FAIL, "封面加载失败", "Cover load failed")                                                                                                                               \
     X(CLOUD_DATA_FORMAT_ERR, "数据格式错误", "Bad data format")                                                                                                                            \
-    X(CLOUD_DELETE_FAIL, "删除失败", "Delete failed")                                                                                                                                      \
+    X(TRANSFER_WAITING, "等待中", "Waiting") \
+    X(TRANSFER_CANCELLING, "取消中", "Cancelling") \
+    X(CLOUD_DOWNLOAD, "下载", "Download") \
+    X(CLOUD_DOWNLOADED, "已下载", "Downloaded") \
+    X(CLOUD_PROCESSING, "处理中", "Processing") \
+    X(CLOUD_SYNCING, "同步中", "Syncing") \
+    X(CLOUD_SYNC_PENDING, "待同步", "Sync pending") \
+    X(CLOUD_DOWNLOAD_COUNTS_FMT, "已下载 %u / 等待下载 %u", "Downloaded %u / Waiting %u") \
     X(CLOUD_DOWNLOAD_FAIL, "下载失败", "Download failed")                                                                                                                                  \
     X(CLOUD_EMPTY_ALL, "暂无待传输资源", "Nothing to transfer")                                                                                                                            \
     X(CLOUD_EMPTY_BOOK, "暂无书籍", "No books")                                                                                                                                            \
     X(CLOUD_EMPTY_FONT, "暂无字体", "No fonts")                                                                                                                                            \
     X(CLOUD_EMPTY_WALLPAPER, "暂无壁纸", "No Walls")                                                                                                                                       \
-    X(CLOUD_FETCHING_LIST, "正在拉取列表…", "Fetching list…")                                                                                                                              \
     X(CLOUD_JSON_CREATE_FAIL, "JSON 创建失败", "JSON create failed")                                                                                                                       \
     X(CLOUD_JSON_PARSE_FAIL, "JSON 解析失败", "JSON parse failed")                                                                                                                         \
     X(CLOUD_JSON_SERIALIZE_FAIL, "JSON 序列化失败", "JSON serialize failed")                                                                                                               \
-    X(CLOUD_LOAD_COVER, "加载封面…", "Loading covers…")                                                                                                                                    \
-    X(CLOUD_LOADING, "加载中…", "Loading…")                                                                                                                                                \
     X(CLOUD_MISSING_TASK_ID, "缺少 taskId", "Missing taskId")                                                                                                                              \
     X(CLOUD_NEED_WIFI_CFG, "请先完成配网", "Set up Wi-Fi first")                                                                                                                           \
     X(CLOUD_NET_NOT_READY, "网络未就绪", "Network not ready")                                                                                                                              \
-    X(CLOUD_NO_COVER, "暂无封面", "No cover")                                                                                                                                              \
     X(CLOUD_NO_DOWNLOAD_URL, "缺少下载地址", "Missing download URL")                                                                                                                       \
-    X(CLOUD_NO_LOCAL_FILE, "无本地文件", "No local file")                                                                                                                                  \
     X(CLOUD_NO_NETWORK, "无网络", "No network")                                                                                                                                            \
     X(CLOUD_NO_SD, "未检测到 SD 卡", "No SD card")                                                                                                                                         \
     X(CLOUD_PATH_INVALID, "路径无效", "Invalid path")                                                                                                                                      \
-    X(CLOUD_PENDING, "待接收", "Incoming")                                                                                                                                                 \
+    X(CLOUD_PENDING, "待下载", "Downloads")                                                                                                                                                 \
     X(CLOUD_PLEASE_WAIT, "请稍候", "Please wait")                                                                                                                                          \
-    X(CLOUD_PREVIEW_FAIL, "无法预览", "Cannot preview")                                                                                                                                    \
-    X(CLOUD_PREVIEW_START_FAIL, "预览启动失败", "Failed to start preview")                                                                                                                 \
     X(CLOUD_REFRESH, "刷新", "Refresh")                                                                                                                                                    \
-    X(CLOUD_REFRESHED, "已刷新", "Refreshed")                                                                                                                                              \
     X(CLOUD_REFRESHING, "刷新中…", "Refreshing…")                                                                                                                                          \
     X(CLOUD_REQUEST_FAIL, "请求失败", "Request failed")                                                                                                                                    \
     X(CLOUD_FETCH_FAIL, "获取推送内容失败，请检查网络后重试",                                                                                                                              \
       "Failed to fetch incoming content. Check your network and try again.")                                                                                                               \
-    X(CLOUD_SAVE, "保存", "Save")                                                                                                                                                          \
     X(CLOUD_FILE_EXISTS, "此位置已有同名文件", "A file with this name already exists")                                                                                                     \
-    X(CLOUD_CONFLICT_FMT, "此位置已有同名文件\n%s\n请选择保存方式", "File already exists\n%s\nChoose how to save")                                                                         \
+    X(CLOUD_CONFLICT_FMT, "此位置已有同名文件\n%s\n请选择处理方式", "File already exists\n%s\nChoose an action")                                                                         \
     X(CLOUD_KEEP_BOTH, "保留两份", "Keep both")                                                                                                                                            \
     X(CLOUD_SKIP_FILE, "跳过此文件", "Skip file")                                                                                                                                          \
     X(CLOUD_REPLACE_FILE, "覆盖原文件", "Replace file")                                                                                                                                    \
     X(CLOUD_SAVE_FAIL, "保存失败", "Save failed")                                                                                                                                          \
-    X(CLOUD_SAVE_LOCAL, "保存到本地", "Save to device")                                                                                                                                    \
-    X(CLOUD_SAVED_0_1, "已保存 0 / 共 1", "Saved 0 / 1")                                                                                                                                   \
-    X(CLOUD_SAVED_FMT, "已保存 %d / 共 %d", "Saved %d / %d")                                                                                                                               \
-    X(CLOUD_SAVED_SYNC_FAIL, "已保存(同步失败)", "Saved (sync failed)")                                                                                                                    \
-    X(CLOUD_SAVING, "正在保存", "Saving")                                                                                                                                                  \
-    X(CLOUD_SAVING_NAME_FMT, "正在保存\n%s", "Saving\n%s")                                                                                                                                 \
-    X(CLOUD_SELECT_FIRST, "请先选择", "Select items first")                                                                                                                                \
-    X(CLOUD_SELECTED_FMT, "已选 %d", "Selected %d")                                                                                                                                        \
     X(CLOUD_STORAGE_UNAVAIL, "存储目录不可用", "Storage unavailable")                                                                                                                      \
     X(CLOUD_SYNC_FAIL, "同步失败", "Sync failed")                                                                                                                                          \
     X(CLOUD_TAB_ALL, "全部", "All")                                                                                                                                                        \
@@ -1318,7 +1363,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(CLOUD_TYPE_FONT, "字体", "Font")                                                                                                                                                     \
     X(CLOUD_TYPE_WALLPAPER, "壁纸", "Walls")                                                                                                                                               \
     X(CLOUD_UNKNOWN_TYPE, "未知类型", "Unknown type")                                                                                                                                      \
-    X(CLOUD_WAIT_DOWNLOAD, "请等待下载任务结束", "Wait for download to finish")                                                                                                            \
     X(COMMON_DELETE, "删除", "Delete")                                                                                                                                                     \
     X(COMMON_DELETE_CONFIRM, "确认删除所选内容？", "Delete the selected content?") \
     X(COMMON_OFF, "关闭", "Off")                                                                                                                                                           \
@@ -1377,6 +1421,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_CONVERSATION_XIAOZHI_AI, "小智AI", "Xiaozhi AI") \
     X(SETTINGS_CONVERSATION_NETEASE_AI, "网易AI", "NetEase AI") \
     X(SETTINGS_FONT_DEFAULT_FONT, "默认字体", "Default font") \
+    X(SETTINGS_FONT_LOAD_FORMAT, "字体格式无效或不支持，请选择其他字体", "Invalid or unsupported font. Choose another font.") \
     X(SETTINGS_FONT_THE_WORLD_IS_FULL_OF_STORIES_MAKE_TIME_FOR_A_LITTLE_READING_01234, "山川湖海，万物有声。\n阅读，让每一刻更从容。\n0123456789  ABCDEFG\n设置 · 首页 · 返回", "The world is full of stories.\nMake time for a little reading.\n0123456789  ABCDEFG\nSettings · Home · Back") \
     X(SETTINGS_FONT_APPLY, "应用", "Apply") \
     X(SETTINGS_FONT_UNABLE_TO_APPLY_TRY_AGAIN, "暂时无法应用，请重试", "Unable to apply. Try again.") \
@@ -1418,9 +1463,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_LOG_LAST_UPDATED, "最近更新时间", "Last updated") \
     X(SETTINGS_LOG_LOG_ACTIONS, "日志操作", "Log actions") \
     X(SETTINGS_NOT_CONNECTED, "未连接", "Not connected") \
-    X(SETTINGS_4G_SIGNAL, "4G 信号", "4G signal") \
+    X(SETTINGS_4G_SIGNAL, "信号", "Signal") \
     X(SETTINGS_WI_FI_SIGNAL, "Wi-Fi 信号", "Wi-Fi signal") \
-    X(SETTINGS_CONNECTION_MODE, "连接方式", "Connection mode") \
     X(SETTINGS_NETWORK_INFORMATION, "网络信息", "Network information") \
     X(SETTINGS_PAGE_TURNER_SETTINGS, "翻页器设置", "Page turner settings") \
     X(SETTINGS_D_MIN, "%d 分钟", "%d min") \
@@ -1445,6 +1489,11 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_WIFI_NO_NEARBY_NETWORKS, "未发现附近网络", "No nearby networks") \
     X(SETTINGS_TEST_MODES, "测试模式", "Test modes") \
     X(SETTINGS_SYSTEM_ACTIONS, "系统操作", "System actions") \
+    X(COMMON_CONFIRM, "确认", "Confirm") \
+    X(SETTINGS_FACTORY_RESET, "恢复出厂设置", "Factory reset") \
+    X(SETTINGS_FACTORY_RESET_QUESTION, "确认恢复出厂设置并重启设备？", "Restore factory settings and restart the device?") \
+    X(SETTINGS_FACTORY_RESETTING, "正在恢复设置…", "Restoring settings...") \
+    X(SETTINGS_FACTORY_RESET_FAILED, "恢复设置失败，请稍后重试", "Could not restore settings. Please try again later.") \
     X(BOOK_BOOKMARK_CANNOT_READ_BOOKMARKS, "无法读取书签文件", "Cannot read bookmarks") \
     X(BOOK_BOOKMARK_BOOKMARK_FILE_IS_DAMAGED, "书签文件损坏", "Bookmark file is damaged") \
     X(BOOK_BOOKMARK_BOOKMARK_VERIFICATION_FAILED, "书签文件校验失败", "Bookmark verification failed") \
@@ -1598,7 +1647,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(WEB_FILEMAN_FILES, " 个文件", " files") \
     X(WEB_FILEMAN_SHOWING_THE_FIRST, "只列出前 ", "Showing the first ") \
     X(WEB_FILEMAN_SAVING_ON_DEVICE, "设备保存中", "Saving on device") \
-    X(WEB_FILEMAN_WAITING, "等待中", "Waiting") \
     X(WEB_FILEMAN_COMPLETED, "已完成", "Completed") \
     X(WEB_FILEMAN_CANCELLED, "已取消", "Cancelled") \
     X(WEB_FILEMAN_FAILED, "失败", "Failed") \
@@ -1613,7 +1661,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(WEB_FILEMAN_FILES_UPLOAD_AND_SAVE_IN_ORDER_KEEP_THIS_PAGE_IN_THE_FOREGROUND, "依次上传并保存，传输期间请保持页面在前台。", "Files upload and save in order. Keep this page in the foreground.") \
     X(WEB_FILEMAN_DEVICE_PROGRESS_UNAVAILABLE_RETRYING, "设备进度暂不可用，正在重试…", "Device progress unavailable. Retrying...") \
     X(WEB_FILEMAN_CAPACITY_CHECK_FAILED_TRY_AGAIN, "容量校验失败，请重试", "Capacity check failed. Try again.") \
-    X(WEB_FILEMAN_CANCELLING, "取消中", "Cancelling") \
     X(WEB_FILEMAN_UPLOADING, "上传中", "Uploading") \
     X(WEB_FILEMAN_UPLOAD_FAILED, "上传失败", "Upload failed") \
     X(WEB_FILEMAN_CAPACITY_CHECK_TIMED_OUT_CONNECT_TO_THE_DEVICE_HOTSPOT_OR_THE_WI, "容量检查超时，请确认已连接设备热点或传输页所示 WIFI 后重试", "Capacity check timed out. Connect to the device hotspot or the Wi-Fi shown on the transfer page and retry.") \

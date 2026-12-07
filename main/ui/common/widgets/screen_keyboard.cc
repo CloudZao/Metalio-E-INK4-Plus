@@ -1,11 +1,11 @@
-#include <algorithm>
 #include <cstdint>
 #include <new>
+#include <esp_log.h>
 #include "assets/lang_bluetooth.h"
 #include "ui/common/widgets/screen_keyboard.h"
-#include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
 
@@ -33,11 +33,6 @@ struct ScreenKeyboardKbKeyDesc {
     ScreenKeyboardKbAction action = ScreenKeyboardKbAction::kChar;  // 按键动作
 };
 
-struct ScreenKeyboardKeyFeedback {
-    uint32_t tick = 0;      // 按下时间。
-    uint32_t sequence = 0;  // 按下时的落墨序号。
-};
-
 static void Strip(lv_obj_t* obj) {
     lv_obj_remove_style_all(obj);
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
@@ -50,94 +45,15 @@ struct ScreenKeyboardKeyboard {
     const char* language_label = nullptr;  // 可选语言键文案，由语言资源或静态字符串持有
     void (*switch_language)(void*) = nullptr;  // 使用原调用方上下文
     bool upper = false;                                                      // 大写状态。
-    lv_timer_t* timer = nullptr;                                             // 按下反馈计时器。
-    ScreenKeyboardKeyFeedback key_feedback[kKbKeysCap];                      // 各键落墨状态。
-    ScreenKeyboardKbAction pending_action = ScreenKeyboardKbAction::kEmpty;  // 待反馈完成的操作。
     ScreenKeyboardCallback callback = nullptr;                               // 输入事件回调。
     void* context = nullptr;                                                 // 调用方上下文。
-    void Stop();
-    void Tick();
-    void Feedback(lv_event_t* e);
-    static const lv_image_dsc_t* PressedImage();
     void Fill(ScreenKeyboardKbKeyDesc out[kKbKeysCap]);
     void Pressed(lv_event_t* e);
     void Clicked(lv_event_t* e);
-    void Apply(ScreenKeyboardKbAction action);
     static void AddIcon(lv_obj_t* btn, ScreenKeyboardKbAction action);
     void Layout();
     void Rebuild();
 };
-
-void ScreenKeyboardKeyboard::Stop() {
-    if (timer != nullptr) {
-        lv_timer_delete(timer);
-        timer = nullptr;
-    }
-    pending_action = ScreenKeyboardKbAction::kEmpty;
-}
-
-void ScreenKeyboardKeyboard::Tick() {
-    if (root == nullptr || !lv_obj_is_visible(root)) {
-        Stop();
-        return;
-    }
-    const auto stats = EpdGetStats();
-    bool pending = false;
-    for (int i = 0; i < kKbKeysCap; ++i) {
-        lv_obj_t* key = keys[i];
-        if (key == nullptr || !lv_obj_has_state(key, LV_STATE_USER_1)) {
-            continue;
-        }
-        const auto& feedback = key_feedback[i];
-        // 每个键独立等待自身灰底落墨，不受后续按键计时或刷新忙状态影响。
-        if (lv_obj_has_state(key, LV_STATE_PRESSED) || lv_tick_elaps(feedback.tick) < 30 ||
-            static_cast<int32_t>(stats.completed - feedback.sequence) <= 0) {
-            pending = true;
-        } else {
-            lv_obj_remove_state(key, LV_STATE_USER_1);
-        }
-    }
-    if (!pending) {
-        const ScreenKeyboardKbAction action = pending_action;
-        Stop();
-        Apply(action);
-    }
-}
-
-void ScreenKeyboardKeyboard::Feedback(lv_event_t* e) {
-    auto* key = static_cast<lv_obj_t*>(lv_event_get_target(e));
-    for (int i = 0; i < kKbKeysCap; ++i) {
-        if (keys[i] == key) {
-            key_feedback[i] = {lv_tick_get(), EpdGetStats().submitted};
-            break;
-        }
-    }
-    lv_obj_add_state(key, LV_STATE_USER_1);
-    lv_obj_invalidate(key);
-    if (timer == nullptr) {
-        timer = lv_timer_create(
-            [](lv_timer_t* t) { static_cast<ScreenKeyboardKeyboard*>(lv_timer_get_user_data(t))->Tick(); }, 30, this);
-    }
-}
-
-const lv_image_dsc_t* ScreenKeyboardKeyboard::PressedImage() {
-    // 仅使用黑白像素合成 25% 灰度，保持 DU 刷新，不引入原生灰阶。
-    static const uint8_t pixels[] = {
-        0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    };
-    static const lv_image_dsc_t image = [] {
-        lv_image_dsc_t dsc = {};
-        dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-        dsc.header.cf = LV_COLOR_FORMAT_L8;
-        dsc.header.w = 4;
-        dsc.header.h = 4;
-        dsc.header.stride = 4;
-        dsc.data_size = sizeof(pixels);
-        dsc.data = pixels;
-        return dsc;
-    }();
-    return &image;
-}
 
 void ScreenKeyboardKeyboard::Fill(ScreenKeyboardKbKeyDesc out[kKbKeysCap]) {
     for (int i = 0; i < kKbKeysCap; ++i) {
@@ -209,14 +125,6 @@ void ScreenKeyboardKeyboard::Pressed(lv_event_t* e) {
 void ScreenKeyboardKeyboard::Clicked(lv_event_t* e) {
     const auto action = static_cast<ScreenKeyboardKbAction>(
         reinterpret_cast<uintptr_t>(lv_obj_get_user_data(lv_event_get_target_obj(e))));
-    if (timer != nullptr) {
-        pending_action = action;
-        return;
-    }
-    Apply(action);
-}
-
-void ScreenKeyboardKeyboard::Apply(ScreenKeyboardKbAction action) {
     switch (action) {
         case ScreenKeyboardKbAction::kLanguage:
             if (switch_language) {
@@ -329,26 +237,22 @@ void ScreenKeyboardKeyboard::Layout() {
             lv_obj_set_pos(key, (w - row_w) / 2 + left + c * kKbGap, r * (key_h + kKbGap));
         }
     }
-    callback(ScreenKeyboardEvent::kLayout, "", context);
 }
 
 void ScreenKeyboardKeyboard::Rebuild() {
     if (root == nullptr) {
         return;
     }
-    Stop();
     lv_obj_clean(root);
     for (int i = 0; i < kKbKeysCap; ++i) {
         keys[i] = nullptr;
     }
 
-    const int nkeys = kKbKeysCap;
-
     ScreenKeyboardKbKeyDesc layout[kKbKeysCap];
     Fill(layout);
 
     const lv_font_t* font = UiFont(UiFontRole::Large);
-    for (int i = 0; i < nkeys; ++i) {
+    for (int i = 0; i < kKbKeysCap; ++i) {
         const ScreenKeyboardKbKeyDesc& d = layout[i];
         if (d.action == ScreenKeyboardKbAction::kEmpty) {
             continue;
@@ -361,13 +265,7 @@ void ScreenKeyboardKeyboard::Rebuild() {
         lv_obj_set_style_border_color(btn, UiColorForeground(), 0);
         lv_obj_set_style_border_width(btn, 1, 0);
         lv_obj_set_style_radius(btn, UiSx(7), 0);
-        lv_obj_set_style_bg_image_src(btn, PressedImage(), LV_STATE_USER_1);
-        lv_obj_set_style_bg_image_tiled(btn, true, LV_STATE_USER_1);
-        lv_obj_set_style_bg_image_opa(btn, LV_OPA_COVER, LV_STATE_USER_1);
         lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(
-            btn, [](lv_event_t* e) { static_cast<ScreenKeyboardKeyboard*>(lv_event_get_user_data(e))->Feedback(e); },
-            LV_EVENT_PRESSED, this);
         HapticAttachClick(btn);
         lv_obj_set_user_data(btn, reinterpret_cast<void*>(static_cast<uintptr_t>(d.action)));
         // 输入键按下即上屏；切 英/符/大小写 仍 CLICKED，防止重建时销毁按中的键
@@ -417,12 +315,55 @@ lv_coord_t ScreenKeyboardPreferredHeight() {
     return lv_display_get_vertical_resolution(display) * 13 / 40;
 }
 
-lv_obj_t* ScreenKeyboardCreate(lv_obj_t* parent, ScreenKeyboardCallback callback, void* context) {
-    auto* kb = new (std::nothrow) ScreenKeyboardKeyboard;
-    if (kb == nullptr) {
+lv_coord_t ScreenKeyboardCardPreferredHeight() {
+    return ScreenKeyboardPreferredHeight() + UiSy(8) + UiSy(12);
+}
+
+lv_obj_t* ScreenKeyboardCardCreate(lv_obj_t* parent) {
+    if (!parent) {
         return nullptr;
     }
-    kb->root = lv_obj_create(parent);
+    auto* card = lv_obj_create(parent);
+    if (!card) {
+        ESP_LOGE("Keyboard", "operation=create_card stage=allocate result=no_memory");
+        return nullptr;
+    }
+    Strip(card);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_FLOATING);
+    lv_obj_add_flag(card, kTouchUiOwnsHorizontalDrag);
+    lv_obj_set_width(card, lv_pct(100));
+    lv_obj_set_height(card, ScreenKeyboardCardPreferredHeight());
+    lv_obj_align(card, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_column(card, 0, 0);
+    lv_obj_set_style_pad_row(card, 0, 0);
+    lv_obj_set_style_pad_hor(card, UiSx(12), 0);
+    lv_obj_set_style_pad_top(card, UiSy(8), 0);
+    lv_obj_set_style_pad_bottom(card, UiSy(12), 0);
+    lv_obj_set_style_bg_color(card, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(card, [](lv_event_t* event) {
+        if (lv_event_get_target(event) == lv_event_get_current_target(event)) {
+            // 同屏关闭卡片时也作废积压输入，避免旧坐标命中底层页面。
+            auto* root = lv_event_get_current_target_obj(event);
+            lv_display_send_event(lv_obj_get_display(root), LV_EVENT_INDEV_RESET, nullptr);
+        }
+    }, LV_EVENT_DELETE, nullptr);
+    return card;
+}
+
+lv_obj_t* ScreenKeyboardCreate(lv_obj_t* parent, ScreenKeyboardCallback callback, void* context, bool embedded) {
+    auto* kb = new (std::nothrow) ScreenKeyboardKeyboard;
+    if (kb == nullptr) {
+        ESP_LOGE("Keyboard", "operation=create_panel stage=allocate result=no_memory");
+        return nullptr;
+    }
+    auto* card = embedded ? parent : ScreenKeyboardCardCreate(parent);
+    if (!card) {
+        delete kb;
+        return nullptr;
+    }
+    kb->root = lv_obj_create(card);
     kb->callback = callback;
     kb->context = context;
     Strip(kb->root);
@@ -443,14 +384,16 @@ lv_obj_t* ScreenKeyboardCreate(lv_obj_t* parent, ScreenKeyboardCallback callback
                 return;
             }
             if (lv_event_get_code(e) == LV_EVENT_DELETE) {
-                kb->Stop();
                 delete kb;
             } else if (lv_event_get_code(e) == LV_EVENT_SIZE_CHANGED) {
                 kb->Layout();
             }
         },
         LV_EVENT_ALL, kb);
-    return kb->root;
+    if (!embedded) {
+        lv_obj_set_user_data(card, kb);
+    }
+    return embedded ? kb->root : card;
 }
 
 void ScreenKeyboardReset(lv_obj_t* root) {
@@ -461,19 +404,6 @@ void ScreenKeyboardReset(lv_obj_t* root) {
     kb->mode = ScreenKeyboardKbMode::kEn;
     kb->upper = false;
     kb->Rebuild();
-}
-
-void ScreenKeyboardPause(lv_obj_t* root) {
-    if (root == nullptr) {
-        return;
-    }
-    auto* kb = static_cast<ScreenKeyboardKeyboard*>(lv_obj_get_user_data(root));
-    kb->Stop();
-    for (auto* key : kb->keys) {
-        if (key != nullptr) {
-            lv_obj_remove_state(key, LV_STATE_USER_1);
-        }
-    }
 }
 
 void ScreenKeyboardSetLanguageKey(lv_obj_t* keyboard, const char* label, bool uppercase,

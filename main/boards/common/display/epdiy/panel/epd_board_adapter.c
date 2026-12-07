@@ -6,7 +6,6 @@
 
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
-#include <esp_rom_gpio.h>
 #include <esp_rom_sys.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -15,7 +14,6 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <sdkconfig.h>
-#include <soc/gpio_sig_map.h>
 #include <hal/gpio_ll.h>
 #include <hal/uhci_ll.h>
 #include <esp_private/periph_ctrl.h>
@@ -48,6 +46,7 @@
 #define CFG_PIN_MOTOR CFG_IO_BIT(EPD_IO_MOTOR)
 #define CFG_PIN_PA_EN CFG_IO_BIT(EPD_IO_PA_EN)
 #define CFG_PIN_CAM_SCR CFG_IO_BIT(EPD_IO_CAM_SCR_EN)
+#define CFG_PIN_AUDIO_SEL CFG_IO_BIT(EPD_IO_AUDIO_SEL)
 #define CFG_PIN_TP_RST CFG_IO_BIT(EPD_IO_TP_RST)
 #define CFG_PIN_BT_PA_PWR CFG_IO_BIT(EPD_IO_BT_PA_PWR)
 #define CFG_PIN_PWR_PULSE CFG_IO_BIT(EPD_IO_PWR_PULSE)
@@ -55,9 +54,9 @@
 #define CFG_PORT_CTRL CFG_IO_PORT(EPD_TPS_IO_VCOM_CTRL)  // Port0：VCOM/PWRUP/WAKEUP/PWR_GOOD
 #define CFG_PORT_INT CFG_IO_PORT(EPD_TPS_IO_INT)         // Port1：TPS_INT / TP_RST / 关机脉冲
 
-/* Port0：TPS/Motor/PA/摄像屏电 输出；PWR_GOOD 等为输入 */
+// 控制口输出包含屏幕电源、马达、功放及音频选路，其他位保留为输入。
 #define CFG_P0_TPS_OUT_MASK (CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP | CFG_PIN_WAKEUP)
-#define CFG_P0_OUTPUT_MASK (CFG_P0_TPS_OUT_MASK | CFG_PIN_MOTOR | CFG_PIN_PA_EN | CFG_PIN_CAM_SCR)
+#define CFG_P0_OUTPUT_MASK (CFG_P0_TPS_OUT_MASK | CFG_PIN_MOTOR | CFG_PIN_PA_EN | CFG_PIN_CAM_SCR | CFG_PIN_AUDIO_SEL)
 #define CFG_P0_INPUT_MASK ((uint8_t)(~CFG_P0_OUTPUT_MASK))
 
 /* Port1：TP_RST/P14/关机脉冲为输出；P16=RTC_INT 等为输入 */
@@ -266,6 +265,10 @@ esp_err_t epd_board_adapter_pa_set(bool on) {
     return output_update(CFG_PORT_CTRL, CFG_PIN_PA_EN, on ? CFG_PIN_PA_EN : 0);
 }
 
+esp_err_t epd_board_adapter_audio_route_set(bool cellular) {
+    return output_update(CFG_PORT_CTRL, CFG_PIN_AUDIO_SEL, cellular ? CFG_PIN_AUDIO_SEL : 0);
+}
+
 esp_err_t epd_board_adapter_bt_power_reset(void) {
     output_lock();
     if (!s_ioexp_ok || s_bt_reset_active) {
@@ -391,6 +394,13 @@ bool epd_board_adapter_ioexp_read_port(int port, uint8_t* out) {
         return false;
     }
     return pca9555_read_input_ex(s_ioexp_port, port, out) == ESP_OK;
+}
+
+bool epd_board_adapter_ioexp_read_inputs(uint8_t out[2]) {
+    if (!s_ioexp_ok || out == NULL) {
+        return false;
+    }
+    return pca9555_read_inputs(s_ioexp_port, out) == ESP_OK;
 }
 
 bool epd_board_adapter_ioexp_irq_wait(uint32_t timeout_ms) {
@@ -840,9 +850,6 @@ static esp_err_t set_ctrl_with_tps(epd_ctrl_state_t* state, const epd_ctrl_state
     if (mask->ep_mode) {
         gpio_set_level(EPD_MODE, state->ep_mode ? 1 : 0);
     }
-    if (mask->ep_stv) {
-        gpio_set_level(STV, state->ep_stv ? 1 : 0);
-    }
 
     if (!s_ioexp_ok) {
         return ESP_ERR_INVALID_STATE;
@@ -1031,9 +1038,6 @@ static void epd_board_poweroff(epd_ctrl_state_t* state) {
     epd_board_set_ctrl(state, &mask);
     // E0470A14-AF 6.1: XOE LOW must precede VPOS/VNEG OFF by >=12us.
     esp_rom_delay_us(12);
-    // XSTL 由 LCD DE 驱动；预置低电平后切回 GPIO，避免关屏后信号线保持高电平。
-    gpio_set_level(STH, 0);
-    esp_rom_gpio_connect_out_signal(STH, SIG_GPIO_OUT_IDX, false, false);
     if (set_ctrl_with_tps(state, &mask, CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP, 0) != ESP_OK) {
         return;
     }

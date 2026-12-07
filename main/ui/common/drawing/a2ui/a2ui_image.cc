@@ -14,6 +14,7 @@
 #include "a2ui_image.h"
 #include "a2ui_img_cache.h"
 #include "infra/tasks/task_create.h"
+#include "infra/diagnostics/firmware_memory.h"
 #include "boards/common/board/board.h"
 #include "infra/image/image_decode.h"
 #include "business/reader/reader_types.h"
@@ -257,10 +258,7 @@ static esp_err_t local_blob_load(const char* url, uint8_t** out_buf, int* out_le
     for (int i = 0; i < A2UI_IMG_LOCAL_SLOTS; ++i) {
         if (s_local[i].data && s_local[i].url[0] && strcmp(s_local[i].url, url) == 0) {
             uint8_t* copy =
-                static_cast<uint8_t*>(heap_caps_malloc(s_local[i].len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (!copy) {
-                copy = static_cast<uint8_t*>(malloc(s_local[i].len));
-            }
+                static_cast<uint8_t*>(FirmwareAllocatePsram(s_local[i].len));
             if (!copy) {
                 return ESP_ERR_NO_MEM;
             }
@@ -313,10 +311,7 @@ static esp_err_t file_load(const char* url, uint8_t** out_buf, int* out_len) {
         return ESP_FAIL;
     }
     uint8_t* buf =
-        static_cast<uint8_t*>(heap_caps_malloc(static_cast<size_t>(sz), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!buf) {
-        buf = static_cast<uint8_t*>(malloc(static_cast<size_t>(sz)));
-    }
+        static_cast<uint8_t*>(FirmwareAllocatePsram(static_cast<size_t>(sz)));
     if (!buf) {
         fclose(f);
         return ESP_ERR_NO_MEM;
@@ -390,10 +385,7 @@ static esp_err_t http_download(const char* url, uint8_t** out_buf, int* out_len,
         cap = A2UI_IMG_MAX_DOWNLOAD;
     }
 
-    uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!buf) {
-        buf = static_cast<uint8_t*>(malloc(cap));
-    }
+    uint8_t* buf = static_cast<uint8_t*>(FirmwareAllocatePsram(cap));
     if (!buf) {
         http->Close();
         return ESP_ERR_NO_MEM;
@@ -489,10 +481,7 @@ static bool apply_image(lv_obj_t* img_obj, uint8_t* owned_blob, int blob_len, ui
         out_w = raster.width;
         out_h = raster.height;
         l8_bytes = static_cast<size_t>(out_w) * static_cast<size_t>(out_h);
-        l8 = static_cast<uint8_t*>(heap_caps_malloc(l8_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!l8) {
-            l8 = static_cast<uint8_t*>(malloc(l8_bytes));
-        }
+        l8 = static_cast<uint8_t*>(FirmwareAllocatePsram(l8_bytes));
         if (!l8) {
             ESP_LOGE(TAG, "apply: L8 alloc %u failed", (unsigned)l8_bytes);
             return false;
@@ -593,7 +582,7 @@ static esp_err_t normalize_payload(uint8_t*& buffer, int& length) {
         encoded.size() > A2UI_IMG_MAX_LOCAL) {
         return ESP_FAIL;
     }
-    auto* converted = static_cast<uint8_t*>(heap_caps_malloc(encoded.size(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    auto* converted = static_cast<uint8_t*>(FirmwareAllocatePsram(encoded.size()));
     if (!converted) {
         return ESP_ERR_NO_MEM;
     }
@@ -830,10 +819,7 @@ esp_err_t a2ui_image_put_local(const char* url, const uint8_t* a2i1, size_t len)
     if (!url || !url[0] || !a2i1 || len == 0 || len > A2UI_IMG_MAX_LOCAL) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint8_t* copy = static_cast<uint8_t*>(heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!copy) {
-        copy = static_cast<uint8_t*>(malloc(len));
-    }
+    uint8_t* copy = static_cast<uint8_t*>(FirmwareAllocatePsram(len));
     if (!copy) {
         return ESP_ERR_NO_MEM;
     }
@@ -881,10 +867,7 @@ esp_err_t a2ui_image_put_local_l8(const char* url, uint16_t w, uint16_t h, const
         return ESP_ERR_INVALID_SIZE;
     }
 
-    uint8_t* blob = static_cast<uint8_t*>(heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!blob) {
-        blob = static_cast<uint8_t*>(malloc(total));
-    }
+    uint8_t* blob = static_cast<uint8_t*>(FirmwareAllocatePsram(total));
     if (!blob) {
         return ESP_ERR_NO_MEM;
     }
@@ -933,4 +916,13 @@ void a2ui_image_abort_loads(void) {
 void a2ui_image_clear(void) {
     a2ui_image_abort_loads();
     surface_release_all();
+}
+
+void a2ui_image_clear_local(void) {
+    std::lock_guard<std::mutex> lock(s_local_mu);
+    for (auto& entry : s_local) {
+        heap_caps_free(entry.data);
+        entry = {};
+    }
+    s_local_rr = 0;
 }

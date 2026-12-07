@@ -10,6 +10,7 @@
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
 #include "boards/common/board/board.h"
+#include "sysmgmt/storage/user_config.h"
 #include "boards/common/storage/SdCardManager.hpp"
 #include "boards/common/storage/sd_log_writer.h"
 #include "business/checklist/checklist_service.h"
@@ -18,16 +19,14 @@
 #include "business/conversation/assistant_chat_store.h"
 #include "business/conversation/chat_cloud.h"
 #include "business/conversation/conversation_controller.h"
-#include "business/haptics/haptic_preferences.h"
 #include "business/mcp_tool/mcp_tools.h"
-#include "business/reader/book_home_snapshot.h"
 #include "business/weather/weather_cache.h"
-#include "business/wallpaper/wallpaper_active.h"
 #include "business/yunxin_binding/yunxin_binding.h"
 #include "sysmgmt/audio/audio_runtime.h"
 #include "infra/diagnostics/firmware_memory.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/platform/system_info.h"
+#include "infra/network/time/ntp_server.h"
 #include "sysmgmt/time/network_time.h"
 #include "sysmgmt/system_control.h"
 #include "sysmgmt/system_state.h"
@@ -157,25 +156,19 @@ bool Application::Start() try {
         return false;
     }
     BootStandbyCheckpoint();
-    ChatCloudInitializeFromNvs();
-    // UI 语言优先读取 NVS ui/language，无记录时使用板型默认语言。
-    LangInitFromNvs();
-    // 在板级构造创建显示与触摸线程之前预读 NVS，避免界面线程访问 Flash。
-    UiLoadApplicationPreferences();
-    // 先预读系统字体选择，SD 可用后由现有 UI 轮询异步恢复，不等待联网。
-    UiFontRestore();
-    BookReaderPrefsEnsureLoaded();
-    BookTapZonesEnsureLoaded();
-    HapticIsEnabled();
-    Wallpaper_HydrateFromNvsNow();
-    BookHomeSnapshotHydrateFromNvs();
-
+    BoardConfigurePreferences([] {
+        UserConfigInitialize();
+        ChatCloudInitializeFromNvs();
+        LangInitFromNvs();
+        NtpServer::GetInstance().Initialize();
+        UiLoadApplicationPreferences();
+    });
+    auto& board = Board::GetInstance();
     // SD 运行日志使用公共存储路径，默认开启。
     // 挂载且开启时，Flash coredump 导出成功后擦除原槽。
     SdLogWriter_Start();
     // The 470 SD logger exports crashes on its existing internal-stack worker.
 
-    auto& board = Board::GetInstance();
     SystemState::GetInstance().PublishDevice(kDeviceStateStarting);
     // 在本地启动阶段检测摄像头，不依赖联网或云端初始化。
     board.GetCamera();
@@ -310,6 +303,7 @@ void Application::DispatchClockTick() {
                         }
                     } completion{storage_retry_queued_};
                     SsidManager::GetInstance().RetryStorage();
+                    UserConfigRetry();
                 },
                 TaskDomain::Storage)) {
             storage_retry_queued_.store(false);

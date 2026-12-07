@@ -22,7 +22,7 @@
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "boards/common/storage/sdmmc/sdmmc_storage.h"
 #include "boards/common/storage/wifi_config_storage.h"
-#include "business/wallpaper/wallpaper_active.h"
+#include "boards/common/power/power_hw.h"
 #include "config.h"
 #include "infra/storage/settings.h"
 #include "infra/time/time_service.h"
@@ -65,11 +65,14 @@ static void ApplySavedFrontlight() {
 
 class MetalioEInk4PlusBoard : public DualNetworkBoard {
 public:
-    MetalioEInk4PlusBoard() : DualNetworkBoard(NT26_TX_PIN, NT26_RX_PIN, NT26_MRDY_PIN, NT26_SRDY_PIN, 0) {
+    MetalioEInk4PlusBoard() : DualNetworkBoard(NT26_TX_PIN, NT26_RX_PIN, NT26_MRDY_PIN, NT26_SRDY_PIN) {
         if (!EpdPanel_Init()) {
             ESP_LOGE(TAG, "epd init fail");
             return;
         }
+        SdmmcStorage_Init();
+        LoadPreferences();
+        InitializeNetwork(epd_board_adapter_ioexp_ok());
         if (!TouchFirmware_UpgradeOnBoot()) {
             ESP_LOGE(TAG, "touch upgrade failed; continuing with touch probe");
         }
@@ -86,7 +89,7 @@ public:
         RtcService_Init();
         Accelerometer_Init(&power_bus, SubscribeAccelIrq);
         touch_input_init();  // 先于 Display：INT+feed 就绪后再挂 LVGL 回调
-        display_ = DisplaySetup_Create();
+        display_ = DisplaySetup_Create(HasCellularHardware());
 
         if (epd_board_adapter_ioexp_ok()) {
             if (Vibration_Init({
@@ -103,10 +106,7 @@ public:
         } else {
             ESP_LOGW(TAG, "vibration unavailable: IO expander missing");
         }
-        SdmmcStorage_Init();
         WifiConfigStorage_Init();
-        // SD 挂载后补齐本地壁纸缓存，必须早于电源键开放待机入口。
-        Wallpaper_HydrateFromNvsNow();
         ExpanderButtonInput_Init();
 
         SystemMonitor_Start();
@@ -116,7 +116,8 @@ public:
             DisplaySetup_SetSystemReady(display_);
         }
         // 开机保留共享电源状态；先初始化 UART，再由后台配置模式。
-        BluetoothAudio_Init({UART_NUM_1, false, epd_board_adapter_pa_set, PanelCalibrationStorageOnUartData}, [] {
+        BluetoothAudio_Init({UART_NUM_1, false, epd_board_adapter_pa_set, PanelCalibrationStorageOnUartData,
+                             "METALIO-E-INK4-PLUS"}, [] {
             Frontlight::GetInstance().SetOutputDeferred(false);
             ESP_LOGI(TAG, "frontlight startup output released after audio UART initialization");
         });
@@ -163,6 +164,11 @@ public:
 
     void SetVibration(bool on) override {
         Vibration_Set(on);
+    }
+
+    /** @brief 切换本板的蜂窝通话与蓝牙音频通路。 */
+    esp_err_t SetCellularVoiceRoute(bool cellular) override {
+        return power_hw_cellular_voice_route_set(cellular);
     }
 
     esp_err_t TouchEnterSleep() override {

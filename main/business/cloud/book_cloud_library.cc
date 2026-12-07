@@ -1,7 +1,4 @@
-#include <cstdio>
-#include <cstring>
 #include <esp_log.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include "business/cloud/book_cloud_library.h"
 #include "assets/lang_config.h"
@@ -12,37 +9,10 @@
 #include "infra/storage/sd_paths.h"
 #include "business/reader/book_cover_sidecar.h"
 #include "business/reader/book_library.h"
-#include "business/reader/book_session.h"
-#include "business/reader/file_size.h"
-#include "infra/image/image_decode.h"
-#include "business/reader/reader_image_budget.h"
-#include "infra/network/endpoints/api_endpoints.h"
 #include "infra/network/http/http_download_file.h"
 #include "sysmgmt/power/policy/power_policy.h"
 
 static constexpr const char* TAG = "BookCloud";
-
-static bool SaveCoverFile(const char* book_path, const char* cover_path) {
-    RasterImage image;
-    return DecodeImageFileToL8(cover_path, kCoverSidecarTargetW, kCoverSidecarTargetH, image) &&
-           SaveBookCoverSidecarFromL8(book_path, image);
-}
-
-BookInfo ToBookInfo(const CloudBookTask& task) {
-    BookInfo info;
-    info.path = task.LocalPath();
-    info.title = task.title;
-    info.format = DetectFormatByPath(info.path.c_str());
-    struct stat st{};
-    if (stat(info.path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
-        info.file_size = static_cast<size_t>(st.st_size);
-        info.mtime = static_cast<int64_t>(st.st_mtime);
-    } else {
-        info.file_size = static_cast<size_t>(task.file_size);
-        info.mtime = 0;
-    }
-    return info;
-}
 
 std::string CloudBookTask::FileExtension() const {
     if (format == "EBOOK_V1" || format == "EBOOK") {
@@ -84,17 +54,8 @@ std::string CloudBookTask::LocalPath() const {
     return path;
 }
 
-bool CloudBookTask::IsDownloaded() const {
-    struct stat st{};
-    const std::string path = LocalPath();
-    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
-        return false;
-    }
-    return st.st_size > 0;
-}
-
 bool DownloadCloudBook(const CloudBookTask& task, std::string& err_out, CloudDownloadProgressFn on_progress,
-                       void* progress_user, DownloadGate* gate, const char* cover_path, const char* save_path,
+                       void* progress_user, DownloadGate* gate, const char* save_path,
                        bool overwrite) {
     err_out.clear();
     PowerNeedHold hold_net(PowerNeed::OtaDownload);
@@ -148,64 +109,11 @@ bool DownloadCloudBook(const CloudBookTask& task, std::string& err_out, CloudDow
     ESP_LOGI(TAG, "saved cloud book");
 
     DeleteBookCoverSidecar(final_path.c_str());
-    // 旁路封面复用列表磁盘缓存；无缓存时分块下载，再失败则抽取书内封面。
     const BookFormat fmt = DetectFormatByPath(final_path.c_str());
-    if (fmt == BookFormat::kEbook || fmt == BookFormat::kEpub) {
-        bool sidecar_ok = false;
-        if (cover_path != nullptr) {
-            if (SaveCoverFile(final_path.c_str(), cover_path)) {
-                sidecar_ok = true;
-                ESP_LOGI(TAG, "cover sidecar ok source=list_cache");
-            } else {
-                ESP_LOGW(TAG, "cover sidecar list_cache encode fail");
-            }
-        }
-        if (!sidecar_ok && !task.cover_image_url.empty()) {
-            ESP_LOGI(TAG, "cover sidecar try coverImageUrl HTTP");
-            std::string cover_err;
-            auto cache = DownloadHttpToCache(task.cover_image_url.c_str(), cover_err, gate, nullptr, nullptr,
-                                             HttpCacheApp::Books);
-            if (cache && SaveCoverFile(final_path.c_str(), cache->path.c_str())) {
-                sidecar_ok = true;
-                ESP_LOGI(TAG, "cover sidecar ok source=coverImageUrl");
-            } else {
-                ESP_LOGW(TAG, "operation=cover source=remote result=failed; embedded fallback");
-            }
-        } else if (!sidecar_ok) {
-            ESP_LOGI(TAG, "cover sidecar no coverImageUrl, try ebook embed");
-        }
-        if (!sidecar_ok) {
-            if (SaveBookCoverSidecar(final_path.c_str())) {
-                ESP_LOGI(TAG, "cover sidecar ok source=ebook_embed");
-            } else {
-                ESP_LOGW(TAG, "cover sidecar miss");
-            }
-        }
+    if ((fmt == BookFormat::kEbook || fmt == BookFormat::kEpub) && !SaveBookCoverSidecar(final_path.c_str())) {
+        ESP_LOGW(TAG, "operation=cover source=book_content result=unavailable");
     }
     // 磁盘书库已变；读侧 Ensure/首页 Load 前勿复用旧缓存
     InvalidateBookLibraryCache();
     return true;
-}
-
-bool DeleteCloudBookLocal(const CloudBookTask& task, std::string& err_out) {
-    err_out.clear();
-    const std::string path = task.LocalPath();
-    const std::string books_prefix = std::string(SD_PATH_BOOKS) + "/";
-    if (path.rfind(books_prefix, 0) != 0) {
-        err_out = LangString_BOOK_PATH_INVALID;
-        return false;
-    }
-    if (!task.IsDownloaded()) {
-        err_out = LangString_BOOK_NO_LOCAL_FILE;
-        return false;
-    }
-    if (!BookSession::DeleteFile(path.c_str())) {
-        err_out = LangString_BOOK_DELETE_FAILED;
-        return false;
-    }
-    return true;
-}
-
-std::string FormatCloudFileSize(uint64_t bytes) {
-    return FormatFileSizeString(bytes);
 }

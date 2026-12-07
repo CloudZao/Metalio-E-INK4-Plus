@@ -12,6 +12,7 @@
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "boards/common/storage/usb_virtual_disk.h"
+#include "business/telephony/phone_call.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/modal.h"
 
@@ -124,6 +125,11 @@ void PowerKey_OnClick() {
     if (usb.IsGadgetActive() || usb.IsBusy()) {
         ESP_LOGI(TAG, "power standby deferred: USB owns SD");
         return;
+    }
+    // 通话期间策略保持 Full，待机界面会冻结刷新却等不到关屏；先挂断再待机
+    if (PhoneCallGetSnapshot().phase != PhoneCallPhase::Idle) {
+        ESP_LOGI(TAG, "power short during call -> hangup");
+        PhoneCallHangup();
     }
     ESP_LOGI(TAG, "power short -> standby");
     PowerPolicy::GetInstance().PreparePowerKeyStandby();

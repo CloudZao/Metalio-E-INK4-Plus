@@ -12,4 +12,7 @@ public:
 
     /** @brief 异步打开指定的本机应用 */
     static void Launch(const AppStoreItem& item);
+
+    /** @brief 离开 ELF 应用前停止服务并恢复方向，须在创建目标页面前调用 */
+    static void PrepareNavigation();
 };

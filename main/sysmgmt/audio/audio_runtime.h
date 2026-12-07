@@ -36,8 +36,8 @@ public:
     /** @brief 非阻塞归还占用；投递失败时保留请求，由系统节拍重试 */
     void RequestRelease(AudioClient client);
 
-    /** @brief 申请本地播放独占权，仅供内部 RAM 栈任务调用；其他音频调用方优先 */
-    bool AcquireLocalPlayback(void* owner);
+    /** @brief 申请本地播放独占权；可显式跳过 Idle 检查，仍保留实际占用和硬件检查，仅供内部 RAM 栈任务调用 */
+    bool AcquireLocalPlayback(void* owner, bool skip_idle_check = false);
 
     /** @brief 申请固定 16kHz 录音独占权，复用本地音频所有权管理 */
     bool AcquireLocalRecording(void* owner);

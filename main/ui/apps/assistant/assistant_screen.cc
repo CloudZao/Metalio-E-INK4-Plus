@@ -356,6 +356,7 @@ lv_obj_t* AssistantScreen::Create() {
     lv_obj_set_style_bg_color(bar, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bar, 2, 0);
+    lv_obj_set_style_border_color(bar, UiColorForeground(), 0);
     Assistant_DisableScroll(bar);
     const bool baiwen = ChatCloudActiveProvider() == ChatCloudProvider::Baiwen;
     const bool camera_available = baiwen && Board::GetInstance().GetCamera() != nullptr;

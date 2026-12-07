@@ -9,6 +9,9 @@ int epd_lcd_get_scan_time_us(void);
 #include <stddef.h>
 #include <stdint.h>
 
+/** @brief 查询当前相是否因 DMA EOF 失配或补数超时中止，可在完成回调中读取。 */
+bool epd_lcd_scan_failed(void);
+
 /** @brief 获取最近一次 SPV 下降沿的软件时间戳，单位为微秒；仅在扫描停止后读取。 */
 int64_t epd_lcd_get_spv_start_us(void);
 

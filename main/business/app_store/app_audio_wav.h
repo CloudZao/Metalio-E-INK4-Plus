@@ -6,6 +6,7 @@
 struct AppAudioWav {
     uint64_t offset = 0; // PCM 起始字节
     uint32_t bytes = 0;  // PCM 字节数
+    uint64_t end = 0; // RIFF 声明的文件结束位置
 };
 
 static inline uint32_t AppWavU32(const uint8_t* p) {
@@ -14,7 +15,7 @@ static inline uint32_t AppWavU32(const uint8_t* p) {
 
 /** @brief 解析 16kHz 单声道 16 位 PCM WAV，校验 RIFF 块边界并跳过未知块 */
 static inline int AppWavOpen(bool (*read)(void*, uint64_t, void*, size_t), void* context, uint64_t length,
-                             AppAudioWav& wav) {
+                             AppAudioWav& wav, bool sequential = false) {
     uint8_t header[16];
     wav = {};
     if (length < 12 || !read(context, 0, header, 12)) {
@@ -27,6 +28,7 @@ static inline int AppWavOpen(bool (*read)(void*, uint64_t, void*, size_t), void*
     if (end > length || end < 12) {
         return XZ_APP_ERR_INVALID;
     }
+    wav.end = end;
     bool format = false, data = false;
     uint64_t pos = 12;
     unsigned chunks = 0;
@@ -56,6 +58,7 @@ static inline int AppWavOpen(bool (*read)(void*, uint64_t, void*, size_t), void*
             wav.offset = pos;
             wav.bytes = size;
             data = true;
+            if (sequential) return format ? XZ_APP_OK : XZ_APP_ERR_UNSUPPORTED;
         }
         pos += padded;
     }

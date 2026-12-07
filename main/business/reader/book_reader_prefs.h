@@ -91,6 +91,22 @@ inline int BookInformationItemAt(uint32_t positions, int index) {
     return (positions >> ((kBookInformationCount + index) * 3)) & 7u;
 }
 
+/** @brief 校验信息栏位置与排列顺序是否完整且无重复。 */
+inline bool BookReaderPrefsValidFooterPositions(uint32_t positions) {
+    if (positions >> (kBookInformationCount * 6)) {
+        return false;
+    }
+    uint32_t seen = 0;
+    for (int i = 0; i < kBookInformationCount; ++i) {
+        const int item = BookInformationItemAt(positions, i);
+        if (BookInformationPosition(positions, i) > 6 || item >= kBookInformationCount || (seen & (1u << item))) {
+            return false;
+        }
+        seen |= 1u << item;
+    }
+    return true;
+}
+
 /** @brief 生成章节名、百分比进度、页码、时间、电量的默认顺序。 */
 inline constexpr uint32_t BookInformationDefaultOrder() {
     uint32_t order = 0;

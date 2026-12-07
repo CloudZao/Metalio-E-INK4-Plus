@@ -49,6 +49,12 @@ void a2ui_image_abort_loads(void);
  */
 void a2ui_image_clear(void);
 
+/**
+ * @brief 释放全部本地图像登记，仅用于已清空内容的会话。
+ * @note 普通翻页及保留会话内容的退出流程不得调用。
+ */
+void a2ui_image_clear_local(void);
+
 #ifdef __cplusplus
 }
 #endif

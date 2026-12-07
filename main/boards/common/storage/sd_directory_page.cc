@@ -144,8 +144,7 @@ void SdDirectoryPage::Remember(const Result& result, uint32_t reclaim_generation
     // 目录小对象可能使用内部 RAM，不能仅按 PSRAM 余量决定缓存量。
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const size_t free_total = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    const size_t headroom = free_internal > kFirmwareInternalFloorBytes ? free_internal - kFirmwareInternalFloorBytes : 0;
-    const size_t budget = std::min({size_t{64 * 1024}, free_internal / 8, free_total / 16, headroom});
+    const size_t budget = std::min({size_t{64 * 1024}, free_internal / 8, free_total / 16});
     size_t used = 0;
     for (const auto& item : cache_) {
         used += item.bytes;
@@ -317,7 +316,7 @@ bool SdDirectoryPage::NextDirectoryEntry(bool counting, Entry& entry, StorageErr
             if (parents.size() == parents.capacity()) {
                 const size_t bytes = std::max<size_t>(1, parents.capacity() * 2) * sizeof(long);
                 if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
-                    kFirmwareInternalFloorBytes + bytes) {
+                    bytes) {
                     error = {StorageErrorCode::NoMemory, StorageStage::DirectoryRead, ENOMEM};
                     return false;
                 }
@@ -518,8 +517,7 @@ void SdDirectoryPage::Run(unsigned generation) {
             }
         }
         const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        const size_t headroom = free_internal > kFirmwareInternalFloorBytes ? free_internal - kFirmwareInternalFloorBytes : 0;
-        if (std::min({size_t{64 * 1024}, free_internal / 8, headroom}) < size_t(target - page + 1) * page_bytes) {
+        if (std::min({size_t{64 * 1024}, free_internal / 8}) < size_t(target - page + 1) * page_bytes) {
             break;
         }
         result = read_page(target, true);

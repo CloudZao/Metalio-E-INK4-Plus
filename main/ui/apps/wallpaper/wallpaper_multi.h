@@ -35,6 +35,9 @@ void OnWpMultiSelectAll(lv_event_t* e);
 /** @brief 壁纸多选删除 */
 void OnWpMultiRemove(lv_event_t* e);
 
+/** @brief 长按壁纸列表空白区域进入多选 */
+void Wallpaper_OnBlankLongPressed(lv_event_t* e);
+
 /** @brief 壁纸行长按 */
 void Wallpaper_OnRowLongPressed(lv_event_t* e);
 

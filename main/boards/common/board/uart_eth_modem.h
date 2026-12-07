@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "iot_eth.h"
 #include "iot_eth_netif_glue.h"
@@ -98,7 +99,13 @@ public:
      */
     esp_err_t Start();
 
-    /** @brief 停止工作任务并释放通信资源，成功返回 ESP_OK */
+    /** @brief 仅检测模块通信，不注册网络或检查 SIM；成功后可发送 AT，所有结果均由调用方 Stop 或析构清理。 */
+    esp_err_t Detect();
+
+    /** @brief 建立仅供控制的通信并关闭蜂窝射频，不依赖 SIM 或网络注册。 */
+    esp_err_t DisableRadio();
+
+    /** @brief 停止工作任务、同步在途中断并释放通信资源，成功返回 ESP_OK；须在调度器运行的任务上下文调用。 */
     esp_err_t Stop();
 
     /**
@@ -306,6 +313,8 @@ private:
 
     // Network initialization flag (atomic for thread safety)
     std::atomic<bool> initialized_{false};
+    bool detect_only_ = false; // 检测会话只启动通信
+    std::atomic<esp_err_t> detect_result_{ESP_ERR_INVALID_STATE}; // 检测任务结果
 
     // Network event (atomic for thread safety)
     std::atomic<UartEthModemEvent> network_event_{UartEthModemEvent::Disconnected};
@@ -314,6 +323,7 @@ private:
     QueueHandle_t event_queue_ = nullptr;
     std::mutex at_mutex_;
     EventGroupHandle_t event_group_ = nullptr;
+    SemaphoreHandle_t srdy_ack_ = nullptr; // ISR 直接唤醒 TX，随模组对象释放
 
     // UHCI DMA
     UartUhci uart_uhci_;
@@ -380,7 +390,6 @@ private:
     static constexpr uint32_t kEventHandshakeDone = (1 << 1);
     static constexpr uint32_t kEventStop = (1 << 2);
     static constexpr uint32_t kEventAtResponse = (1 << 4);
-    static constexpr uint32_t kEventSrdyHigh = (1 << 7);
     static constexpr uint32_t kEventActiveState = (1 << 11);  // Set when entered active state with DMA ready
 
     static constexpr uint32_t kEventMainTaskDone = (1 << 8);

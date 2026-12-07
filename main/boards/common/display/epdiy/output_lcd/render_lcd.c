@@ -83,12 +83,14 @@ static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
     epd_lcd_frame_done_cb(NULL, NULL);
     epd_lcd_line_source_cb(NULL, NULL);
 
-    // 扫描先于供数结束时置错，禁止残留行进入下一相位
-    if (ctx->lines_consumed < ctx->lines_total) {
-        record_underflow(ctx,3,-1);
-    }
-
+    const bool dma_failed = epd_lcd_scan_failed();
     BaseType_t task_awoken = pdFALSE;
+    if (dma_failed || ctx->lines_consumed < ctx->lines_total) {
+        record_underflow(ctx, dma_failed ? 4 : 3, -1);
+        for (int i = 0; i < NUM_RENDER_THREADS; ++i) {
+            xSemaphoreGiveFromISR(ctx->feed_space[i], &task_awoken);
+        }
+    }
     xSemaphoreGiveFromISR(ctx->frame_done, &task_awoken);
 
     portYIELD_FROM_ISR();
@@ -98,7 +100,7 @@ static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
 #ifndef EPD_PHASE_HZ
 #define EPD_PHASE_HZ 85
 #endif
-static int s_prefill_lines = 192;
+static const int s_prefill_lines = 63;
 static StaticSemaphore_t s_scan_lock_storage;
 static SemaphoreHandle_t s_scan_lock;
 
@@ -174,7 +176,7 @@ static bool wait_feeders(RenderContext_t* ctx, unsigned* active) {
 }
 
 void lcd_do_update(RenderContext_t* ctx) {
-    if (ctx->cycle_frames<=0) return;
+    if (ctx->cycle_frames<=0 || ctx->lines_total<=0) return;
     if (s_scan_lock == NULL) {
         s_scan_lock = xSemaphoreCreateMutexStatic(&s_scan_lock_storage);
         assert(s_scan_lock != NULL);
@@ -191,26 +193,23 @@ void lcd_do_update(RenderContext_t* ctx) {
     unsigned active=0;
     ctx->fault_reason=0;
     ctx->scan_frame=0;
-    memset(ctx->line_ready,0,ctx->lines_total);
-    for (int row=0;row<ctx->lines_total;++row) {
-        ctx->line_threads[row]=(uint8_t)(row%NUM_RENDER_THREADS);
-    }
     atomic_store_explicit(&ctx->feed_cancelled,false,memory_order_release);
     epd_set_mode(1);
     ESP_LOGD("epd_lcd", "update %d frames, lines=%d (target=%dHz)", ctx->cycle_frames,
              ctx->lines_total, EPD_PHASE_HZ);
 
-    prepare_context_for_next_frame(ctx);
-    if(ctx->spatial_luts) epd_spatial_prepare_pairs(ctx->spatial_luts,ctx->conversion_lut);
-    active=(1u<<NUM_RENDER_THREADS)-1;
-    notify_feeders(ctx);
     for (int k=0;k<ctx->cycle_frames;++k) {
-        for (int i=0;i<NUM_RENDER_THREADS;++i) {
-            if (xSemaphoreTake(ctx->prefill_done,pdMS_TO_TICKS(2000))!=pdTRUE) {
-                ESP_LOGE("epd_lcd","prefill timeout @frame %d",k+1);
-                ctx->error|=EPD_DRAW_EMPTY_LINE_QUEUE;
-                goto failed;
-            }
+        ctx->current_frame=k;
+        memset(ctx->line_ready,0,ctx->lines_total);
+        memset(ctx->line_threads,NUM_RENDER_THREADS,ctx->lines_total);
+        prepare_context_for_next_frame(ctx);
+        if(ctx->spatial_luts) epd_spatial_prepare_pairs(ctx->spatial_luts,ctx->conversion_lut);
+        active=(1u<<NUM_RENDER_THREADS)-1;
+        notify_feeders(ctx);
+        if (xSemaphoreTake(ctx->prefill_done,pdMS_TO_TICKS(2000))!=pdTRUE) {
+            ESP_LOGE("epd_lcd","scan trigger timeout @frame %d",k+1);
+            ctx->error|=EPD_DRAW_EMPTY_LINE_QUEUE;
+            goto failed;
         }
         if (ctx->error) goto failed;
         if (k==0) phase_origin=esp_timer_get_time();
@@ -230,16 +229,9 @@ void lcd_do_update(RenderContext_t* ctx) {
         epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done,ctx);
         if (!start_scan(ctx)) goto failed;
 
-        // 供数结束后，ISR 仅持有队列数据；尾部扫描时可复用 LUT 准备下一相。
+        // 当前相的扫描和生产者均结束后，才能重置动态行归属并准备下一相。
         if (!wait_feeders(ctx,&active)) goto failed;
         if (ctx->error) goto failed;
-        if (k+1<ctx->cycle_frames) {
-            ctx->current_frame=k+1;
-            prepare_context_for_next_frame(ctx);
-            if(ctx->spatial_luts) epd_spatial_prepare_pairs(ctx->spatial_luts,ctx->conversion_lut);
-            active=(1u<<NUM_RENDER_THREADS)-1;
-            notify_feeders(ctx);
-        }
 
         if (xSemaphoreTake(ctx->frame_done,pdMS_TO_TICKS(2000))!=pdTRUE) {
             ESP_LOGE("epd_lcd","LCD frame %d/%d timeout err=0x%x consumed=%d/%d",
@@ -269,7 +261,7 @@ void lcd_do_update(RenderContext_t* ctx) {
 
 failed:
     cancel_scan(ctx);
-    // 下一相可能已在尾部扫描时启动；全部确认退出后才能复用队列和 LUT。
+    // 全部生产者确认退出后才能复用队列和 LUT。
     if (!wait_feeders(ctx,&active)) {
         ESP_LOGE("epd_lcd","feed failed to stop; retaining live buffers");
         abort();
@@ -431,7 +423,7 @@ static uint8_t* IRAM_ATTR wait_line_buffer(RenderContext_t* ctx,LineQueue_t* que
     }
 }
 
-// 保留 192 行预填；队列中的相位按 FIFO 顺序衔接，扫描尾部同时准备下一相。
+// 按示例动态领取行号；领取到触发行时通知扫描任务，不等待该行计算完成。
 __attribute__((optimize("O3"))) void IRAM_ATTR
 lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
     assert(ctx->lut_lookup_func != NULL);
@@ -451,13 +443,15 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
 
     assert(area.width == ctx->display_width && area.x == 0 && !ctx->error);
 
-    const int prefill_lines = int_min(s_prefill_lines, ctx->lines_total);
-    bool prefill_sent=false;
-
-    // Fixed ownership bounds each producer to half the prefill. With dynamic
-    // claims one core can fill its 127-slot queue before a larger prefill starts.
-    for (l=thread_id; l<ctx->lines_total; l+=NUM_RENDER_THREADS) {
+    const int trigger_line = int_min(s_prefill_lines * epd_get_display()->bus_width / 8,
+                                     ctx->lines_total - 1);
+    while ((l=atomic_fetch_add(&ctx->lines_prepared,1))<ctx->lines_total) {
         if (atomic_load_explicit(&ctx->feed_cancelled, memory_order_acquire)) return;
+        ctx->line_threads[l]=(uint8_t)thread_id;
+        // 短帧在最后一行触发；裁剪外的空白扫描行同样占用队列容量。
+        if (l==trigger_line) {
+            xSemaphoreGive(ctx->prefill_done);
+        }
 
         if (l < min_y || l >= max_y
             || (ctx->drawn_lines != NULL && !ctx->drawn_lines[l - area.y])) {
@@ -466,10 +460,6 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
             memset(buf, 0x00, lq->element_size);
             lq_commit(lq);
             __atomic_store_n(&ctx->line_ready[l],ctx->current_frame+1,__ATOMIC_RELEASE);
-            if (!prefill_sent && l+NUM_RENDER_THREADS>=prefill_lines) {
-                prefill_sent=true;
-                xSemaphoreGive(ctx->prefill_done);
-            }
             continue;
         }
 
@@ -490,12 +480,7 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
         }
         lq_commit(lq);
         __atomic_store_n(&ctx->line_ready[l],ctx->current_frame+1,__ATOMIC_RELEASE);
-        if (!prefill_sent && l+NUM_RENDER_THREADS>=prefill_lines) {
-            prefill_sent=true;
-            xSemaphoreGive(ctx->prefill_done);
-        }
     }
-    if (!prefill_sent) xSemaphoreGive(ctx->prefill_done);
 }
 
 #endif

@@ -5,8 +5,9 @@
 #include <optional>
 #include "boards/common/storage/sd_access.h"
 #include "progressive_jpeg.h"
+#include "infra/diagnostics/firmware_memory.h"
 
-constexpr size_t kJpegPsramReserve = 2 * 1024 * 1024;  // 保留给显示和其他业务的 PSRAM
+constexpr size_t kJpegPsramReserve = kFirmwarePsramReserveBytes;  // 保留给显示和其他业务的 PSRAM
 constexpr size_t kJpegDecodeBudget = 8 * 1024 * 1024;  // 解码工作区与结果的单次上限
 
 struct JpegDecodeContext {

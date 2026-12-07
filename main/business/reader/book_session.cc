@@ -390,7 +390,7 @@ struct BookSessionTxtByteStream {
             buf = static_cast<uint8_t*>(std::malloc(kTxtReadChunk));
 #else
             const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-            if (heap_caps_get_free_size(caps) >= kFirmwareInternalFloorBytes + kTxtReadChunk) {
+            if (heap_caps_get_free_size(caps) >= kTxtReadChunk) {
                 buf = static_cast<uint8_t*>(heap_caps_malloc(kTxtReadChunk, caps));
             }
 #endif
@@ -2473,7 +2473,20 @@ bool BookSession::BuildReadingChapters(uint32_t generation) {
         txt_mode_ = false;
     } else {
         // 只扫描正文结构和目录锚点，不查询字形、不生成未读章节页码。
+#ifndef EBOOK_EMULATOR
+        TickType_t last_yield = xTaskGetTickCount();
+#endif
+        const auto yield_scan = [&] {
+#ifndef EBOOK_EMULATOR
+            // 跨章节累计时间，短章节也需让出 CPU；阻塞一拍使低优先级字体任务可运行。
+            if (xTaskGetTickCount() - last_yield >= pdMS_TO_TICKS(20)) {
+                vTaskDelay(1);
+                last_yield = xTaskGetTickCount();
+            }
+#endif
+        };
         for (int chapter = structure_scan_source_; chapter < source_chapter_count_; ++chapter) {
+            yield_scan();
             bool first = true, inserted = false, removed = false;
             std::string raw_first, displayed_first;
             uint64_t bytes = 0;
@@ -2525,6 +2538,7 @@ bool BookSession::BuildReadingChapters(uint32_t generation) {
                 }
                 bytes += length;
                 block_offset += length;
+                yield_scan();
                 return !StructureScanInterrupted(generation);
             };
             const auto sink = [&](ContentBlock&& block) {
@@ -2551,11 +2565,22 @@ bool BookSession::BuildReadingChapters(uint32_t generation) {
                 }
                 return true;
             };
-            const bool ok = epub ? epub->StreamChapterBlocks(chapter, sink, anchors) :
-                                   ebook->StreamChapterBlocks(ebook_spine_[chapter], sink);
+            bool ok = false;
+            BookReadError stream_error = BookReadError::kNone;
+            {
+                // 共享流按正文文件串行读取，避免整书持锁延长继承的高优先级。
+                std::lock_guard<std::mutex> lock(owner->chapter_io_mu_);
+                if (StructureScanInterrupted(generation)) {
+                    return false;
+                }
+                ok = epub ? epub->StreamChapterBlocks(chapter, sink, anchors) :
+                            ebook->StreamChapterBlocks(ebook_spine_[chapter], sink);
+                if (!ok) {
+                    stream_error = epub ? epub->Error() : ebook->Error();
+                }
+            }
             if (!ok) {
-                error_ = StructureScanInterrupted(generation) ? BookReadError::kCancelled :
-                         (epub ? epub->Error() : ebook->Error());
+                error_ = StructureScanInterrupted(generation) ? BookReadError::kCancelled : stream_error;
                 if (Error() != BookReadError::kCancelled) {
                     ESP_LOGE(TAG, "chapter catalog scan failed source=%d error=%d", chapter, static_cast<int>(Error()));
                 }
@@ -3296,7 +3321,7 @@ size_t BookSession::PageImageCacheBudgetLocked(size_t used) const {
     #else
     (void)used;
     constexpr size_t available = 64 * 1024 * 1024;
-    constexpr size_t reserve = 2 * 1024 * 1024;
+    constexpr size_t reserve = 1024 * 1024;
     return std::min(available / 2, available - reserve);
     #endif
 }
@@ -4090,7 +4115,6 @@ bool BookSession::BeginLiveRelayout(LayoutAnchor* anchor_inout) {
 }
 
 bool BookSession::FinishStructureLayout(const LayoutAnchor& anchor, uint32_t generation) {
-    std::lock_guard<std::mutex> lock(chapter_io_mu_);
     if (!pending_structure_) {
         auto pending = std::make_unique<BookSession>();
         auto& staged = *pending;
@@ -4158,6 +4182,10 @@ bool BookSession::FinishStructureLayout(const LayoutAnchor& anchor, uint32_t gen
     const BookSourcePosition position = anchor.txt ? BookSourcePosition{0, 0, anchor.txt_byte_off} :
         BookSourcePosition{anchor.source_chapter, anchor.source_block, anchor.source_offset};
     const int chapter = staged.ReadingChapterForPosition(position);
+    std::lock_guard<std::mutex> lock(chapter_io_mu_);
+    if (StructureScanInterrupted(generation)) {
+        return false;
+    }
     pending_pages_.clear();
     if (chapter < 0 || !pending_pages_.Open(info_.path) ||
         !staged.PaginateChapter(chapter, pending_pages_, generation) || !pending_pages_.Finish()) {

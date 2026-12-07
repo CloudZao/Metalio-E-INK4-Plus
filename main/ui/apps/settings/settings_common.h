@@ -61,3 +61,6 @@ lv_obj_t* SettingsCreateListGroup(lv_obj_t* page);
 
 /** @brief 创建仅含返回图标的导航按钮，位置由所属页管理。 */
 lv_obj_t* SettingsCreateBackButton(lv_obj_t* parent, lv_event_cb_t callback);
+
+/** @brief 显示可翻页的功能说明窗口，由调用方填充正文，返回或离页时关闭。 */
+void SettingsShowFunctionHelp(lv_obj_t* owner, const char* title, void (*build_content)(lv_obj_t*));

@@ -1,6 +1,7 @@
 #include <lvgl.h>
 #include <esp_log.h>
 #include "sdkconfig.h"
+#include "config.h"
 #include "assets/lang_config.h"
 #include "assets/lang_app_store.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
@@ -13,9 +14,17 @@
 #include "ui/common/runtime/display_ui.h"
 #include "ui/common/widgets/touch_missing_screen.h"
 #include "business/diagnostics/aging_test.h"
+#include "business/haptics/haptic_preferences.h"
+#include "business/reader/book_home_snapshot.h"
+#include "business/reader/book_reader_prefs.h"
+#include "business/reader/book_tap_zones.h"
+#include "business/wallpaper/wallpaper_active.h"
+#include "ui/common/drawing/font/ui_fonts.h"
 #include "business/conversation/conversation_presentation.h"
 #include "ui/apps/settings/settings_test/settings_test_screens.h"
 #include "boards/common/board/board.h"
+#include "boards/common/bluetooth/ble_page_turner.h"
+#include "ui/common/runtime/input/pager_key_handler.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/book/book_nav.h"
@@ -23,6 +32,7 @@
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/checklist/checklist_screen.h"
+#include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "ui/home/home_screen.h"
 #include "ui/common/runtime/haptic_feedback.h"
@@ -53,11 +63,18 @@ static const UiApplicationEntry kApplications[] = {
     {UiAppId::WorkBuddy, "A:ic_app_home_workbuddy.spng", &kWorkBuddyName, WorkBuddyScreen::Create},
     #endif
     {UiAppId::Store, "A:ic_app_home_cloud.spng", &LangString_STORE_TITLE, AppStoreScreen::Create},
+    #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+    {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
+    #endif
 };
+static bool s_cellular_hardware = false; // 首次建屏传入的硬件能力，运行期不变
 static lv_obj_t* s_pending_origin = nullptr; // 请求来源，仅用于比较，不解引用
 static UiAppId s_pending_app = UiAppId::None; // 等待待机硬件及唤醒首帧完成的应用请求
 
 static const UiApplicationEntry* FindApplication(UiAppId id) {
+    if (id == UiAppId::Phone && !s_cellular_hardware) {
+        return nullptr;
+    }
     for (const auto& entry : kApplications) {
         if (entry.id == id) {
             return &entry;
@@ -114,7 +131,9 @@ static void PollApplicationNavigation() {
     }
 }
 
-static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, DisplayUiScreenFactory& pending) {
+static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, bool cellular_hardware,
+                                   DisplayUiScreenFactory& pending) {
+    s_cellular_hardware = cellular_hardware;
     pending = nullptr;
     if (!touch_ready) {
         return TouchMissingScreen::Create();
@@ -137,15 +156,28 @@ static bool IsPageWaveVisible() {
     return ConversationPresentation::IsPttWaveVisible() || WorkBuddyScreen::IsPttWaveVisible();
 }
 
+static void PrepareApplicationNavigation() {
+    AppStoreScreen::PrepareNavigation();
+    ReleaseReaderForSystemHome();
+}
+
 void UiInitializeApplications() {
     DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, IsPageWaveVisible});
-    ScreenConfigureNavigation({HomeScreen::Create, ReleaseReaderForSystemHome,
+    ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation,
                                StandbyPresentation::IsActive, OpenNetworkSettings, PollApplicationNavigation});
 }
 
 
 void UiLoadApplicationPreferences() {
+    // 板级挂载与 JSON 导入已完成；须在显示和触摸线程创建前预读 Flash。
     HomeScreen::LoadCardStyle();
+    UiFontRestore();
+    BookReaderPrefsEnsureLoaded();
+    BookTapZonesEnsureLoaded();
+    HapticIsEnabled();
+    Wallpaper_HydrateFromNvsNow();
+    BookHomeSnapshotHydrateFromNvs();
+    BlePageTurnerInit(PagerKey_Receive);
 }
 
 void UiRollbackPowerOff() {

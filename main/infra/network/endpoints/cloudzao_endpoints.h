@@ -15,6 +15,7 @@ extern const char yunxin_binding_url[];                            // 国际版�
 extern const char yunxin_websocket_url[];                          // 云信 WebSocket 基址
 extern const char yunxin_app_key[];                                // 云信应用标识
 extern const char yunxin_token[];                                  // 云信 WebSocket Token
+extern const char cloudzao_dictionaries_url[];                     // 词表清单接口
 extern const char cloudzao_book_tools_url[];                       // 书籍/字体转换工具页
 extern const char cloudzao_path_sinicloud_token[];                 // 同传 Token
 extern const char cloudzao_path_asr_transcribe[];                  // ASR 转写上传

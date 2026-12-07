@@ -16,7 +16,7 @@ Install, open, and select Check resource samples. Success shows 17 / 17 blocks. 
 
 ## Compatibility and limits
 
-Requires at least 600×1000 and, in this implementation, the full current interface structure plus asset reading. Unavailable SD or read failures fail the check.
+Requires at least 480×720 and, in this implementation, the full current interface structure plus asset reading. Unavailable SD or read failures fail the check.
 
 [package_check.c](package_check.c) · [Shared interfaces and lifecycle](../README.md#5-capability-interfaces)
 
@@ -26,6 +26,7 @@ From the repository root, activate the matching ESP toolchain and set `$compiler
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/package_check -Target esp32s31 -OutputDirectory ./tools/elf_app/package_check/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/package_check -Target esp32s3 -OutputDirectory ./tools/elf_app/package_check/build/397
 ```
 
 Output is `build/470/package_check.elf` relative to this app. See [shared instructions](../README.md#8-publishing-and-device-operations) for the environment, installation manifest and publication requirements.

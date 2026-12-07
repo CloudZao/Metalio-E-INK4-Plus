@@ -21,6 +21,18 @@
 
 各板的自有 `main` 使用 CMake 跨文件优化，应用链接启用相应策略；SDK 和第三方库保持独立编译，异常展开信息继续保留。FreeType 的模块注册由 `main/ui/common/drawing/font/freetype_modules.h` 维护，匹配阅读与转换入口接受的 TrueType/OpenType 格式，保留 CFF、字体提示和渲染器。此清单可被 FreeType 多次包含，不添加头文件保护。编译策略调整不改变应用接口版本或持久化格式；工具链升级仍须核对包装入口、字体输出和设备运行。
 
+## 网络硬件识别与开关
+
+网络硬件能力保存在 NVS `network/hardware`：`-1` 为尚未检测（缺省值），`0` 为 Wi-Fi 版，`1` 为 4G 与 Wi-Fi 版。板级供电和复位就绪后，仅在 `-1` 时通过现有 UART 模块驱动检测 AT 应答；不执行 SIM 检查或网络注册。正常检测无应答保存 `0`，检测通信正常保存 `1`；资源或驱动错误不写入结果。网络模式偏好仍由 `network/type` 独立保存，Wi-Fi 版不允许切换到蜂窝模式。国际版固定使用 Wi-Fi。
+
+蜂窝用户开关由 `network/cell_enabled` 保存。运行中从开启切换为关闭时，先停止联网任务，再通过仅供控制的 AT 会话执行 `CFUN=0`，不切断共享电源；正常联网、产测和 SIM 切换均不得越过关闭状态。开机及恢复共享供电时，开关关闭则跳过蜂窝初始化，不额外创建 AT 会话重复关闭；开启时通过既有异步恢复流程重建网络。397 的蜂窝 UART1 与蓝牙 UART2 分开配置，470 的蜂窝使用 UART2。
+
+蜂窝入口位于设置首页的蓝牙下方、翻页器上方；子页复用开关、SIM 选择和网络信息控件。Wi-Fi 页仅管理 Wi-Fi，不再提供连接方式选择页入口。开启未选用的网络时复用居中确认窗口，取消不提交操作；确认后保存目标网络及开启偏好，再沿用板级重启切换；蜂窝信息页不会显示 Wi-Fi 信号。
+
+蜂窝页自动查询 SIM 槽位时先等待控制通道初始化完成，在 30 秒查询预算内最多发送 3 次查询，失败后间隔 500 毫秒再试。等待通信或控制通道占用不消耗查询次数；只有预算或次数耗尽才显示失败提示。手动关闭蜂窝网络时停止查询并保留已有槽位。
+
+蜂窝驱动的 SRDY ACK 使用 ISR 可直接投递的信号量，不向 FreeRTOS 定时器队列提交模组事件组回调。停止时唤醒 ACK 等待并汇合工作任务；清理阶段先禁用 GPIO 中断，通过对端核任务同步等待在途 ISR 退出，再移除处理器并释放队列、信号量和事件组。正常联网和临时检测／射频控制会话共用这一生命周期。
+
 ## 目录结构
 
 ```text
@@ -125,7 +137,7 @@ flowchart TD
 
 网络授时的联网准入、网络占用及板级通知由 `sysmgmt/time/network_time.*` 协调；`infra/time/time_service.*` 负责 RTC 与系统时钟转换及旧格式兼容，NTP 实现位于 `infra/network/time`。共享音频运行时属于系统服务，持有消费者占用及产品准入规则；音频采集、编解码与输出能力保留在 `infra/audio`。
 
-云传输页面在 `ui/apps/cloud/cloud_screen.cc` 协调列表、选择、资源操作及模式切换，页面状态不对外开放。`CloudPreview` 独立持有预览控件、输入快照、加载请求、图像缓冲及取消收尾，通过保存意图回调交回页面，不访问列表或传输状态。USB 面板自持控件、容量结果与订阅，页面只负责装配及复位；业务请求仍由 `business/cloud` 和 `business/transfer` 持有。
+云传输页面在 `ui/apps/cloud/cloud_screen.cc` 协调列表、下载操作及模式切换，页面状态不对外开放。`business/cloud/cloud_download_queue` 在 UI 线程管理排队、取消、重试和完成状态，页面逐项提交独立请求，失败或取消后继续下一项；已落盘但回执失败的任务只补同步。列表共用行内状态绘制，百分比按 OTA 相同的两秒间隔更新，状态切换及时显示。刷新先取消并等待旧请求结束，再清空状态并获取新列表；离页取消后由请求继续持有清理责任。APP 推送不加载远程封面，也不创建详情或独立进度页。USB 面板自持控件、容量结果与订阅，页面只负责装配及复位；业务请求仍由 `business/cloud` 和 `business/transfer` 持有。
 
 文件传输网页的布局、样式、脚本和标识图片由中英文共用。构建生成的入口页面仅保存对应语言字典；设备直接发送 gzip 资源，由浏览器解压并渲染。
 
@@ -145,7 +157,7 @@ flowchart TD
 
 - **待办**：`business/checklist/checklist_service` 在 `NetworkIo` 完成请求、批量重试、部分成功和缓存提交。启动同步、首页、百问、待机及待办页共用入口与缓存。业务忙碌状态保护操作，页面忙碌状态只控制呈现；离页解除接收，不影响缓存提交及网络占用释放。
 - **壁纸**：`business/wallpaper/wallpaper_service` 串行接纳选择、删除和保存。选择、删除使用 `Storage`，保存、普通预览及缩略图使用 `Image`；能力提交阅读背景设置并使缓存失效。取消保存在文件提交前生效，批量取消在当前条目清理后停止。`SdDirectoryPage` 管理列表扫描、预取及介质代次。待机和关机保留各自显示会话、解码及受控 SD 访问约束。
-- **云资源与传输**：`business/cloud/cloud_resource_service` 持有列表、删除、下载、冲突及预览请求。列表和删除使用 `NetworkIo`，保存使用内部栈 `Transfer`，取消使用 `Cleanup`；同名冲突等待归还通道，继续投递失败保留请求，已提交文件不因回执失败回滚。`business/transfer/transfer_session` 合并热点、局域网、USB 与关闭请求，独立控制线程避免停止流程等待自身排空。切换无线模式前等待手动配网退出。USB 容量查询在 `Storage` 执行并校验介质代次。
+- **云资源与传输**：`business/cloud/cloud_resource_service` 持有列表、下载回执、下载及冲突请求。列表和下载回执使用 `NetworkIo`，下载使用内部栈 `Transfer`，取消使用 `Cleanup`；同名冲突等待归还通道，继续投递失败保留请求，已提交文件不因回执失败回滚。`business/transfer/transfer_session` 合并热点、局域网、USB 与关闭请求，独立控制线程避免停止流程等待自身排空。切换无线模式前等待手动配网退出。USB 容量查询在 `Storage` 执行并校验介质代次。
 - **网络与蓝牙**：`business/network/wifi_setup` 持有扫描、连接、配置提交、重启和驱动借用，一次手动会话使用一个内部栈控制线程；关闭只提出取消，工作线程完成事件解除与驱动清理。`WifiRadio` 协调手动配网、后台联网和热点的占用。`network_settings` 在 `Network` 执行配置及 SIM 操作；`NetworkModemSession` 使设置、信号采样与蜂窝产测的跨命令事务互斥。`business/bluetooth/bluetooth_control` 持有模式、扫描、命令、设备快照及音频协作，页面只提交操作和显示快照。
 - **设置与产测**：主题、语言、首页样式、阅读偏好、触摸分区、前光、震动及电源偏好由各自所有者合并快照并使用 `Storage` 保存。`conversation_settings` 的远端设置使用 `NetworkIo`，本地播报在 `Voice` 提交并生效，云服务选择在 `Storage` 提交后重启。`business/diagnostics` 持有 Wi-Fi、摄像头、蜂窝、老化、日志上传及 VCOM 流程；硬件会话保留必要的独立线程，取消后先恢复设备再发布终态。老化节拍由业务维护，保存、音频及 SD 工作不依赖页面更新，重启记录提交完成后才移交重启。日志上传使用 `Transfer`，占用及 HTTP 由会话收尾。
 - **阅读**：`business/reader` 持有文档、游标、分页、进度及缓存，`reader_page_job` 从独立快照准备正文。打开、排版、章节统计、字体、预取、插图和封面保留所需并行、栈预算及取消令牌，避免互相等待的任务进入同一串行队列。书籍删除由 `book_delete` 在 `Image` 执行；书签编辑提交 `book_bookmark_jobs` 的独立存储快照，保存成功后页面接入结果。书签、进度和阅读首页快照保存使用 `Storage`，排队事务预留 SD 访问。完成对象或固定交接槽通过公共完成通道唤醒 UI；离页后的延后清理继续推进，待机等待读取者退出后再释放字体、会话和句柄。
@@ -195,7 +207,7 @@ USB 制造商与文件传输热点名称前缀分别由板级 `BOARD_USB_MANUFAC
 
 `config.h` 中的 `BOARD_*` 配置限定前光、VCOM、灰阶、刷新档位、翻页效果、CPU档位、充电电流及产品字体规格。`BOARD_BOOT_LONG_PRESS_MS` 与 `BOARD_POWER_LONG_PRESS_MS` 分别维护 BOOT/侧键和电源关机的长按阈值，实体键、触摸键及待机判定共用所选板型的数值，单位为毫秒。页面不得通过板名或无关能力猜测硬件。`BOARD_REFRESH_PROFILE_MASK` 按持久化枚举声明可用档位，`BOARD_REFRESH_PROFILE_DEFAULT` 声明默认值；后端还须校验波形资源。`BOARD_HAS_VCOM` 与前光能力独立。
 
-`BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT` 限制前光各 PWM 通道的占空比，范围为 0–100；`BOARD_VIBRATION_FEEDBACK_PULSE_MS` 按弱、中、强提供三个正值脉宽，由板级装配传入现有振动配置。`BOARD_BATTERY_FULL_EXIT_MV` 与 `BOARD_BATTERY_FULL_MV` 维护满电显示滞回，退出电压须低于确认电压，不控制充电截止。`BOARD_DISPLAY_PARTIALS_PER_FULL` 与 `BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS` 同时满足时允许周期清残影；次数须为正，间隔 0 表示不限制。首帧、待机与失败恢复等强制全刷不受最短间隔限制。
+`BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT` 限制前光各 PWM 通道的占空比，范围为 0–100；`BOARD_VIBRATION_FEEDBACK_PULSE_MS` 按弱、中、强提供三个正值脉宽，由板级装配传入现有振动配置。`BOARD_BATTERY_FULL_EXIT_MV` 与 `BOARD_BATTERY_FULL_MV` 维护满电显示滞回，退出电压须低于确认电压，不控制充电截止。`BOARD_DISPLAY_FULL_REFRESH_OPTIONS` 声明可选局刷次数，`BOARD_DISPLAY_PARTIALS_PER_FULL` 声明默认值且必须属于该选项。周期清残影按用户选择的次数触发，不设最短时间间隔；首帧、待机与失败恢复仍可强制全刷。
 
 充电电流的选项、默认值与执行校验共用板级配置，调整前须核对电池与充电电路限制。用户保存的CPU档位和阅读特效在公共读取与执行路径统一校验。
 
@@ -341,7 +353,7 @@ I1 图像透明度按原生 ARGB 图像的混合规则处理，先在灰度域�
 1. 核对器件、总线、供电拓扑、唤醒源和初始化顺序，在板级入口选择实现并传入必要配置。
 2. 在 `main/Kconfig.projbuild` 注册硬件选项、芯片约束和派生后端；国际版由独立产品版本选项控制，不复制驱动。
 3. 在公共 CMake 中明确加入该板源码、私有包含目录、组件依赖、资源规格和必要的二进制文件。未选中的后端不进入编译清单。
-4. 板级 `sdkconfig.defaults` 声明目标芯片和必要差异。构建工具加载公共默认值、ESP-IDF 自动加载的芯片默认值、板级默认值与隔离的选择文件。默认值用于初始化，不覆盖已有 sdkconfig 的用户配置。
+4. 板级 `sdkconfig.defaults` 声明目标芯片和必要差异。470 在 `main/Kconfig.projbuild` 中默认选择 Plus。构建入口在 Kconfig 求值前依次应用公共默认值、选中板型默认值和隔离的产品选择文件，其中声明的值覆盖已有 `sdkconfig`，其他设置保留。输入未变化时保持配置文件时间戳，保留增量编译；配置变化可能触发相关组件重编译。不同芯片使用独立构建目录。
 5. 使用 `python tools/firmware/build_board.py <板型目录名>` 构建，国际版加 `-global`；不同芯片与版本使用独立目录。
 6. 完成双板构建、源码选择检查和受影响区域回归，再执行独立的硬件验收。
 

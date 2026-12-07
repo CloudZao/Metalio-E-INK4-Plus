@@ -125,7 +125,7 @@ bool DecodeImageFileOverlay(const char* path, int max_w, int max_h, RasterImage&
         out.width = fitted_w;
         out.height = fitted_h;
         const size_t bytes = size_t(out.width) * out.height;
-        constexpr size_t reserve = 2 * 1024 * 1024;
+        constexpr size_t reserve = kFirmwarePsramReserveBytes;
         const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         const bool transparent = i1 && (header[12] != 255 || header[16] != 255);
         const size_t needed = bytes * (transparent ? 2 : 1) + width;

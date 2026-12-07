@@ -162,7 +162,6 @@ static lv_obj_t* create_rich_text(lv_obj_t* parent, const cJSON* comp) {
             bool bold = parse_bold(item);
             const lv_font_t* font = (bold && s_font_bold) ? s_font_bold : s_font_regular;
             lv_style_set_text_font(st, font);
-            lv_style_set_text_color(st, UiColorForeground());
             lv_style_set_text_opa(st, LV_OPA_COVER);
             lv_style_set_text_letter_space(st, letter_space);
         }

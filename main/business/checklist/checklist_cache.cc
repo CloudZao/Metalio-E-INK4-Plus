@@ -22,8 +22,8 @@ static bool EnsureStorageLocked() {
         CHECKLIST_CACHE_MAX_ITEMS, sizeof(checklist_cache_item_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     const size_t storage_bytes = CHECKLIST_CACHE_MAX_ITEMS * sizeof(checklist_cache_item_t);
     if (s_items == nullptr && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >
-                                  storage_bytes + kFirmwareInternalFloorBytes) {
-        // 仅在内部RAM安全余量允许时降级。
+                                  storage_bytes) {
+        // 仅在内部 RAM 可容纳缓存时降级。
         s_items = static_cast<checklist_cache_item_t*>(
             heap_caps_calloc(CHECKLIST_CACHE_MAX_ITEMS, sizeof(checklist_cache_item_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }

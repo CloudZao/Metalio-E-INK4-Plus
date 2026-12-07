@@ -75,9 +75,6 @@ uint32_t epdfont_glyph_count(const epdfont_t* font);
  */
 bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len);
 
-/** 清空页缓存（保留 metrics；下一次 prewarm 重建位图）。 */
-void epdfont_clear_page_cache(epdfont_t* font);
-
 #ifdef __cplusplus
 }
 #endif

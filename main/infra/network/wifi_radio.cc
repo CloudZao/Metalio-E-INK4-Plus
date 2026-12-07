@@ -196,13 +196,11 @@ esp_err_t WifiRadio::ResumeFromSleep() {
     if (station.IsLpPaused()) {
         const auto error = station.ResumeFromLp();
         if (error != ESP_OK) {
-            WifiRadioFailure("sleep_resume", error);
-            station.Start();
-            return error;
+            return station.Start();
         }
         station_paused_ = false;
     } else if (!ready || mode == WIFI_MODE_NULL) {
-        station.Start();
+        return station.Start();
     }
     return ESP_OK;
 }

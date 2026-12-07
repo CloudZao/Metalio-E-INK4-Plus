@@ -52,6 +52,18 @@ NetworkType NetworkSettingsCurrentType();
 /** @brief 查询当前网络是否具备SIM控制能力。 */
 bool NetworkSettingsSupportsSim();
 
+/** @brief 查询设备是否已确认具备蜂窝硬件，与当前选用的网络模式无关。 */
+bool NetworkSettingsSupportsCellular();
+
+/** @brief 查询当前蜂窝模式的用户开关。 */
+bool NetworkCellularIsEnabled();
+
+/** @brief 查询下拉面板蜂窝开关的异步操作状态。 */
+NetworkWifiSwitchState NetworkCellularGetSwitchState();
+
+/** @brief 异步切换并保存蜂窝开关，关闭射频时不切断共享电源。 */
+void NetworkCellularToggle();
+
 /** @brief 读取已加载或已从调制解调器确认的SIM槽位快照。 */
 int NetworkSettingsSimSlot();
 
@@ -68,7 +80,7 @@ NetworkSettingsRequest NetworkSettingsSwitchType(NetworkType type);
 NetworkSettingsRequest NetworkSettingsCurrent();
 
 /** @brief 在网络控制通道采样信号和SIM标识，与切卡指令串行；失败返回空。 */
-std::shared_ptr<const NetworkSignalResult> NetworkSettingsSampleSignal();
+std::shared_ptr<const NetworkSignalResult> NetworkSettingsSampleSignal(bool cellular_only = false);
 
 /** @brief 查询设置页与快捷面板共用的Wi-Fi开关状态。 */
 NetworkWifiSwitchState NetworkWifiGetSwitchState();

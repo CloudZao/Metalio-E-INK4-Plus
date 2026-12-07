@@ -4,13 +4,30 @@
 
 #define TAG "Settings"
 
+static bool (*s_mirror_changed)(nvs_handle_t, const char*, const char*) = nullptr;
+static void (*s_mirror_committed)(nvs_handle_t) = nullptr;
+static void (*s_mirror_closed)(nvs_handle_t) = nullptr;
+
+void SettingsConfigureMirror(bool (*changed)(nvs_handle_t, const char*, const char*),
+                             void (*committed)(nvs_handle_t), void (*closed)(nvs_handle_t)) {
+    s_mirror_changed = changed;
+    s_mirror_committed = committed;
+    s_mirror_closed = closed;
+}
+
+void SettingsNotifyCommitted(const char* ns, const char* key) {
+    if (s_mirror_changed && s_mirror_changed(0, ns, key) && s_mirror_committed) {
+        s_mirror_committed(0);
+    }
+}
+
 static void LogReadFailure(const char* type, esp_err_t result) {
     if (result != ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGE(TAG, "preference read failed type=%s code=0x%x", type, static_cast<unsigned>(result));
     }
 }
 
-Settings::Settings(const std::string& ns, bool read_write) : read_write_(read_write) {
+Settings::Settings(const std::string& ns, bool read_write) : namespace_(ns), read_write_(read_write) {
     const esp_err_t result = nvs_open(ns.c_str(), read_write_ ? NVS_READWRITE : NVS_READONLY, &nvs_handle_);
     if (result != ESP_OK && (read_write_ || result != ESP_ERR_NVS_NOT_FOUND)) {
         ESP_LOGE(TAG, "preference open failed writable=%d code=0x%x", read_write_, static_cast<unsigned>(result));
@@ -19,8 +36,11 @@ Settings::Settings(const std::string& ns, bool read_write) : read_write_(read_wr
 
 Settings::~Settings() {
     if (nvs_handle_ != 0) {
-        if (read_write_ && dirty_ && !commit_failed_) {
+        if (read_write_ && (dirty_ || changed_) && !commit_failed_) {
             Commit();
+        }
+        if (changed_ && s_mirror_closed) {
+            s_mirror_closed(nvs_handle_);
         }
         nvs_close(nvs_handle_);
     }
@@ -66,6 +86,7 @@ bool Settings::SetString(const std::string& key, const std::string& value) {
         return false;
     }
     dirty_ = true;
+    MarkChanged(key.c_str());
     return true;
 }
 
@@ -99,6 +120,7 @@ bool Settings::SetInt(const std::string& key, int32_t value) {
         return false;
     }
     dirty_ = true;
+    MarkChanged(key.c_str());
     return true;
 }
 
@@ -132,6 +154,7 @@ bool Settings::SetBool(const std::string& key, bool value) {
         return false;
     }
     dirty_ = true;
+    MarkChanged(key.c_str());
     return true;
 }
 
@@ -147,6 +170,7 @@ bool Settings::EraseKey(const std::string& key) {
     }
     const esp_err_t result = nvs_erase_key(nvs_handle_, key.c_str());
     if (result == ESP_ERR_NVS_NOT_FOUND) {
+        MarkChanged(key.c_str());
         return true;
     }
     if (result != ESP_OK) {
@@ -155,6 +179,7 @@ bool Settings::EraseKey(const std::string& key) {
         return false;
     }
     dirty_ = true;
+    MarkChanged(key.c_str());
     return true;
 }
 
@@ -175,22 +200,32 @@ bool Settings::EraseAll() {
         return false;
     }
     dirty_ = true;
+    MarkChanged(nullptr);
     return true;
+}
+
+void Settings::MarkChanged(const char* key) {
+    if (s_mirror_changed) {
+        changed_ |= s_mirror_changed(nvs_handle_, namespace_.c_str(), key);
+    }
 }
 
 bool Settings::Commit() {
     if (nvs_handle_ == 0 || !read_write_) {
         return false;
     }
-    if (!dirty_) {
-        return !commit_failed_ && !write_failed_;
-    }
-    const esp_err_t result = nvs_commit(nvs_handle_);
+    const esp_err_t result = dirty_ ? nvs_commit(nvs_handle_) : ESP_OK;
     commit_failed_ = result != ESP_OK;
-    if (!commit_failed_) {
-        dirty_ = false;
-    } else {
+    if (commit_failed_) {
         ESP_LOGE(TAG, "preference commit failed code=0x%x", static_cast<unsigned>(result));
+        return false;
     }
-    return !commit_failed_ && !write_failed_;
+    dirty_ = false;
+    if (!write_failed_ && changed_) {
+        if (s_mirror_committed) {
+            s_mirror_committed(nvs_handle_);
+        }
+        changed_ = false;
+    }
+    return !write_failed_;
 }

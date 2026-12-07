@@ -1,8 +1,5 @@
 #pragma once
 
-extern const char* LangString_STORE_PREVIOUS_PAGE;
-extern const char* LangString_STORE_NEXT_PAGE;
-extern const char* LangString_STORE_PAGE_RESULTS;
 extern const char* LangString_STORE_READING_INSTALLED;
 extern const char* LangString_STORE_FETCHING;
 extern const char* LangString_STORE_FETCHING_DETAIL;
@@ -19,11 +16,14 @@ extern const char* LangString_STORE_REMOVING;
 extern const char* LangString_STORE_INSTALLED_DONE;
 extern const char* LangString_STORE_UPDATED;
 extern const char* LangString_STORE_REMOVED;
-extern const char* LangString_STORE_ALL;
-extern const char* LangString_STORE_ALL_APPS;
-extern const char* LangString_STORE_UNINSTALLED;
-extern const char* LangString_STORE_DOWNLOADING;
-extern const char* LangString_STORE_INSTALL_STATE;
+extern const char* LangString_STORE_CAT_OFFICIAL;
+extern const char* LangString_STORE_CAT_RECOMMEND;
+extern const char* LangString_STORE_CAT_GAME;
+extern const char* LangString_STORE_CAT_OFFICE;
+extern const char* LangString_STORE_CAT_PUZZLE;
+extern const char* LangString_STORE_CAT_FOCUS;
+extern const char* LangString_STORE_CAT_TREND;
+extern const char* LangString_STORE_SEARCH_HINT;
 extern const char* LangString_STORE_DETAILS;
 extern const char* LangString_STORE_VERSION;
 extern const char* LangString_STORE_SIZE;

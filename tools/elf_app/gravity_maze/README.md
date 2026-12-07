@@ -46,6 +46,7 @@ Configure the toolchain as described in the [developer guide](../README.md), the
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/gravity_maze
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/gravity_maze -Target esp32s3
 ```
 
 The build script produces `gravity_maze.elf` with a 128×128 monochrome icon. For manual SD installation, the delivered filename is `重力迷宫.elf`; place it with `manifest.json` under `metalio/e-ink/apps/重力迷宫/`. The manifest `installedName` must be `重力迷宫`, and its size and SHA256 must match the copied ELF. Rebuilds require an updated manifest. The existing App Store upload and installation flow is also available. Updating host firmware does not replace the app on SD automatically.
@@ -58,4 +59,4 @@ The build script produces `gravity_maze.elf` with a 128×128 monochrome icon. Fo
 In the sample, `DrawMaze` combines drawing commands, `Tick` reads acceleration and uses `foreground_ms` for game timing, and `Back` handles in-app navigation. Screen changes request a white wipe; completion feedback calls `vibrate(..., 500)`. `MusicStart` loops five Ogg/Opus regions using offsets generated with the resources by `build_content.py`. Pause/resume retains the audio session, and returning from Settings preserves playback position. Private storage saves language, music preferences, scores and completion times. The host manages exit and standby lifecycles for resources, sampling and audio. Refer to each capability section above for parameters and limits.
 
 
-The current entry requires a portrait content area at least 500 pixels wide and no taller than 1600. The current 397 area is too narrow; an Xtensa build does not provide layout compatibility.
+The 470 uses `gravity_maze.c`; the 397 uses `gravity_maze_397.c`. The shared builder selects the source by target. Both share `maze_engine.h`, the icon, music, and resource generator, while retaining separate portrait layouts. Building does not verify device interaction.

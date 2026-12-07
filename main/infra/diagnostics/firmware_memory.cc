@@ -1,3 +1,4 @@
+#include <atomic>
 #include "firmware_memory.h"
 
 static std::mutex s_memory_mutex;
@@ -9,6 +10,29 @@ static uint32_t s_prefetch_generation = 0; // 最外层执行权的回收代次
 static unsigned s_prefetch_depth = 0; // 同一任务的嵌套缓存操作共用执行权
 static uint32_t s_reclaim_generation = 0;
 static uint32_t s_resume_generation = 0;
+static std::atomic<uint32_t> s_allocation_failures{0};
+
+static void CountAllocationFailure(size_t, uint32_t, const char*) {
+    s_allocation_failures.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool FirmwareReadAllocationFailures(uint32_t& count) {
+    static const esp_err_t result = heap_caps_register_failed_alloc_callback(CountAllocationFailure);
+    if (result != ESP_OK) {
+        return false;
+    }
+    count = s_allocation_failures.load(std::memory_order_relaxed);
+    return true;
+}
+
+void* FirmwareAllocatePsram(size_t bytes) {
+    FirmwareMemoryDemand demand(bytes);
+    std::lock_guard<std::mutex> lock(firmware_psram_budget_mutex);
+    if (!FirmwarePsramCanAllocate(bytes)) {
+        return nullptr;
+    }
+    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
 
 bool FirmwarePrefetchAllowed() {
     std::lock_guard<std::mutex> lock(s_memory_mutex);

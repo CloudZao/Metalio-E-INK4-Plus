@@ -167,14 +167,14 @@ static lv_coord_t ShelfBaseFrontHeight() {
     return Book_ItemFont()->line_height + UiSy(14);
 }
 
-// Native L8 image: LVGL owns its clipping, stacking and gray blending.
+// Native AL88 image: transparent corners preserve the parent background.
 static std::vector<uint8_t> shelf_base_pixels;
 static lv_image_dsc_t shelf_base_image{};
 
 static void PrepareShelfBase(int width) {
     lv_image_cache_drop(&shelf_base_image);
     const int front = ShelfBaseFrontHeight(), height = kShelfBaseTop + front;
-    shelf_base_pixels.assign(width * height, 255);
+    shelf_base_pixels.assign(size_t(width) * height * 2, 0);
     for (int y = 0; y < height; ++y) {
         const int shift =
             y < kShelfBaseTop ? kShelfBaseDepth * (kShelfBaseTop - 1 - y) / std::max<int>(1, kShelfBaseTop - 1) : 0;
@@ -183,24 +183,26 @@ static void PrepareShelfBase(int width) {
         const int left = y < kShelfBaseTop ? shift : 0;
         const int face_right = width - kShelfBaseDepth - 1 + shift;
         for (int x = left; x < width - end_shift; ++x) {
+            auto* pixel = &shelf_base_pixels[(size_t(y) * width + x) * 2];
             if (BOARD_DISPLAY_GRAY_LEVELS <= 2) {
                 static constexpr uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
                 const bool side = x > face_right;
                 const int density = side ? 12 : (y < kShelfBaseTop ? 8 : 2);
                 const bool edge = x == left || x == width - end_shift - 1 || y == 0 || y == kShelfBaseTop ||
                                   y == height - 1 || (y >= kShelfBaseTop && x == face_right);
-                shelf_base_pixels[y * width + x] = edge || bayer[y & 3][x & 3] < density ? 0 : 255;
+                pixel[0] = edge || bayer[y & 3][x & 3] < density ? 0 : 255;
             } else {
-                shelf_base_pixels[y * width + x] = x > face_right ? 0 : (y < kShelfBaseTop ? 85 : 119);
+                pixel[0] = x > face_right ? 0 : (y < kShelfBaseTop ? 85 : 119);
             }
+            pixel[1] = 255;
         }
     }
     shelf_base_image = {};
     shelf_base_image.header.magic = LV_IMAGE_HEADER_MAGIC;
-    shelf_base_image.header.cf = LV_COLOR_FORMAT_L8;
+    shelf_base_image.header.cf = LV_COLOR_FORMAT_AL88;
     shelf_base_image.header.w = width;
     shelf_base_image.header.h = height;
-    shelf_base_image.header.stride = width;
+    shelf_base_image.header.stride = width * 2;
     shelf_base_image.data_size = shelf_base_pixels.size();
     shelf_base_image.data = shelf_base_pixels.data();
 }

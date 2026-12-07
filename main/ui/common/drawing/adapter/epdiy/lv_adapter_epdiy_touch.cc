@@ -43,6 +43,14 @@ static bool MapLogicalToUi(int lx, int ly, int* ux, int* uy, bool clamp_border =
     return true;
 }
 
+enum class EpdTouchRegion {
+    kNone, // 尚未开始物理手势
+    kUi, // 从屏内或留白开始，不转换为盖板按键
+    kCover, // 从盖板按键开始
+    kIgnored, // 已取消，等待物理抬起
+};
+static EpdTouchRegion s_touch_region = EpdTouchRegion::kNone;
+
 static const char* s_vk_hold_name = nullptr;
 static int64_t s_vk_hold_down_us = 0;
 static bool s_vk_hold_long = false;
@@ -100,7 +108,7 @@ static void BeginCoverHold(const char* vk, int raw_x, int raw_y) {
     ESP_LOGD(TAG, "cover key [%s] down raw=(%d,%d)", vk, raw_x, raw_y);
 }
 
-static void OnTouchSample(touch_input_sample_state_t state, int raw_x, int raw_y, int lx, int ly) {
+static uint32_t OnTouchSample(touch_input_sample_state_t state, int raw_x, int raw_y, int lx, int ly) {
     const bool pressed = state == TouchInputSamplePressed;
     PowerPolicy::GetInstance().NotifyTouchPressed(pressed);
     if (!pressed) {
@@ -108,48 +116,52 @@ static void OnTouchSample(touch_input_sample_state_t state, int raw_x, int raw_y
         if (cancelled) {
             s_ui_touch_cancelled.store(true, std::memory_order_release);
         }
-        EndCoverHold(!cancelled);
+        EndCoverHold(!cancelled && s_touch_region == EpdTouchRegion::kCover);
         touch_input_set_ui_suppress(false);
         s_ui_finger_down = false;
-        return;
+        s_touch_region = cancelled ? EpdTouchRegion::kIgnored : EpdTouchRegion::kNone;
+        return 0;
     }
 
     PowerPolicy::GetInstance().NotifyUserActivity();
     const char* vk = HitCoverKey(raw_x, raw_y);
-    if (vk != nullptr) {
+    if (s_touch_region == EpdTouchRegion::kNone) {
+        s_touch_region = vk ? EpdTouchRegion::kCover : EpdTouchRegion::kUi;
+        if (vk) {
+            BeginCoverHold(vk, raw_x, raw_y);
+        }
+    }
+    if (s_touch_region == EpdTouchRegion::kCover) {
         touch_input_set_ui_suppress(true);
-        s_ui_finger_down = false;
-        if (s_vk_hold_name == nullptr) {
-            BeginCoverHold(vk, raw_x, raw_y);
-        } else if (std::strcmp(s_vk_hold_name, vk) != 0) {
-            EndCoverHold(true);
-            BeginCoverHold(vk, raw_x, raw_y);
+        if (!vk || std::strcmp(s_vk_hold_name, vk) != 0) {
+            EndCoverHold(false);
+            s_touch_region = EpdTouchRegion::kIgnored;
         } else if (!s_vk_hold_long) {
             const int64_t elapsed_ms = (esp_timer_get_time() - s_vk_hold_down_us) / 1000;
             if (elapsed_ms >= kBootLongPressMs) {
                 s_vk_hold_long = true;
-                ESP_LOGD(TAG, "cover key [%s] long-press", s_vk_hold_name);
                 VkKey_PostTouch(VkTouchPhase::kLong, s_vk_hold_name);
             }
         }
-        return;
+        return 0;
+    }
+    if (s_touch_region == EpdTouchRegion::kIgnored) {
+        touch_input_set_ui_suppress(true);
+        return 0;
     }
 
     touch_input_set_ui_suppress(false);
-    EndCoverHold(true);
-
     int ux = 0;
     int uy = 0;
     if (!MapLogicalToUi(lx, ly, &ux, &uy)) {
-        s_ui_finger_down = false;
-        return;
+        return s_ui_finger_down ? HapticCapturePress() : 0;
     }
     if (!s_ui_finger_down) {
         s_ui_finger_down = true;
         HapticBeginPress();
         HapticTryPulseAtUiPoint(static_cast<int16_t>(ux), static_cast<int16_t>(uy));
-        ESP_LOGD(TAG, "touch down ui=%d,%d", ux, uy);
     }
+    return HapticCapturePress();
 }
 
 bool TouchUiFingerIsDown() {
@@ -162,6 +174,12 @@ bool TouchUiHasPendingEdges() {
 
 void LvAdapterEpdiy_TouchBind(void) {
     touch_input_set_sample_cb(OnTouchSample);
+    const auto discard_input = [](lv_event_t*) {
+        touch_input_discard_pending();
+        s_ui_touch_cancelled.store(true, std::memory_order_release);
+    };
+    lv_display_add_event_cb(lv_display_get_default(), discard_input, LV_EVENT_SCREEN_LOAD_START, nullptr);
+    lv_display_add_event_cb(lv_display_get_default(), discard_input, LV_EVENT_INDEV_RESET, nullptr);
 }
 
 void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
@@ -179,6 +197,7 @@ void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
     }
     touch_input_point_t p = {};
     const bool pressed = touch_input_read(&p);
+    HapticUseInputPress(p.context);
     const bool blocked = StandbyPresentation::IsActive() || UiInputQuickPanelBlocked();
     int swipe_x = 0, swipe_y = 0;
     int swipe_start_x = 0, swipe_start_y = 0;
@@ -241,7 +260,9 @@ void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
             lv_indev_wait_release(indev);
         }
     }
+    data->point = swipe_point;
     if (!pressed) {
+        data->continue_reading = touch_input_has_pending_edges();
         data->state = LV_INDEV_STATE_RELEASED;
         if (consumed && !blocked) {
             // 松手后再创建遮罩，避免当前手势继续操作新面板。
@@ -270,8 +291,7 @@ void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
         return;
     }
     data->state = LV_INDEV_STATE_PRESSED;
-    data->point = swipe_point;
-    // 短按回放：同一次 indev 周期内立刻再读到 RELEASED，才能生成 CLICKED
+    // 按顺序交付积压的按下、移动和抬起，保持点击边界。
     if (touch_input_has_pending_edges()) {
         data->continue_reading = true;
     }

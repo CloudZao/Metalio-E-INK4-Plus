@@ -15,8 +15,8 @@
 
 enum class PowerPolicyMode : uint8_t {
     Full = 0,   // 电话/BT：满频 + PA
-    NetActive,  // 满频 + 保 WiFi（PA 另算）
-    AppIdle,    // 关PA和WiFi，CPU允许活跃或空闲调频
+    NetActive,  // 满频 + 保网（PA 另算）
+    AppIdle,    // 关PA和网络，CPU允许活跃或空闲调频
     StandbyUi,  // 浅睡待机
 };
 
@@ -28,9 +28,9 @@ extern SemaphoreHandle_t power_policy_mu;                                   // �
 extern uint8_t power_policy_need_ref[static_cast<int>(PowerNeed::kCount)];  // PowerNeed 重入计数
 extern DeviceState power_policy_device_state;                               // 最近一次业务态
 extern PowerPolicyMode power_policy_mode;                                   // 当前电源档位
-extern bool power_policy_wifi_stopped_by_policy;                            // 本策略是否已 pause WiFi
-extern bool power_policy_wifi_stop_pending;                                 // 待锁外 Pause WiFi
-extern bool power_policy_wifi_start_pending;                                // 待锁外 Resume WiFi
+extern bool power_policy_network_stopped_by_policy;                            // 策略是否已请求暂停当前网络
+extern bool power_policy_network_stop_pending;                                 // 待锁外暂停当前网络
+extern bool power_policy_network_start_pending;                                // 待锁外恢复当前网络
 extern bool power_policy_main_rail_off_by_policy;                           // 本策略是否已请求 MAIN_PWR 掉电
 extern bool power_policy_main_rail_off_pending;                             // 待锁外 MAIN_PWR off
 extern bool power_policy_main_rail_on_pending;                              // 待锁外 MAIN_PWR on（含 BT 模式1）

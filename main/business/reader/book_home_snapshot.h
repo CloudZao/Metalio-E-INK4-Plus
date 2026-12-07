@@ -4,9 +4,13 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "infra/storage/sd_paths.h"
 
 constexpr size_t kBookHomeSnapshotRecentMax = 4;         // 最近阅读 MRU 上限（首页展示前 2 本；NVS 保留 4 本供轮换）
 constexpr size_t kBookHomeSnapshotRecentDisplayMax = 2;  // 首页「最近阅读」格子数
+inline constexpr size_t kBookHomeSnapshotRecentPathMaxBytes =
+    SD_WEB_PATH_CAPACITY - 1 - (sizeof(SD_PATH_BOOKS "/") - sizeof(SD_MOUNT_POINT)); // AP 路径扣除书库目录前缀
+inline constexpr size_t kBookHomeSnapshotDayCount = 32; // 按日期保留的阅读时长记录数
 
 // 阅读首页快照（与书库列表缓存正交）：
 // - 最近阅读：NVS MRU（相对 books/ 的路径），仅在真正写进度时轮换；空则不展示

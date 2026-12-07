@@ -41,23 +41,24 @@ static void Click(void* context) {
 int app_main(int argc,char** argv) {
     if(!AppInit(argc,argv) || app->struct_size<offsetof(xz_app_api_t,set_enabled)+sizeof(app->set_enabled) || !app->set_enabled)return -1;
     value=0;base=10;
-    const int pad=24,gap=12,width=app->width-pad*2,w=(width-gap*3)/4;
-    AppStyle(Label(pad,18,width-300,48,zh?"进制换算":"Base converter"),30,XZ_APP_ALIGN_LEFT,0,0);
-    AppStyle(Label(app->width-pad-280,22,280,40,zh?"32 位无符号":"Unsigned 32-bit"),25,XZ_APP_ALIGN_RIGHT,0,0);
+    const int pad=12,gap=8,width=app->width-pad*2,w=(width-gap*3)/4;
+    const int title_w=zh?168:230;
+    AppStyle(Label(pad,6,title_w,36,zh?"进制换算":"Base converter"),30,XZ_APP_ALIGN_LEFT,0,0);
+    AppStyle(Label(pad+title_w,10,width-title_w,32,zh?"32 位无符号":"Unsigned 32-bit"),25,XZ_APP_ALIGN_RIGHT,0,0);
     static const char* const names[]={"BIN","OCT","DEC","HEX"};
-    for(int i=0;i<4;++i) {tabs[i]=Button(pad+i*(w+gap),80,w,60,names[i],Click,32+i);if(!tabs[i])return -1;}
-    AppStyle(Label(pad,164,width,326,""),30,XZ_APP_ALIGN_LEFT,1,0);
-    static const int y[]={184,276,344,412};
+    for(int i=0;i<4;++i) {tabs[i]=Button(pad+i*(w+gap),46,w,44,names[i],Click,32+i);if(!tabs[i])return -1;}
+    AppStyle(Label(pad,98,width,188,""),25,XZ_APP_ALIGN_LEFT,1,0);
+    static const int y[]={106,152,198,244};
     for(int i=0;i<4;++i) {
-        AppStyle(Label(pad+18,y[i]+8,84,38,names[i]),25,XZ_APP_ALIGN_LEFT,0,0);
-        values[i]=Label(pad+112,y[i],width-132,i==0?72:52,"");AppStyle(values[i],i==0?25:36,XZ_APP_ALIGN_RIGHT,0,0);if(!values[i])return -1;
+        AppStyle(Label(pad+12,y[i],64,36,names[i]),25,XZ_APP_ALIGN_LEFT,0,0);
+        values[i]=Label(pad+80,y[i],width-92,36,"");AppStyle(values[i],30,XZ_APP_ALIGN_RIGHT,0,0);if(!values[i])return -1;
     }
-    hint=Label(pad,514,width,44,"");AppStyle(hint,25,XZ_APP_ALIGN_CENTER,0,0);
-    void* clear=Button(pad,572,(width-gap)/2,60,zh?"清空":"Clear",Click,16);AppStyle(clear,30,XZ_APP_ALIGN_CENTER,2,0);
-    void* back=Button(pad+(width+gap)/2,572,(width-gap)/2,60,zh?"退格":"Back",Click,17);AppStyle(back,30,XZ_APP_ALIGN_CENTER,2,0);
-    const int top=654,h=(app->height-top-38-gap*3)/4;
+    hint=Label(pad,292,width,32,"");AppStyle(hint,25,XZ_APP_ALIGN_CENTER,0,0);
+    void* clear=Button(pad,328,(width-gap)/2,44,zh?"清空":"Clear",Click,16);AppStyle(clear,25,XZ_APP_ALIGN_CENTER,2,0);
+    void* back=Button(pad+(width+gap)/2,328,(width-gap)/2,44,zh?"退格":"Back",Click,17);AppStyle(back,25,XZ_APP_ALIGN_CENTER,2,0);
+    const int top=380,h=(app->height-top-40-gap*3)/4;
     for(unsigned i=0;i<16;++i) {char digit[2]={"0123456789ABCDEF"[i],0};keys[i]=Button(pad+(int)(i%4)*(w+gap),top+(int)(i/4)*(h+gap),w,h,digit,Click,i);if(!keys[i])return -1;}
-    AppStyle(Label(pad,app->height-30,width,30,zh?"最大值：4 294 967 295":"Maximum: 4 294 967 295"),25,XZ_APP_ALIGN_CENTER,0,0);
+    AppStyle(Label(pad,app->height-32,width,28,zh?"最大值：4 294 967 295":"Maximum: 4 294 967 295"),25,XZ_APP_ALIGN_CENTER,0,0);
     if(!hint || !clear || !back)return -1;
     Refresh();return 0;
 }

@@ -22,11 +22,12 @@ static void Check(void* context) {
 }
 int app_main(int argc, char** argv) {
     if (!AppInit(argc, argv) || app->struct_size < sizeof(*app) || !app->read_asset) return -1;
-    Label(24, 24, app->width - 48, 60, zh ? "大包安装诊断" : "Large package diagnostics");
+    const int pad = 16, width = app->width - pad * 2;
+    Label(pad, 12, width, 44, zh ? "大包安装诊断" : "Large package diagnostics");
     ResetText(); Add(zh ? "资源大小：" : "Resource size: "); Number(app->asset_size / 1048576u); Add(" MiB");
-    Label(24, 110, app->width - 48, 70, text);
-    Label(24, 210, app->width - 48, 270, zh ? "安装时校验完整文件摘要。运行后可抽样读取资源的首部、中间和尾部，共 17 段。资源保留在 SD 卡，按需读取。" : "Installation verifies the full file hash. Check 17 resource blocks across the beginning, middle and end. Resources stay on SD and are read on demand.");
-    result = Label(24, 520, app->width - 48, 150, zh ? "等待校验" : "Ready to check");
-    Button(24, 760, app->width - 48, 90, zh ? "抽样校验资源" : "Check resource samples", Check, 0);
+    Label(pad, 60, width, 40, text);
+    Label(pad, 108, width, 200, zh ? "安装时校验完整文件摘要。运行后可抽样读取资源的首部、中间和尾部，共 17 段。资源保留在 SD 卡，按需读取。" : "Installation verifies the full file hash. Check 17 resource blocks across the beginning, middle and end. Resources stay on SD and are read on demand.");
+    result = Label(pad, 316, width, 80, zh ? "等待校验" : "Ready to check");
+    Button(pad, app->height - 84, width, 64, zh ? "抽样校验资源" : "Check resource samples", Check, 0);
     return 0;
 }

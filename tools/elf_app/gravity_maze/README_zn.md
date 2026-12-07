@@ -46,9 +46,10 @@ ELF 使用 SC7A20H 三轴加速度计，不提供陀螺仪角速度。开始和�
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/gravity_maze
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/gravity_maze -Target esp32s3
 ```
 
-构建脚本输出 `gravity_maze.elf`，内含 128×128 黑白图标。手动复制到 SD 卡时，交付文件名为 `重力迷宫.elf`，与 `manifest.json` 一起放入 `metalio/e-ink/apps/重力迷宫/`。清单的 `installedName` 必须为“重力迷宫”，大小与 SHA256 必须匹配所复制的 ELF；重新编译后需同步更新清单。也可使用应用商店现有上传和安装流程。更新宿主固件不会自动替换 SD 卡中的应用。
+构建脚本分别在 `build/470/` 或 `build/397/` 输出 `gravity_maze.elf`，内含 128×128 黑白图标。手动复制到 SD 卡时，交付文件名为 `重力迷宫.elf`，与 `manifest.json` 一起放入 `metalio/e-ink/apps/重力迷宫/`。清单的 `installedName` 必须为“重力迷宫”，大小与 SHA256 必须匹配所复制的 ELF；重新编译后需同步更新清单。也可使用应用商店现有上传和安装流程。更新宿主固件不会自动替换 SD 卡中的应用。
 
 
 ### 重力迷宫：能力组合与兼容失败
@@ -58,4 +59,4 @@ ELF 使用 SC7A20H 三轴加速度计，不提供陀螺仪角速度。开始和�
 示例中 `DrawMaze` 组合绘图指令，`Tick` 读取加速度并以 `foreground_ms` 计算游戏时间，`Back` 处理应用内返回，界面切换请求推白，结束反馈调用 `vibrate(..., 500)`。`MusicStart` 使用资源分段偏移循环播放五段 Ogg/Opus，`build_content.py` 生成资源与偏移头；暂停与继续复用音频会话，设置返回保留播放位置。私有存储保存语言、音乐开关、得分和通关时间；退出与待机的资源、采样及音频生命周期由宿主管理。接口参数和限制以上述各能力章节为准。
 
 
-当前入口要求内容区宽度至少 500、竖屏且高度不超过 1600；当前 397 内容区宽度不足，不因生成 Xtensa ELF 而自动获得适配。
+470 使用 `gravity_maze.c`，397 使用 `gravity_maze_397.c`；公共构建入口按目标选择源码。两者共用 `maze_engine.h`、图标、音乐和资源生成脚本。各自保留竖屏布局，构建成功不代表硬件交互已经验证。

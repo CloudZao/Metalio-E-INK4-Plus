@@ -53,7 +53,6 @@
         ],
         "boards/metalio-e-ink4-plus/metalio_e_ink4_plus_board.cc": [
           "business/diagnostics/panel_vcom.h",
-          "business/wallpaper/wallpaper_active.h",
           "sysmgmt/power/policy/power_policy.h",
           "ui/common/drawing/adapter/epd_refresh.h",
           "ui/common/drawing/rendering/panel_vcom_notice.h",

@@ -10,12 +10,18 @@ $name = Split-Path -Leaf $appPath
 $sdk = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\main\business\app_store')).Path
 $common = Join-Path $PSScriptRoot 'common'
 $source = Join-Path $appPath "$name.c"
-if (!$OutputDirectory -and $Target -eq 'esp32s3') {
-    $OutputDirectory = Join-Path $appPath 'build/esp32s3'
+$variant = Join-Path $appPath "${name}_397.c"
+if ($Target -eq 'esp32s3' -and (Test-Path -LiteralPath $variant)) {
+    $source = $variant
 }
-$outputPath = if ($OutputDirectory) {
-    [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
-} else { $appPath }
+if (!(Test-Path -LiteralPath $source)) {
+    throw "Application source not found: $source"
+}
+if (!$OutputDirectory) {
+    $model = if ($Target -eq 'esp32s3') { '397' } else { '470' }
+    $OutputDirectory = Join-Path $appPath "build/$model"
+}
+$outputPath = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
 $output = Join-Path $outputPath "$name.elf"
 $compilerDir = Split-Path -Parent $Compiler
 $toolPrefix = (Split-Path -Leaf $Compiler) -replace 'gcc(?:\.exe)?$', ''
@@ -30,10 +36,25 @@ if ($Target -eq 'esp32s3') {
 }
 $prepare = Join-Path $appPath 'build_content.py'
 if (Test-Path -LiteralPath $prepare) {
-    & python $prepare
-    if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+    $previousTarget = $env:XZ_APP_TARGET
+    try {
+        $env:XZ_APP_TARGET = $Target
+        & python $prepare
+        if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+    } finally {
+        $env:XZ_APP_TARGET = $previousTarget
+    }
 }
-& $Compiler @architectureFlags -nostdlib -nostartfiles -ffreestanding -fPIC -shared -fdata-sections -ffunction-sections '-Wl,--gc-sections,-e,app_main,--strip-all' -fvisibility=hidden -Os "-I$sdk" "-I$common" $source -o $output
+# ESP32-S3 loads ELF text from PSRAM and rounds the executable section up to 4 bytes.
+# A .rodata section that starts inside those padding bytes is then treated as code.
+# Keep read-only data on a 4-byte boundary so string pointers stay in the data copy.
+$alignSource = @()
+$alignLink = @()
+if ($Target -eq 'esp32s3') {
+    $alignSource = @(Join-Path $common 'rodata_align.c')
+    $alignLink = @('-Wl,--undefined=xz_rodata_align')
+}
+& $Compiler @architectureFlags -nostdlib -nostartfiles -ffreestanding -fPIC -shared -fdata-sections -ffunction-sections '-Wl,--gc-sections,-e,app_main,--strip-all' @alignLink -fvisibility=hidden -Os "-I$sdk" "-I$common" $source @alignSource -o $output
 if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
 $readelf = Join-Path $compilerDir ($toolPrefix + 'readelf.exe')
 $allowed = @(Get-Content -LiteralPath (Join-Path $sdk 'app_runtime_math.def') | ForEach-Object {

@@ -132,26 +132,29 @@ static int Clock(int x,int y,int dw){
 int app_main(int argc,char** argv){
     if(argc!=1 || !argv || !argv[0])return -1;api=(const xz_app_api_t*)argv[0];
     const uint32_t required=XZ_APP_CAP_TIME|XZ_APP_CAP_TIMER|XZ_APP_CAP_STORAGE|XZ_APP_CAP_WIDGETS|XZ_APP_CAP_EXIT|XZ_APP_CAP_NOTICE|XZ_APP_CAP_KEEP_AWAKE;
-    if(api->abi_version!=XZ_APP_ABI_VERSION || !XZ_APP_HAS_FIELD(api,set_keep_awake) || (api->capabilities&required)!=required || !api->host_context || api->width<600 || api->height<900 ||
+    if(api->abi_version!=XZ_APP_ABI_VERSION || !XZ_APP_HAS_FIELD(api,set_keep_awake) || (api->capabilities&required)!=required || !api->host_context || api->width<480 || api->height<720 ||
         !api->label || !api->button || !api->set_text || !api->set_style || !api->get_local_time || !api->monotonic_ms || !api->timer_start || !api->storage_read || !api->storage_write || !api->progress || !api->set_progress || !api->set_on_exit || !api->notify || !api->set_keep_awake)return -1;
     zh=api->language && api->language[0]=='z';PomoInit(&timer);PomoRecord saved;
     const int count=api->storage_read(api->host_context,"state",&saved,sizeof(saved));
     const int bad=count>=0 && (count!=(int)sizeof(saved) || !PomoRestore(&timer,&saved));PomoDay(&timer,Day());
-    const int pad=24,width=api->width-pad*2,panel_y=242,panel_h=api->height-470;
-    if(!Label(pad,24,width,48,zh?"番茄时钟":"Pomodoro",30,XZ_APP_ALIGN_CENTER) || !Label(pad,88,width,40,zh?"把注意力留给这一刻":"One thing at a time.",25,XZ_APP_ALIGN_CENTER))return -1;
+    const int pad=16,width=api->width-pad*2,panel_y=130,button_h=56,footer_h=44;
+    const int footer_y=api->height-8-footer_h,button_y=footer_y-8-button_h,panel_h=button_y-8-panel_y;
+    if(!Label(pad,8,width,36,zh?"番茄时钟":"Pomodoro",30,XZ_APP_ALIGN_CENTER) || !Label(pad,44,width,28,zh?"把注意力留给这一刻":"One thing at a time.",25,XZ_APP_ALIGN_CENTER))return -1;
     const char* cn[]={"专注","短休息","长休息"};const char* en[]={"Focus","Short break","Long break"};
-    for(unsigned i=0;i<3;++i){modes[i]=Button(pad+(int)i*((width-24)/3+12),158,(width-24)/3,58,zh?cn[i]:en[i],i,0);if(!modes[i])return -1;}
+    for(unsigned i=0;i<3;++i){modes[i]=Button(pad+(int)i*((width-16)/3+8),78,(width-16)/3,44,zh?cn[i]:en[i],i,0);if(!modes[i])return -1;}
     void* panel=Label(pad,panel_y,width,panel_h,"",30,XZ_APP_ALIGN_CENTER);Style(panel,30,XZ_APP_ALIGN_CENTER,20,1,0);
-    stage=Label(pad+20,panel_y+54,width-40,44,"",30,XZ_APP_ALIGN_CENTER);
-    const int dw=(width-100)/4<130?(width-100)/4:130,clock_width=4*dw+3*12+32;
-    const int clock_y=panel_y+(panel_h-dw*17/10)/2;
-    if(!panel || !stage || !Clock((api->width-clock_width)/2,clock_y,dw))return -1;
-    hint=Label(pad+24,panel_y+panel_h-106,width-48,48,"",25,XZ_APP_ALIGN_CENTER);
-    bar=api->progress(api->root,pad+width/8,panel_y+panel_h-48,width*3/4,6);
+    stage=Label(pad+16,panel_y+12,width-32,36,"",25,XZ_APP_ALIGN_CENTER);
+    const int dw = (width - 88) / 4 < 110 ? (width - 88) / 4 : 110;
+    const int clock_h = dw * 17 / 10;
+    const int clock_width = 4 * dw + 3 * 12 + 32;
+    const int clock_y=panel_y+48+(panel_h-148-clock_h)/2;
+    if(!panel || !stage || panel_h<clock_h+160 || !Clock((api->width-clock_width)/2,clock_y,dw))return -1;
+    hint=Label(pad+16,panel_y+panel_h-92,width-32,40,"",25,XZ_APP_ALIGN_CENTER);
+    bar=api->progress(api->root,pad+width/8,panel_y+panel_h-40,width*3/4,6);
     const int main_width=(width-12)*2/3;
-    start_button=Button(pad,panel_y+panel_h+24,main_width,76,"",3,1);Style(start_button,30,XZ_APP_ALIGN_CENTER,14,1,1);
-    reset_button=Button(pad+main_width+12,panel_y+panel_h+24,width-main_width-12,76,"",5,0);
-    footer=Label(pad,api->height-98,width,80,"",25,XZ_APP_ALIGN_CENTER);
+    start_button=Button(pad,button_y,main_width,button_h,"",3,1);Style(start_button,30,XZ_APP_ALIGN_CENTER,14,1,1);
+    reset_button=Button(pad+main_width+12,button_y,width-main_width-12,button_h,"",5,0);
+    footer=Label(pad,footer_y,width,footer_h,"",25,XZ_APP_ALIGN_CENTER);
     if(!hint || !bar || !start_button || !reset_button || !footer || api->set_on_exit(api->host_context,Exit,0)!=XZ_APP_OK)return -1;
     if(!api->timer_start(api->host_context,1000,1,Tick,0))return -1;
     last_save=api->monotonic_ms();Render(1);

@@ -314,24 +314,12 @@ private:
         // Leave byte_swap disabled: preserve the sensor's RGB565_BE byte order.
         std::lock_guard<std::mutex> lock(firmware_internal_budget_mutex);
         const size_t free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (free < kFirmwareInternalFloorBytes + kControllerInternalBudgetBytes) {
+        if (free < kControllerInternalBudgetBytes) {
             ESP_LOGW(kTag, "operation=prepare stage=controller result=no_memory free=%u required=%u",
-                     unsigned(free), unsigned(kFirmwareInternalFloorBytes + kControllerInternalBudgetBytes));
+                     unsigned(free), unsigned(kControllerInternalBudgetBytes));
             return ESP_ERR_NO_MEM;
         }
         const esp_err_t error = esp_cam_new_dvp_ctlr(&config, &controller_);
-        if (error == ESP_OK &&
-            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kFirmwareInternalFloorBytes) {
-            const esp_err_t cleanup = esp_cam_ctlr_del(controller_);
-            if (cleanup == ESP_OK) {
-                controller_ = nullptr;
-                gpio_reset_pin(CAM_PIN_MCLK);
-            } else {
-                LogStep("controller budget rollback", cleanup);
-            }
-            ESP_LOGE(kTag, "operation=prepare stage=controller result=budget_exceeded");
-            return ESP_ERR_NO_MEM;
-        }
         return error;
     }
 

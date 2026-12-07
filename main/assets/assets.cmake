@@ -3,7 +3,7 @@ set(AP_FILEMAN_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman.html.gz")
 set(AP_FILEMAN_JS_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman.js.gz")
 set(AP_FILEMAN_EN_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman_en.html.gz")
 
-# Lossless icon tiles keep source pixels in Flash; decode buffers are session-local.
+# 固定图标以 A1 位打包后压缩，解码缓冲随会话释放。
 file(GLOB _home_icon_pngs CONFIGURE_DEPENDS "${BOARD_ASSET_DIR}/ic_app_home_*.png"
     "${BOARD_ASSET_DIR}/ic_s_standby_calendar.png")
 file(GLOB _home_icon_overrides CONFIGURE_DEPENDS "${PROJECT_DIR}/main/assets/embedded/ic_app_home_*.png")
@@ -38,6 +38,7 @@ add_custom_command(OUTPUT "${_quick_icon_pixels}"
     COMMAND ${PYTHON} "${PROJECT_DIR}/tools/assets/generate_quick_control_icons.py"
         --assets "${_quick_icon_dir}" --output "${_quick_icon_pixels}"
     DEPENDS "${PROJECT_DIR}/tools/assets/generate_quick_control_icons.py"
+        "${PROJECT_DIR}/tools/assets/generate_home_icon_pixels.py"
         "${_quick_icon_dir}/cat_paw.png" "${_quick_icon_dir}/light.png" "${_quick_icon_dir}/color_temp.png"
     VERBATIM)
 target_sources(${COMPONENT_LIB} PRIVATE "${_quick_icon_pixels}")

@@ -88,6 +88,7 @@ void Assistant_ClearSession() {
         lv_obj_clean(Assistant_State().chrome.content);
     }
     a2ui_image_clear();
+    a2ui_image_clear_local();
     Assistant_UpdatePageIndicator();
 }
 

@@ -116,6 +116,10 @@ static void SoftResetModem(Nt26Board* nt26) {
 }
 
 static bool EnsureModemAlive(Nt26Board* nt26, char* detail, size_t detail_len) {
+    if (!nt26->IsUserEnabled()) {
+        std::snprintf(detail, detail_len, "%s", LangString_CELLULAR_DISABLED);
+        return false;
+    }
     esp_err_t last_err = ESP_OK;
 
     if (TryAtProbeBurst(nt26, kAtProbeRetries, kAtProbeMs, 200, &last_err)) {

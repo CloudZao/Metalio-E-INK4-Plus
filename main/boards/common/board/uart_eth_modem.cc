@@ -6,6 +6,7 @@
 #include <new>
 #include <esp_check.h>
 #include <esp_log.h>
+#include <esp_ipc.h>
 #include <esp_mac.h>
 #include <esp_timer.h>
 #include <esp_rom_sys.h>
@@ -73,6 +74,10 @@ UartEthModem::UartEthModem(const Config& config) : config_(config) {
 
 UartEthModem::~UartEthModem() {
     Stop();
+    if (srdy_ack_) {
+        vSemaphoreDelete(srdy_ack_);
+        srdy_ack_ = nullptr;
+    }
 
     // Cleanup resources created in constructor
     if (event_group_) {
@@ -81,13 +86,42 @@ UartEthModem::~UartEthModem() {
     }
 }
 
+esp_err_t UartEthModem::Detect() {
+    detect_only_ = true;
+    const esp_err_t error = Start();
+    if (error != ESP_OK) {
+        return error;
+    }
+    const auto bits = xEventGroupWaitBits(event_group_, kEventInitTaskDone, pdFALSE, pdTRUE, pdMS_TO_TICKS(20000));
+    if (!(bits & kEventInitTaskDone)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return detect_result_.load();
+}
+
+esp_err_t UartEthModem::DisableRadio() {
+    const auto error = Detect();
+    if (error != ESP_OK) {
+        return error;
+    }
+    std::string response;
+    return SendAt("AT+CFUN=0", response, 5000);
+}
+
 esp_err_t UartEthModem::Start() {
     ESP_LOGI(kTag, "Starting cellular modem");
-
     if (initialized_.load()) {
         ESP_LOGW(kTag, "Already started");
         return ESP_ERR_INVALID_STATE;
     }
+    if (!srdy_ack_) {
+        srdy_ack_ = xSemaphoreCreateBinary();
+        if (!srdy_ack_) {
+            ESP_LOGE(kTag, "SRDY acknowledgement semaphore unavailable");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    xSemaphoreTake(srdy_ack_, 0);
 
     stop_flag_ = false;
     handshake_done_ = false;
@@ -221,6 +255,7 @@ esp_err_t UartEthModem::Stop() {
 
     stop_flag_ = true;
     initializing_ = false;
+    xSemaphoreGive(srdy_ack_);
     if (event_group_) {
         // 取消尚未收到 Start 的初始化任务，部分任务创建失败也能正常汇合。
         xEventGroupSetBits(event_group_, kEventStop | kEventStart);
@@ -316,7 +351,7 @@ esp_err_t UartEthModem::SendAt(const std::string& cmd, std::string& response, ui
         return ESP_ERR_INVALID_STATE;
     }
     if (!(bits & kEventAtResponse)) {
-        ESP_LOGW(kTag, "AT timeout: %s", cmd.c_str());
+        ESP_LOGW(kTag, "operation=at stage=wait result=timeout timeout_ms=%lu", static_cast<unsigned long>(timeout_ms));
         waiting_for_at_response_ = false;
         at_collect_until_done_ = false;
         at_until_marker_.clear();
@@ -389,7 +424,7 @@ esp_err_t UartEthModem::SendAtCollectUntil(const std::string& cmd, std::string& 
     at_until_marker_.clear();
 
     if (!(bits & kEventAtResponse)) {
-        ESP_LOGW(kTag, "AT collect timeout: %s", cmd.c_str());
+        ESP_LOGW(kTag, "operation=at_collect stage=wait result=timeout timeout_ms=%lu", static_cast<unsigned long>(timeout_ms));
         return ESP_ERR_TIMEOUT;
     }
 
@@ -689,6 +724,15 @@ void UartEthModem::DeinitUart() {
 
 void UartEthModem::DeinitGpio() {
     gpio_intr_disable(config_.srdy_pin);
+    #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+    // 对端任务能运行时，该核此前进入的 GPIO ISR 已退出；此后不再产生本引脚中断。
+    const int current_core = xPortGetCoreID();
+    for (int core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; ++core) {
+        if (core != current_core) {
+            ESP_ERROR_CHECK(esp_ipc_call_blocking(core, [](void*) {}, nullptr));
+        }
+    }
+    #endif
     gpio_wakeup_disable(config_.srdy_pin);
     gpio_isr_handler_remove(config_.srdy_pin);
     srdy_pin_isr_ = GPIO_NUM_NC;
@@ -789,10 +833,10 @@ void UartEthModem::TxTaskRun() {
             // Update activity time
             last_activity_time_us_ = esp_timer_get_time();
 
-            // Clear event bits before sending
+            // 发送前清除上一帧遗留的 ACK 信号。
             gpio_set_intr_type(config_.srdy_pin, GPIO_INTR_NEGEDGE);
             gpio_intr_enable(config_.srdy_pin);
-            xEventGroupClearBits(event_group_, kEventSrdyHigh);
+            xSemaphoreTake(srdy_ack_, 0);
 
             // Transmit via UHCI (Synchronous FIFO mode)
             ret = uart_uhci_.Transmit(frame.data, frame.length);
@@ -803,17 +847,14 @@ void UartEthModem::TxTaskRun() {
 
             // Wait for ACK (SRDY high)
             {
-                EventBits_t bits = xEventGroupWaitBits(event_group_, kEventSrdyHigh | kEventStop,
-                                                       pdTRUE,   // clear on exit
-                                                       pdFALSE,  // wait for any bit
-                                                       pdMS_TO_TICKS(kAckTimeoutMs));
+                const bool acknowledged = xSemaphoreTake(srdy_ack_, pdMS_TO_TICKS(kAckTimeoutMs)) == pdTRUE;
 
-                if (bits & kEventStop) {
+                if (stop_flag_.load()) {
                     ret = ESP_ERR_INVALID_STATE;
                     goto done;
                 }
 
-                if (!(bits & kEventSrdyHigh)) {
+                if (!acknowledged) {
                     // ACK timeout - assume data was received
                     ESP_LOGW(kTag, "TX task: ACK timeout in %ld us",
                              (long)(esp_timer_get_time() - last_activity_time_us_));
@@ -1242,6 +1283,12 @@ void UartEthModem::InitTaskRun() {
         goto exit;
     }
 
+    if (detect_only_) {
+        const auto result = AtDetect();
+        detect_result_.store(result);
+        goto exit;
+    }
+
     // Run initialization sequence based on mode
     {
         const esp_err_t init_ret = RunNormalModeInitSequence();
@@ -1517,25 +1564,27 @@ void UartEthModem::ParseAtResponse(const std::string& response) {
 }
 
 esp_err_t UartEthModem::AtDetect() {
-    std::string resp;
-    esp_err_t ret;
-    int baud_rates[] = {2000000, 3000000};
-    ret = SendAtWithRetry("AT", resp, 500, 4);
-    if (ret == ESP_OK) {
-        detect_baud_rate_ = config_.baud_rate;
-        return ESP_OK;
-    }
-    for (size_t i = 0; i < sizeof(baud_rates) / sizeof(baud_rates[0]); i++) {
-        uart_set_baudrate(config_.uart_num, baud_rates[i]);
-        ESP_LOGI(kTag, "Trying baud rate: %d", baud_rates[i]);
-        ret = SendAtWithRetry("AT", resp, 500, 4);
-        if (ret == ESP_OK) {
+    std::string response;
+    esp_err_t result = ESP_ERR_TIMEOUT;
+    const int baud_rates[] = {config_.baud_rate, 2000000, 3000000};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i > 0 && baud_rates[i] == config_.baud_rate) {
+            continue;
+        }
+        result = uart_set_baudrate(config_.uart_num, baud_rates[i]);
+        if (result != ESP_OK) {
+            return result;
+        }
+        result = SendAtWithRetry("AT", response, 500, detect_only_ ? 2 : 4);
+        if (result == ESP_OK) {
             detect_baud_rate_ = baud_rates[i];
-            ESP_LOGI(kTag, "Detected baud rate: %d", detect_baud_rate_);
             return ESP_OK;
         }
+        if (result != ESP_ERR_TIMEOUT) {
+            return result;
+        }
     }
-    return ESP_FAIL;
+    return ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t UartEthModem::RunNormalModeInitSequence() {
@@ -1797,8 +1846,8 @@ void IRAM_ATTR UartEthModem::SrdyIsrHandler(void* arg) {
 
     xQueueSendFromISR(self->event_queue_, &event, &xHigherPriorityTaskWoken);
 
-    // Set event group bit for SRDY high (used by WaitForSrdyAck)
-    xEventGroupSetBitsFromISR(self->event_group_, kEventSrdyHigh, &xHigherPriorityTaskWoken);
+    // 信号量直接唤醒 TX，不向定时器队列遗留引用模组资源的延迟回调。
+    xSemaphoreGiveFromISR(self->srdy_ack_, &xHigherPriorityTaskWoken);
 
     if (xHigherPriorityTaskWoken) {
         portYIELD_FROM_ISR();

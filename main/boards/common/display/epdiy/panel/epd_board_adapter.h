@@ -50,6 +50,13 @@ esp_err_t epd_board_adapter_motor_set(bool on);
  */
 esp_err_t epd_board_adapter_pa_set(bool on);
 
+/**
+ * @brief 切换功放输入通路
+ * @param cellular true 选择 4G 通话音频，false 选择蓝牙芯片音频
+ * @return 成功返回 ESP_OK，失败返回对应错误码
+ */
+esp_err_t epd_board_adapter_audio_route_set(bool cellular);
+
 /** @brief P14 共享电源拉低后执行马达放电，再恢复供电；调用方须阻止待机。 */
 esp_err_t epd_board_adapter_bt_power_reset(void);
 
@@ -82,6 +89,9 @@ bool epd_board_adapter_ioexp_get_level(int io);
  * @brief 读 TCA 一整口输入（失败返回 false，*out 不变）
  */
 bool epd_board_adapter_ioexp_read_port(int port, uint8_t* out);
+
+/** @brief 一次读取 TCA 的 P0、P1 输入，失败时 out 不变 */
+bool epd_board_adapter_ioexp_read_inputs(uint8_t out[2]);
 
 /**
  * @brief 等待 TCA INT（GPIO2 下降沿）；读输入口可清中断

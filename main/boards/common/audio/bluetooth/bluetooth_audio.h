@@ -11,6 +11,7 @@ struct BluetoothAudioConfig {
     bool reset_on_boot;                                           // 启动时是否执行独立音频电源复位
     esp_err_t (*set_pa)(bool);                                    // 直接执行功放硬件控制，禁止回调本模块
     void (*on_uart_data)(const std::vector<uint8_t>&) = nullptr;  // 共享串口的附加接收处理
+    const char* device_name = nullptr;                            // 新版模块使用的设备名称
 };
 
 class AudioCodec;

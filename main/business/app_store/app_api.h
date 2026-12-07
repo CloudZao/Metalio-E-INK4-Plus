@@ -9,6 +9,15 @@
     ((api) && (api)->struct_size >= offsetof(xz_app_api_t, member) + sizeof((api)->member))
 typedef void (*xz_app_click_t)(void* context);  // 按钮点击回调
 typedef int (*xz_app_back_t)(void* context);    // 返回非零表示应用已处理返回键
+
+typedef enum {
+    XZ_APP_ORIENT_PORTRAIT = 0,      // 竖屏
+    XZ_APP_ORIENT_LAND_LEFT = 1,     // 左横屏
+    XZ_APP_ORIENT_LAND_RIGHT = 2,    // 右横屏
+    XZ_APP_ORIENT_PORTRAIT_DOWN = 3  // 倒置竖屏
+} xz_app_orientation_t;
+
+typedef void (*xz_app_layout_t)(void* context, int orientation, int width, int height); // 内容区布局通知
 typedef enum {
     XZ_APP_ALIGN_LEFT,    // 左对齐
     XZ_APP_ALIGN_CENTER,  // 居中
@@ -32,7 +41,8 @@ typedef enum {
     XZ_APP_ERR_UNSUPPORTED = -7, // 格式或功能未支持
     XZ_APP_ERR_BUSY = -8,        // 资源被其他业务占用
     XZ_APP_ERR_TIMEOUT = -9,     // 操作超时
-    XZ_APP_ERR_CANCELLED = -10   // 操作已取消
+    XZ_APP_ERR_CANCELLED = -10,  // 操作已取消
+    XZ_APP_ERR_EXISTS = -11      // 目标已存在且不允许覆盖
 } xz_app_result_t;
 
 typedef enum {
@@ -57,7 +67,10 @@ typedef enum {
     XZ_APP_CAP_IMAGE_PIXELS = 1u << 18,  // 托管 L8 像素读写，供应用扩展算法
     XZ_APP_CAP_NETWORK = 1u << 19,      // 托管 HTTP、WebSocket、TCP/TLS 和定远端 UDP
     XZ_APP_CAP_DNS = 1u << 20,          // 托管 IPv4 地址解析
-    XZ_APP_CAP_PING = 1u << 21          // 托管 ICMP Echo 探测
+    XZ_APP_CAP_PING = 1u << 21,         // 托管 ICMP Echo 探测
+    XZ_APP_CAP_ORIENTATION = 1u << 22,  // 屏幕方向与内容区布局通知
+    XZ_APP_CAP_STATUS_BAR = 1u << 23,   // 应用状态栏显隐与内容区扩展
+    XZ_APP_CAP_FILES = 1u << 24        // 应用目录内的托管文件管理与下载落盘
 } xz_app_capability_t;
 
 typedef struct {
@@ -85,12 +98,14 @@ typedef struct {
 
 typedef enum {
     XZ_APP_AUDIO_ASSET = 1,  // 应用资源节中的音频区域
-    XZ_APP_AUDIO_SD = 2      // 产品 SD 根目录下的相对文件路径
+    XZ_APP_AUDIO_SD = 2,     // 产品 SD 根目录下的相对文件路径
+    XZ_APP_AUDIO_URL = 4     // HTTP/HTTPS 音频直链，顺序播放且不落盘
 } xz_app_audio_source_t;
 
 typedef enum {
     XZ_APP_AUDIO_OGG_OPUS = 1, // Ogg 封装、单声道 Opus
-    XZ_APP_AUDIO_WAV_PCM = 2 // RIFF/WAVE，16kHz 单声道 16 位 PCM
+    XZ_APP_AUDIO_WAV_PCM = 2, // RIFF/WAVE，16kHz 单声道 16 位 PCM
+    XZ_APP_AUDIO_MP3 = 4 // MPEG Layer III，8—48kHz 单声道或立体声，输出转换为 16kHz 单声道
 } xz_app_audio_format_t;
 
 typedef enum {
@@ -102,14 +117,19 @@ typedef enum {
     XZ_APP_AUDIO_ERROR         // 播放失败，原因见 result
 } xz_app_audio_state_t;
 
+typedef enum {
+    XZ_APP_AUDIO_SKIP_IDLE_CHECK = 1u << 0 // 跳过系统 Idle 检查，仍校验实际占用与音频硬件就绪
+} xz_app_audio_flag_t;
+
 typedef struct {
     uint32_t struct_size;  // 设置为本结构大小
     uint32_t source;       // xz_app_audio_source_t
     uint32_t format;       // xz_app_audio_format_t
-    uint32_t loop;         // 非零循环播放
-    const char* path;      // SD 相对路径，提交时复制；资源来源使用空指针
-    uint32_t offset;       // 音频在资源节中的起始字节，SD 来源必须为零
-    uint32_t length;       // 资源区域长度；零表示从 offset 到资源节末尾
+    uint32_t loop;         // 非零循环播放；URL 来源必须为零
+    const char* path;      // SD 相对路径或 HTTP/HTTPS URL，提交时复制；资源来源使用空指针
+    uint32_t offset;       // 音频在资源节中的起始字节，SD/URL 来源必须为零
+    uint32_t length;       // 资源区域长度；零表示从 offset 到资源节末尾，SD/URL 来源必须为零
+    uint32_t flags;        // xz_app_audio_flag_t；默认零，旧结构未提供时也按零处理
 } xz_app_audio_config_t;
 
 typedef struct {
@@ -224,7 +244,7 @@ typedef struct {
     uint32_t protocol; // xz_app_net_protocol_t
     const char* address; // HTTP/WS 使用完整 URL；TCP/TLS/UDP 使用主机名或 IPv4
     uint32_t port; // TCP/TLS/UDP 远端端口；HTTP/WS 必须为零
-    uint32_t timeout_ms; // 1000—60000ms；HTTP 为总期限，其他协议为连接及单次发送期限
+    uint32_t timeout_ms; // 普通联网 1000—60000ms，下载允许至 INT_MAX；HTTP/下载为总期限，其他协议为连接及单次发送期限
     const char* method; // HTTP 方法 GET、POST、PUT、PATCH、DELETE 或 HEAD；其他协议为空
     const xz_app_net_header_t* headers; // HTTP/WS 请求头，最多 8 项
     uint32_t header_count; // 请求头数量
@@ -279,6 +299,58 @@ typedef struct {
     uint32_t average_rtt_ms; // 有效回复的平均往返耗时
     uint32_t elapsed_ms; // 解析或 Ping 工作耗时，不含网络准备时间，饱和计数
 } xz_app_net_diagnostics_t;
+
+typedef enum {
+    XZ_APP_FILE_STAT = 1, // 查询属性；空路径表示本应用安装目录
+    XZ_APP_FILE_LIST, // 分页列出目录，隐藏安装文件与宿主临时文件
+    XZ_APP_FILE_MKDIR, // 创建单级目录，父目录必须存在
+    XZ_APP_FILE_READ, // 从 offset 读取至多 length 字节
+    XZ_APP_FILE_WRITE, // 从 offset 分块写入已有文件；TRUNCATE 事务替换完整文件
+    XZ_APP_FILE_RENAME, // 重命名或移动，不覆盖已有目标
+    XZ_APP_FILE_REMOVE // 删除文件或空目录，不递归删除
+} xz_app_file_operation_t;
+
+typedef enum {
+    XZ_APP_FILE_RUNNING = 1, // 工作任务或取消收尾仍在运行
+    XZ_APP_FILE_COMPLETE, // 操作完成，结果可读取
+    XZ_APP_FILE_ERROR, // 操作失败
+    XZ_APP_FILE_CANCELLED // 已取消且资源收尾完成
+} xz_app_file_state_t;
+
+typedef enum {
+    XZ_APP_FILE_TRUNCATE = 1u << 0 // WRITE 时 offset 必须为零，完整替换该文件
+} xz_app_file_flag_t;
+
+typedef struct {
+    uint32_t struct_size; // 设置为本结构大小
+    uint32_t operation; // xz_app_file_operation_t
+    const char* path; // 相对本应用 apps/<installedName>/ 的路径，提交时复制
+    const char* destination; // RENAME 的新路径，其他操作为空
+    uint64_t offset; // READ/WRITE 的字节偏移
+    const void* data; // WRITE 内容，提交时复制
+    uint32_t length; // READ/WRITE 每次至多 64KiB，不限制文件总大小
+    uint32_t flags; // xz_app_file_flag_t，其他操作必须为零
+    uint32_t cursor; // LIST 的起始游标；首次为零
+} xz_app_file_config_t;
+
+typedef struct {
+    uint32_t struct_size; // 调用前设置容量，返回宿主结构大小
+    uint32_t directory; // 非零表示目录
+    uint64_t size; // 普通文件字节数，目录为零
+    int64_t modified; // 文件系统修改时间，Unix 秒；不可用时为零
+    char name[247]; // 文件名，不包含父目录
+} xz_app_file_entry_t;
+
+typedef struct {
+    uint32_t struct_size; // 调用前设置容量，返回宿主结构大小
+    uint32_t state; // xz_app_file_state_t
+    int32_t result; // 应用结果码
+    int32_t error_code; // 可定位的 errno，不含错误字符串
+    uint64_t size; // STAT/READ/WRITE 的文件总大小
+    uint32_t bytes; // READ/WRITE 的本次字节数
+    uint32_t entries; // LIST 的结果项数，每页至多 16 项；STAT 为一项
+    uint32_t next_cursor; // LIST 下一页游标，零表示已到末尾
+} xz_app_file_status_t;
 
 typedef struct {
     uint32_t abi_version;                                                                 // 宿主接口版本
@@ -364,6 +436,18 @@ typedef struct {
     int (*network_resolve)(void* host, const char* hostname, uint32_t timeout_ms, uint32_t* id); // 异步解析首个 IPv4；通过网络状态和诊断结果接口读取
     int (*network_ping)(void* host, const xz_app_ping_config_t* config, uint32_t* id); // 异步 ICMP Echo；通过 network_close 取消
     int (*network_get_diagnostics)(void* host, uint32_t id, xz_app_net_diagnostics_t* result); // 查询 DNS 地址或 Ping 统计；按调用方结构容量复制
+    int (*set_orientation)(void* host, int orientation); // 异步切换四向屏幕，重复请求保留最后方向
+    int (*get_orientation)(void* host); // 返回已应用方向或负错误码
+    int (*set_on_layout)(void* host, xz_app_layout_t callback, void* context); // 注册后立即通知；空回调取消
+    int (*set_status_bar_visible)(void* host, int visible); // 异步设置顶部状态栏，0 隐藏、1 显示
+    int (*get_status_bar_visible)(void* host); // 返回已应用显隐状态或负错误码
+    int (*file_start)(void* host, const xz_app_file_config_t* config, uint32_t* id); // 后台文件操作；每应用一个文件任务
+    int (*file_get_status)(void* host, uint32_t id, xz_app_file_status_t* result); // 查询操作进度及结果
+    int (*file_get_data)(void* host, uint32_t id, void* buffer, uint32_t capacity); // 复制 READ 结果，空缓冲查询长度
+    int (*file_get_entry)(void* host, uint32_t id, uint32_t index, xz_app_file_entry_t* result); // 读取 STAT/LIST 结果项
+    int (*file_get_sd_path)(void* host, const char* path, char* buffer, uint32_t capacity); // 换算为 audio_play 等接口使用的产品根相对路径；返回字节数，不含终止符
+    int (*file_close)(void* host, uint32_t id); // 取消并撤销文件任务句柄；后台自行收尾
+    int (*download_start)(void* host, const xz_app_net_config_t* config, const char* path, int overwrite, uint32_t* id); // HTTP(S) GET 直接落盘；复用 network 状态、响应头和关闭接口
 } xz_app_api_t;
 
 /**

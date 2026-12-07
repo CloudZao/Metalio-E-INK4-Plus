@@ -36,6 +36,7 @@ static bool mode3_audio = false;
 
 static void SetStatusLocked(const char* text) {
     std::snprintf(s_snapshot.status, sizeof(s_snapshot.status), "%s", text ? text : "");
+    ++s_snapshot.status_revision;
     ++s_snapshot.revision;
 }
 
@@ -248,23 +249,6 @@ bool Bluetooth_query_name() {
     return uart.isInitialized() && uart.sendString("AT+GLBN=1\r\n");
 }
 
-bool Bluetooth_is_valid_name(const char* name) {
-    if (!name) {
-        return false;
-    }
-    const size_t length = strlen(name);
-    if (length == 0 || length > 63) {
-        return false;
-    }
-    for (size_t i = 0; i < length; ++i) {
-        const auto c = static_cast<unsigned char>(name[i]);
-        if (c < 0x20 || c == 0x7f) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static void HandleLineLocked(const std::string& raw_line) {
     std::string line = raw_line;
     Bluetooth_trim_line(line);
@@ -454,6 +438,7 @@ bool BluetoothReadControl(BluetoothControlSnapshot& snapshot) {
     }
     snapshot.devices = s_snapshot.devices;
     snapshot.devices_revision = s_snapshot.devices_revision;
+    snapshot.status_revision = s_snapshot.status_revision;
     std::memcpy(snapshot.status, s_snapshot.status, sizeof(snapshot.status));
     std::memcpy(snapshot.name, s_snapshot.name, sizeof(snapshot.name));
     snapshot.revision = s_snapshot.revision;
@@ -469,36 +454,6 @@ bool Bluetooth_send_mode_command(BtMode mode) {
         return false;
     }
     return SubmitCommand([mode] { ApplyMode(mode); });
-}
-
-bool Bluetooth_rename(const char* name) try {
-    if (!Bluetooth_is_valid_name(name)) {
-        SetStatus(LangString_BT_NAME_INVALID);
-        return false;
-    }
-    if (!SimpleUart::getInstance().isInitialized()) {
-        SetStatus(LangString_BT_UART_NOT_INIT);
-        return false;
-    }
-    const auto mode = BluetoothCurrentMode();
-    return SubmitCommand([name = std::string(name), mode] {
-        auto& uart = SimpleUart::getInstance();
-        std::lock_guard<std::recursive_timed_mutex> transaction(uart.commandMutex());
-        if (!Send(("AT+SLBN=" + name + "\r\n").c_str(), "rename")) {
-            SetStatus(LangString_BT_NAME_FAILED);
-            return;
-        }
-        SetStatus(LangString_BT_NAME_RESTARTING);
-        vTaskDelay(pdMS_TO_TICKS(700));
-        const bool mode_ok = ApplyMode(mode);
-        const bool name_ok = Bluetooth_query_name();
-        if (!mode_ok || !name_ok) {
-            SetStatus(LangString_BT_NAME_FAILED);
-        }
-    });
-} catch (const std::bad_alloc&) {
-    SetStatus(LangString_COMMON_MEMORY_RETRY);
-    return false;
 }
 
 bool BluetoothScanDevices() {

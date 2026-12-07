@@ -10,6 +10,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include "assets/lang_config.h"
+#include "assets/lang_reader.h"
 #include "boards/common/storage/sd_access.h"
 #include "boards/common/storage/sd_directory_page.h"
 #include "infra/storage/sd_paths.h"
@@ -32,9 +33,10 @@ static unsigned s_mount_generation = UINT32_MAX; // 当前字体目录所属介�
 static int s_font_batch = 1; // 页面完成布局后按视口更新
 
 struct SettingsFontLoad {
+    int error = 0; // 字体加载原始错误，-1 表示存储卡不可访问
     std::string file;  // 后台作业独占的文件名
     bool apply = false;  // 成功后保存选择并接入系统字体
-    UiFontResourcePtr resource;  // 预览与应用共用已加载字体
+    UiFontResourcePtr resource;  // 当前后台加载结果
     bool ok = false;  // 完成标记发布前写入
     std::atomic<bool> done{false};  // 后台结果已发布
 };
@@ -52,6 +54,7 @@ static int s_requested_page = 0;
 static bool s_scan_loading = false;
 static bool s_memory_wait = false;
 static bool s_preview = false;
+static bool s_preview_pending = false; // 进入页面后的下一次轮询启动后台加载
 static std::string s_selected;
 static std::string s_shown_file;
 static UiFontResourcePtr s_preview_resource;
@@ -76,14 +79,9 @@ static bool StartFontLoad(const std::string& file, bool apply) try {
     auto job = std::make_shared<SettingsFontLoad>();
     job->file = file;
     job->apply = apply;
-    if (apply) {
-        job->resource = s_preview_resource;
-    }
     const bool scheduled = TaskExecutor::Schedule([job]() {
         try {
-            if (!job->resource) {
-                job->resource = UiFontLoadFile(job->file.c_str());
-            }
+            job->resource = UiFontLoadFile(job->file.c_str(), !job->apply, &job->error);
             job->ok = UiFontPreview(job->resource) != nullptr;
             if (job->ok && job->apply) {
                 Settings settings("display", true);
@@ -97,6 +95,7 @@ static bool StartFontLoad(const std::string& file, bool apply) try {
                 }
             }
         } catch (const std::bad_alloc&) {
+            job->error = 0x40;
             job->ok = false;
             ESP_LOGE(TAG, "operation=load stage=execute result=no_memory");
         }
@@ -114,10 +113,9 @@ static bool StartFontLoad(const std::string& file, bool apply) try {
 
 static void ShowPreview() {
     const auto* font = UiFontPreview(s_preview_resource);
-    if (!font) {
-        s_preview = false;
-        ShowFontList();
-        return;
+    if (s_preview_page) {
+        lv_obj_delete(s_preview_page);
+        s_preview_page = nullptr;
     }
     const auto name = s_selected.empty() ? std::string(LangString_SETTINGS_FONT_DEFAULT_FONT) : s_selected.substr(0, s_selected.find_last_of('.'));
     SettingsScreen::SetTitle(name.c_str());
@@ -125,6 +123,15 @@ static void ShowPreview() {
     s_preview_page = SettingsCreateSection(s_viewport);
     lv_obj_set_height(s_preview_page, lv_obj_get_content_height(s_viewport));
     lv_obj_scroll_to_y(s_viewport, 0, LV_ANIM_OFF);
+    if (!font) {
+        auto* loading = lv_label_create(s_preview_page);
+        lv_obj_set_width(loading, lv_pct(100));
+        lv_obj_set_style_text_align(loading, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(loading, LV_LABEL_LONG_WRAP);
+        lv_label_set_text(loading, LangString_BOOK_FONT_LOADING);
+        ScreenScrollbarShow(s_root);
+        return;
+    }
     auto* sample = lv_obj_create(s_preview_page);
     lv_obj_remove_style_all(sample);
     lv_obj_set_size(sample, lv_pct(100), LV_SIZE_CONTENT);
@@ -146,7 +153,15 @@ static void ShowPreview() {
     lv_obj_set_flex_grow(space, 1);
     lv_obj_clear_flag(space, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
     auto* apply = ScreenCreateSelectableOption(s_preview_page, LangString_SETTINGS_FONT_APPLY, [](lv_event_t*) {
+        if (s_load) {
+            return;
+        }
+        // 先移除引用预览字体的控件，再释放资源，降低正式加载峰值。
+        lv_obj_clean(s_preview_page);
+        s_preview_resource.reset();
         if (!StartFontLoad(s_selected, true)) {
+            s_preview = false;
+            ShowFontList();
             ScreenShowToast(LangString_SETTINGS_FONT_UNABLE_TO_APPLY_TRY_AGAIN);
         }
     }, 0);
@@ -182,10 +197,9 @@ static void AddFontRow(const char* file) {
             s_selected = file;
             s_list_scroll = lv_obj_get_scroll_y(s_viewport);
             s_preview = true;
-            if (!StartFontLoad(s_selected, false)) {
-                s_preview = false;
-                ScreenShowToast(LangString_SETTINGS_FONT_UNABLE_TO_PREVIEW_TRY_AGAIN);
-            }
+            s_preview_resource.reset();
+            ShowPreview();
+            s_preview_pending = true;
         });
     lv_label_set_long_mode(lv_obj_get_child(row, 0), LV_LABEL_LONG_DOT);
     SettingsSetListRowCurrent(row, std::strcmp(file, UiFontFile()) == 0);
@@ -286,6 +300,14 @@ static void ShowFontList() {
 }
 
 static void PollFontPage() {
+    if (s_preview_pending) {
+        s_preview_pending = false;
+        if (!StartFontLoad(s_selected, false)) {
+            s_preview = false;
+            ShowFontList();
+            ScreenShowToast(LangString_SETTINGS_FONT_UNABLE_TO_PREVIEW_TRY_AGAIN);
+        }
+    }
     const unsigned generation = SdAccessMountGeneration();
     if (s_mount_generation != generation) {
         s_mount_generation = generation;
@@ -300,8 +322,18 @@ static void PollFontPage() {
         if (!job->ok) {
             s_preview = false;
             ShowFontList();
-            ScreenShowToast(job->apply ? LangString_SETTINGS_FONT_UNABLE_TO_APPLY_THE_FONT_TRY_AGAIN
-                                      : LangString_SETTINGS_FONT_FONT_UNAVAILABLE_CHECK_THE_FONT_FILE);
+            const char* message = job->apply ? LangString_SETTINGS_FONT_UNABLE_TO_APPLY_TRY_AGAIN
+                                             : LangString_SETTINGS_FONT_UNABLE_TO_PREVIEW_TRY_AGAIN;
+            if (job->error == 0x40) {
+                message = LangString_SETTINGS_FONT_NOT_ENOUGH_MEMORY_TRY_AGAIN_LATER;
+            } else if (job->error == -1 || job->error == 0x54 || job->error == 0x55) {
+                message = LangString_STORAGE_NOT_READY;
+            } else if (job->error == 0x01) {
+                message = LangString_TTF_SOURCE_OPEN_FAILED;
+            } else if (job->error == 0x02 || job->error == 0x03 || job->error == 0x08) {
+                message = LangString_SETTINGS_FONT_LOAD_FORMAT;
+            }
+            ScreenShowToast(message);
         } else if (job->apply) {
             s_preview = false;
             ShowFontList();
@@ -411,6 +443,7 @@ void SettingsFontTab_Reset() {
     s_root = s_viewport = s_list = s_list_section = s_preview_page = nullptr;
     s_scan_loading = s_memory_wait = false;
     s_preview = false;
+    s_preview_pending = false;
     s_selected.clear();
     s_shown_file.clear();
     s_preview_resource.reset();
@@ -421,6 +454,7 @@ bool SettingsFontTab_Back() {
         return false;
     }
     s_preview = false;
+    s_preview_pending = false;
     s_load.reset();
     ShowFontList();
     return true;

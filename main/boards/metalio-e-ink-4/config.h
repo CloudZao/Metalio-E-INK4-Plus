@@ -12,10 +12,12 @@
 #define AUDIO_I2S_SPK_GPIO_DOUT GPIO_NUM_7  // I2S 喇叭 DOUT
 #define AUDIO_I2S_SPK_GPIO_BCLK GPIO_NUM_6  // I2S 喇叭 BCLK
 
+#define NT26_UART_PORT UART_NUM_1 // 蜂窝 UART，与蓝牙 UART2 分离
 #define NT26_RX_PIN GPIO_NUM_11    // NT26 UART RX
 #define NT26_TX_PIN GPIO_NUM_12    // NT26 UART TX
 #define NT26_MRDY_PIN GPIO_NUM_21  // NT26 MRDY
 #define NT26_SRDY_PIN GPIO_NUM_5   // NT26 SRDY
+#define BOARD_HAS_CELLULAR_VOICE 1 // 4G 语音：扩展器 PA_SWITCH 高电平功放切到 4G 通话，低电平为蓝牙芯片；麦克风直连 NT26
 
 #define BT_AUDIO_TX_PIN GPIO_NUM_48  // 蓝牙音频 UART TX
 #define BT_AUDIO_RX_PIN GPIO_NUM_47  // 蓝牙音频 UART RX
@@ -107,8 +109,8 @@
 
 #define BOARD_REFRESH_PROFILE_MASK 1                       // 刷新档位位图：bit0清晰、bit1均衡、bit2快速
 #define BOARD_REFRESH_PROFILE_DEFAULT 0                    // 默认刷新档位，保持持久化枚举值
+#define BOARD_DISPLAY_FULL_REFRESH_OPTIONS {10, 15, 20}     // 可选周期全刷局刷次数
 #define BOARD_DISPLAY_PARTIALS_PER_FULL 15                 // 连续局刷达到此次数后允许周期全刷
-#define BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS 0       // 周期全刷最短间隔，毫秒；0 表示不限制
 #define BOARD_HAS_VCOM 0                                   // 支持读取和校准面板VCOM
 #define BOARD_UI_FONT_SIZE 25                              // 本机系统界面字号
 #define BOARD_UI_LARGE_FONT_SIZE 25                        // 大号内容及数值字号
@@ -124,7 +126,7 @@
 
 #define BOARD_READER_MARGIN_DEFAULT {24, 24, 24, 16}  // 默认左、右、上、下边距，像素
 #define BOARD_READER_MARGIN_MIN 0                     // 阅读边距下限，像素
-#define BOARD_READER_MARGIN_MAX 64                    // 阅读边距上限，像素
+#define BOARD_READER_MARGIN_MAX 128                   // 阅读边距上限，像素
 #define BOARD_READER_LINE_SPACING_PERCENT 10          // 自动行距占字体行框的百分比
 #define BOARD_READER_LINE_GAP_MIN 0                   // 手动行距下限，像素
 #define BOARD_READER_LINE_GAP_MAX 48                  // 手动行距上限，像素

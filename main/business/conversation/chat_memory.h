@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <esp_heap_caps.h>
+#include "infra/diagnostics/firmware_memory.h"
 
 // 语音文本快照和分页缓存只使用 PSRAM，不回退占用 Wi-Fi、I2S DMA 和显示刷新所需的内部 RAM。
 template <class T>
@@ -23,7 +24,8 @@ struct ChatAllocator {
         if (n > std::numeric_limits<size_t>::max() / sizeof(T)) {
             throw std::bad_alloc();
         }
-        auto* p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        const size_t bytes = n * sizeof(T);
+        auto* p = FirmwareAllocatePsram(bytes);
         if (!p) {
             throw std::bad_alloc();
         }

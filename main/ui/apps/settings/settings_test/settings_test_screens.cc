@@ -13,6 +13,7 @@
 #include <esp_vfs_fat.h>
 #include "ui/apps/settings/settings_test/settings_test_screens.h"
 #include "assets/lang_cellular.h"
+#include "business/network/network_settings.h"
 #include "assets/lang_config.h"
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "boards/common/board/board.h"
@@ -507,11 +508,13 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
     test_ui.root_scr = scr;
     test_ui.cell_auto = false;
     test_ui.cell_state = SettingsTestCellState::Idle;
-    test_ui.sim_int = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_INT, nullptr);
-    test_ui.sim_ext = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_EXT, nullptr);
+    if (NetworkSettingsSupportsCellular()) {
+        test_ui.sim_int = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_INT, nullptr);
+        test_ui.sim_ext = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_EXT, nullptr);
+        SettingsTestCell_StartAutoSequence();
+    }
     test_ui.wifi = SettingsTest_CreateRow(body, LangString_COMMON_WIFI, SettingsTestWifi_OnRowClicked);
     SettingsTestWifi_ScheduleScan();
-    SettingsTestCell_StartAutoSequence();
     SettingsTestCamera_BuildRow(body);
     LayoutAutoTestRows(body);
     lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);

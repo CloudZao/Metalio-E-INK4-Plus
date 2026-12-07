@@ -415,17 +415,20 @@ void RenderReaderPage() {
         }
         EpdRequestPageTurn(prepared->direction, viewport);
     }
-    EpdSetContentRole(st.reader.content,
-                      !page_images && (BookReaderPrefsAntialias() || BookReaderPrefsBackground() == 3)
-                          ? EpdContentRole::ReaderAntialias
-                          : EpdContentRole::Monochrome);
+    const int background = page_images ? 0 : BookReaderPrefsBackground();
+    auto content_role = BookReaderPrefsAntialias() ? EpdContentRole::UiAntialias : EpdContentRole::UiMonochrome;
+    if (page_images) {
+        content_role = EpdContentRole::Monochrome;
+    } else if (background == 3) {
+        content_role = EpdContentRole::ReaderAntialias;
+    }
+    EpdSetContentRole(st.reader.content, content_role);
     const int64_t t0 = esp_timer_get_time();
 
     const lv_font_t* book_font = BookFont();
     const lv_coord_t max_w = st.reader.viewport_w;
     const auto content_area = ReadContentArea();
     const lv_coord_t content_h = st.reader.viewport_h;
-    const int background = page_images ? 0 : BookReaderPrefsBackground();
     lv_obj_set_style_text_color(st.reader.content, background == 3 ? lv_color_black() : UiColorForeground(), 0);
     const bool background_changed = st.reader.background_image != prepared->background;
     if (background_changed && st.reader.background_layer && lv_obj_is_valid(st.reader.background_layer)) {
@@ -446,7 +449,7 @@ void RenderReaderPage() {
         Book_DisableScroll(slot);
         auto* picture = lv_image_create(slot);
         lv_image_set_src(picture, &image->dsc);
-        EpdSetContentRole(picture, EpdContentRole::ReaderAntialias);
+        EpdSetContentRole(picture, background == 3 ? EpdContentRole::ReaderAntialias : EpdContentRole::UiAntialias);
         lv_obj_clear_flag(picture, LV_OBJ_FLAG_CLICKABLE);
         Book_DisableScroll(picture);
         auto* owner = new std::shared_ptr<RasterImage>(prepared->background);
@@ -456,7 +459,6 @@ void RenderReaderPage() {
             LV_EVENT_DELETE, owner);
     }
     st.reader.background_mode = background;
-    st.reader.background_dark = prepared->dark;
     const int spacing_percent = st.reader.session->LineSpacingPercent();
     const lv_coord_t para_gap = st.reader.session->ParaGap();
 
@@ -538,9 +540,7 @@ void RenderReaderPage() {
                 },
                 LV_EVENT_DELETE, nullptr);
         }
-        EpdSetContentRole(st.reader.text_raster_image, BookReaderPrefsAntialias() || background == 3
-                                                           ? EpdContentRole::ReaderAntialias
-                                                           : EpdContentRole::Monochrome);
+        EpdSetContentRole(st.reader.text_raster_image, content_role);
 
         size_t image_index = 0;
         for (const auto& item : page->items) {

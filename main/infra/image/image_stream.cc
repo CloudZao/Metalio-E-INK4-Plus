@@ -71,8 +71,7 @@ static uint8_t* AllocPs(size_t n) {
     uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (p == nullptr) {
         std::lock_guard<std::mutex> lock(firmware_internal_budget_mutex);
-        if (n <= SIZE_MAX - kFirmwareInternalFloorBytes &&
-            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= kFirmwareInternalFloorBytes + n) {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= n) {
             p = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_8BIT));
         }
     }
@@ -186,7 +185,7 @@ static UINT JpegOutFunc(JDEC* jd, void* bitmap, JRECT* rect) {
 
 static bool DecodeJpegInput(ImageStreamJpegCtx& ctx, int max_w, int max_h, RasterImage& out) {
     constexpr size_t kPool = 32768;
-    constexpr size_t kMemoryReserve = 2 * 1024 * 1024;  // 文件解码保留的 PSRAM
+    constexpr size_t kMemoryReserve = kFirmwarePsramReserveBytes;  // 文件解码保留的 PSRAM
     constexpr size_t kOutputLimit = 8 * 1024 * 1024;    // 文件解码的工作区与结果上限
     if (ctx.file && heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < kMemoryReserve + kPool) {
         if (ctx.error) {
@@ -611,6 +610,7 @@ static bool DecodePngRows(ImageStreamPngReadFn read, ImageStreamPngSkipFn skip, 
         *error = ImageDecodeError::kInvalidData;
     }
     const bool original_size = max_w == 0 && max_h == 0;
+    FirmwareMemoryDemand demand(kPngWorkspaceBytes);
     std::vector<uint8_t>().swap(out.pixels);
     ImageStreamPngStream s{};
     s.alpha = alpha;
@@ -636,10 +636,14 @@ static bool DecodePngRows(ImageStreamPngReadFn read, ImageStreamPngSkipFn skip, 
         }
     }
     ImageStreamPngLock lock{mutex};
-    std::unique_ptr<ImageStreamPngWorkspace, decltype(&heap_caps_free)> work(
-        static_cast<ImageStreamPngWorkspace*>(
-            heap_caps_aligned_calloc(16, 1, kPngWorkspaceBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
-        heap_caps_free);
+    std::unique_ptr<ImageStreamPngWorkspace, decltype(&heap_caps_free)> work(nullptr, heap_caps_free);
+    {
+        std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
+        if (FirmwarePsramCanAllocate(kPngWorkspaceBytes)) {
+            work.reset(static_cast<ImageStreamPngWorkspace*>(
+                heap_caps_aligned_calloc(16, 1, kPngWorkspaceBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+        }
+    }
     if (!work || PngCancelled(s)) {
         if (error) {
             *error = PngCancelled(s) ? ImageDecodeError::kCancelled : ImageDecodeError::kNoMemory;
@@ -757,6 +761,33 @@ static bool DecodePngRows(ImageStreamPngReadFn read, ImageStreamPngSkipFn skip, 
                 break;
             }
             s.row_bytes = static_cast<int>(row_bytes);
+            int dst_w = 0;
+            int dst_h = 0;
+            FitImageSize(static_cast<int>(s.width), static_cast<int>(s.height),
+                         original_size ? static_cast<int>(s.width) : max_w,
+                         original_size ? static_cast<int>(s.height) : max_h, &dst_w, &dst_h);
+            const size_t output_bytes = size_t(dst_w) * dst_h;
+            const bool size_rejected = dst_w <= 0 || dst_h <= 0 || dst_w > UINT16_MAX || dst_h > UINT16_MAX ||
+                                       (!original_size && output_bytes > kMaxPngOutput);
+            const size_t row_storage_bytes = row_bytes * 2 + 1;
+            const size_t planes = alpha ? 2 : 1;
+            if (size_rejected || output_bytes > (SIZE_MAX - row_storage_bytes) / planes) {
+                if (error) {
+                    *error = ImageDecodeError::kUnsupported;
+                }
+                ok = false;
+                break;
+            }
+            const size_t needed = row_storage_bytes + output_bytes * planes;
+            FirmwareMemoryDemand pixels_demand(needed);
+            std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
+            if (!FirmwarePsramCanAllocate(needed)) {
+                if (error) {
+                    *error = ImageDecodeError::kNoMemory;
+                }
+                ok = false;
+                break;
+            }
             row_buffer.reset(
                 static_cast<uint8_t*>(heap_caps_malloc(row_bytes * 2 + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
             if (!row_buffer) {
@@ -770,18 +801,10 @@ static bool DecodePngRows(ImageStreamPngReadFn read, ImageStreamPngSkipFn skip, 
             s.cur = row_buffer.get() + row_bytes;
             std::memset(s.prev, 0, row_bytes);
 
-            int dst_w = 0;
-            int dst_h = 0;
-            FitImageSize(static_cast<int>(s.width), static_cast<int>(s.height),
-                         original_size ? static_cast<int>(s.width) : max_w,
-                         original_size ? static_cast<int>(s.height) : max_h, &dst_w, &dst_h);
-            const size_t output_bytes = size_t(dst_w) * dst_h;
-            const bool size_rejected = dst_w <= 0 || dst_h <= 0 || dst_w > UINT16_MAX || dst_h > UINT16_MAX ||
-                                       (!original_size && output_bytes > kMaxPngOutput);
-            if (size_rejected || !AllocRasterL8(out, dst_w, dst_h) ||
+            if (!AllocRasterL8(out, dst_w, dst_h) ||
                 (output_bytes > 4096 && !esp_ptr_external_ram(out.pixels.data()))) {
                 if (error) {
-                    *error = size_rejected ? ImageDecodeError::kUnsupported : ImageDecodeError::kNoMemory;
+                    *error = ImageDecodeError::kNoMemory;
                 }
                 ESP_LOGW(TAG, "decode=stream png output reject %dx%d bytes=%u", dst_w, dst_h, unsigned(output_bytes));
                 ok = false;
@@ -815,6 +838,16 @@ static bool DecodePngRows(ImageStreamPngReadFn read, ImageStreamPngSkipFn skip, 
                 break;
             }
             if (alpha && got_ihdr) {
+                FirmwareMemoryDemand alpha_demand(out.pixels.size());
+                std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
+                if (alpha->capacity() < out.pixels.size() &&
+                    !FirmwarePsramCanAllocate(out.pixels.size())) {
+                    if (error) {
+                        *error = ImageDecodeError::kNoMemory;
+                    }
+                    ok = false;
+                    break;
+                }
                 alpha->assign(out.pixels.size(), 255);
             }
             if (s.color_type == 0 || s.color_type == 2) {

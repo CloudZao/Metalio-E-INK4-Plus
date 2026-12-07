@@ -34,8 +34,8 @@ static bool DisplaySetup_OnTouchVirtualKeyEvent(const char* name, TouchVkEvent e
 }
 
 Display* DisplaySetup_Create(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t panel_io,
-                             esp_lcd_touch_handle_t touch) {
-    Display* display = new LVAdapterDisplay(panel, panel_io, touch, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+                             esp_lcd_touch_handle_t touch, bool cellular_hardware) {
+    Display* display = new LVAdapterDisplay(panel, panel_io, touch, DISPLAY_WIDTH, DISPLAY_HEIGHT, cellular_hardware);
 
     if (touch == nullptr) {
         return display;

@@ -36,7 +36,7 @@ public:
     }
 
     /** @brief 初始化 LVGL、资源及字库，建立启动界面。 */
-    bool Init();
+    bool Init(bool cellular_hardware);
 
     /** @brief 在 UI 上下文轮询输入、后台完成结果和 LVGL 定时器。 */
     void Tick();

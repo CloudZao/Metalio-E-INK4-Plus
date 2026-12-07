@@ -23,7 +23,8 @@ class WifiStation {
 public:
     static WifiStation& GetInstance();
     void AddAuth(const std::string &&ssid, const std::string &&password);
-    void Start();
+    /** @brief 启动 Wi-Fi；驱动初始化失败时释放 STA 网口并返回原始错误码。 */
+    esp_err_t Start();
     void Stop();
     /** @brief 设置并保存 Wi-Fi 用户开关；关闭后禁止后台自动恢复，保存失败时不切换 */
     esp_err_t SetUserEnabled(bool enabled);

@@ -49,6 +49,9 @@ using NetworkEventCallback = std::function<void(NetworkEvent event, const std::s
 
 /** @brief 创建所选板型实例，所有权交给板级单例。 */
 void* create_board();
+
+/** @brief 启动阶段登记存储配置装配入口，板级挂载后、创建显示前执行。 */
+void BoardConfigurePreferences(void (*load)());
 class AudioCodec;
 class Display;
 class Board {
@@ -57,6 +60,9 @@ private:
     Board& operator=(const Board&) = delete;  // 禁用赋值操作
 
 protected:
+    /** @brief 存储就绪后加载配置和应用偏好，不创建第二个板级实例。 */
+    void LoadPreferences();
+
     Board();
     std::string GenerateUuid();
 
@@ -179,6 +185,16 @@ public:
     /** @brief 直接切换持续振动，绕过按键反馈开关；无马达板型不执行操作 */
     virtual void SetVibration(bool on) {
         (void)on;
+    }
+
+    /**
+     * @brief 切换功放输入到蜂窝通话音频或恢复默认音频
+     * @param cellular true 选择蜂窝通话，false 恢复默认音频
+     * @return 成功返回 ESP_OK，无对应通路返回 ESP_ERR_NOT_SUPPORTED，其他失败返回对应错误码
+     */
+    virtual esp_err_t SetCellularVoiceRoute(bool cellular) {
+        (void)cellular;
+        return ESP_ERR_NOT_SUPPORTED;
     }
 
     /** @brief 按当前触摸芯片约定进入休眠，不支持时返回错误。 */

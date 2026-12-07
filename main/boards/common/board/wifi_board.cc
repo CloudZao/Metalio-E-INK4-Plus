@@ -54,24 +54,25 @@ static bool SoftApOwnsRadio() {
 }
 
 // STA 关/未起时拉起；已连上则 no-op
-static void EnsureWifiRadioUp(WifiStation& wifi) {
+static bool EnsureWifiRadioUp(WifiStation& wifi) {
     if (WifiRadio::GetInstance().IsStationSetupActive()) {
-        return;
+        return false;
     }
     if (!wifi.IsUserEnabled() || wifi.IsConnected() || SoftApOwnsRadio()) {
-        return;
+        return wifi.IsConnected();
     }
     if (wifi.IsLpPaused()) {
         power_hw_main_rail_set(true);
         if (wifi.ResumeFromLp() != ESP_OK) {
-            wifi.Start();
+            return wifi.Start() == ESP_OK;
         }
-        return;
+        return true;
     }
     wifi_mode_t mode = WIFI_MODE_NULL;
     if (esp_wifi_get_mode(&mode) != ESP_OK) {
-        wifi.Start();
+        return wifi.Start() == ESP_OK;
     }
+    return true;
 }
 
 // 落墨中推迟起射频；timeout_ms 为最长等待，仍忙则 false
@@ -179,7 +180,9 @@ void WifiBoard::StartNetwork() {
     if (!wifi_station.IsUserEnabled()) {
         return;
     }
-    wifi_station.Start();
+    if (wifi_station.Start() != ESP_OK) {
+        return;
+    }
 
     // 永不保网仍仅等待 30 秒启动联网，超时后保留后台连接。
     const int grace_sec = PowerPolicy::GetInstance().GetNetGraceSec();
@@ -250,7 +253,9 @@ bool WifiBoard::EnsureNetworkReady(int timeout_ms) {
         return false;
     }
 
-    EnsureWifiRadioUp(wifi);
+    if (!EnsureWifiRadioUp(wifi)) {
+        return false;
+    }
     if (wifi.IsConnected()) {
         return true;
     }
@@ -362,7 +367,9 @@ void WifiBoard::RefreshNetworkWaitDeadline(int timeout_ms) {
         ESP_LOGW(TAG, "RefreshNetworkWaitDeadline: defer radio (panel busy)");
         return;
     }
-    EnsureWifiRadioUp(wifi);
+    if (!EnsureWifiRadioUp(wifi)) {
+        return;
+    }
     const int64_t dl = esp_timer_get_time() + static_cast<int64_t>(timeout_ms) * 1000LL;
     BumpEnsureDeadlineUs(dl);
     ESP_LOGI(TAG, "RefreshNetworkWaitDeadline +%d ms deadline_us=%" PRId64, timeout_ms, dl);

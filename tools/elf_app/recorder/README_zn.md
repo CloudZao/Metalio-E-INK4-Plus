@@ -16,6 +16,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/recorder
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/recorder -Target esp32s3
 ```
 
 输出 `recorder.elf`，手动安装时使用交付文件名 `录音机.elf`，与匹配的 `manifest.json` 放在 `metalio/e-ink/apps/录音机/`。重建后同步清单大小与 SHA256，或通过应用商店发布。先升级支持 `XZ_APP_CAP_RECORDING` 与 WAV 播放的固件；旧固件能力不足时入口返回 `XZ_APP_ERR_UNSUPPORTED`。

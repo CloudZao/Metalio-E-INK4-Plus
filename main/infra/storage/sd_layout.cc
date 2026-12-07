@@ -15,6 +15,7 @@ static const SdLayoutDirectory kSdDirectories[] = {
     {SD_APP_ROOT, SD_VENDOR_ROOT},
     {SD_PATH_SETTINGS, SD_APP_ROOT},
     {SD_PATH_SYSTEM, SD_PATH_SETTINGS},
+    {SD_PATH_TELEPHONY, SD_PATH_SYSTEM},
     {SD_PATH_LOGS, SD_PATH_SYSTEM},
     {SD_PATH_BOOK_STATE, SD_PATH_SETTINGS},
     {SD_PATH_APP_STATE, SD_PATH_SETTINGS},
@@ -36,11 +37,19 @@ static const SdLayoutDirectory kSdDirectories[] = {
     {SD_PATH_WALLPAPER_TEMP, SD_PATH_WALLPAPER_APP_TEMP},
     {SD_PATH_WALLPAPER_META, SD_PATH_WALLPAPER_APP_TEMP},
     {SD_PATH_WALLPAPER_BACKUP, SD_PATH_WALLPAPER_TEMP},
-    {SD_PATH_TRANSFER_TEMP, SD_PATH_TEMP},
-    {SD_PATH_TRANSFER_WORK, SD_PATH_TRANSFER_TEMP},
     {SD_PATH_APP_STORE_TEMP, SD_PATH_TEMP},
     {SD_PATH_IMAGE_WORK, SD_PATH_TEMP},
 };
+
+static const char* SdWorkDirectory(SdWorkArea area) {
+    switch (area) {
+        case SdWorkArea::Wallpaper:
+            return SD_PATH_WALLPAPER_TEMP;
+        case SdWorkArea::Image:
+            return SD_PATH_IMAGE_WORK;
+    }
+    return nullptr;
+}
 
 int SdEnsureDirectory(const char* path) {
     if (path) {
@@ -146,20 +155,6 @@ int SdEnsureUploadReadme(void) {
     const int zh_ok = SdWriteTextIfAbsent(SD_PATH_UPLOAD_README_ZH, zh, strlen(zh));
     const int en_ok = SdWriteTextIfAbsent(SD_PATH_UPLOAD_README_EN, en, strlen(en));
     return (zh_ok && en_ok) ? 1 : 0;
-}
-
-const char* SdWorkDirectory(SdWorkArea area) {
-    switch (area) {
-        case SdWorkArea::Transfer:
-            return SD_PATH_TRANSFER_WORK;
-        case SdWorkArea::Books:
-            return SD_PATH_BOOK_WORK;
-        case SdWorkArea::Wallpaper:
-            return SD_PATH_WALLPAPER_TEMP;
-        case SdWorkArea::Image:
-            return SD_PATH_IMAGE_WORK;
-    }
-    return nullptr;
 }
 
 int SdCreateWorkFile(SdWorkArea area, const char* prefix, char* path, size_t capacity) {

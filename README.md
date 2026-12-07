@@ -81,10 +81,11 @@ Product data lives under SD `metalio/e-ink/`. Cloud APIs use **ink-screen** push
 
 ### 2.3 Local multimodal features
 
+- **4G calls**: domestic cellular 397 and 470 devices support external-SIM dialing, contacts and outgoing call history. See [device use](docs/device-guide.md#4g-calls) for requirements and limits.
 - **Daily checklist**: cloud sync + local cache (also shown on classic standby)
 - **Wallpaper**: SD gallery; standby and power-off can each use a fullscreen wallpaper or a transparent wallpaper over the current screen
 - **Transfer**: cloud push of books, wallpapers, fonts to SD
-- **Quick controls**: swipe down in non-scrolling areas on any page for Wi-Fi on the left and vertical brightness and warm-light ratio sliders on the right. Swipe up outside the sliders or tap outside the panel to close it. Disabled during OTA upgrades and standby (11.6).
+- **Quick controls**: swipe down in non-scrolling areas on any page for the active Wi-Fi or 4G switch on the left and vertical brightness and warm-light ratio sliders on the right. Swipe up outside the sliders or tap outside the panel to close it. Disabled during OTA upgrades and standby (11.6).
 - **Sensors**: SC7A20H accel; PCF8563 RTC; BQ27220 gauge
 
 ### 2.4 Connectivity
@@ -191,6 +192,8 @@ flowchart LR
 
 ## 6. Network architecture
 
+On first boot, the device detects and saves whether a 4G module is present. Later boots use the saved hardware type. Wi-Fi devices hide 4G and SIM controls. Detection does not require a SIM card or network registration.
+
 Metalio E-Ink4-Plus is built around **ESP32-S31** with on-chip Wi-Fi:
 
 ```mermaid
@@ -209,7 +212,7 @@ flowchart TB
 | **BT audio** | Codec / speaker / headset | UART AT + I2S | Three modes (12.1) |
 | **TPS65185** | Panel PMIC | I2C via TCA control pins | VCOM / power-up / PWR_GOOD |
 
-> Select Wi-Fi or 4G under **Settings → Wi-Fi → Network settings**. In 4G mode, switching between the internal and external SIM takes effect after modem communication is restored and the device restarts.
+> Use the switch in **Settings → Wi-Fi** for Wi-Fi, or open **Settings → Cellular network** for the 4G switch, SIM selection and network information. Enabling the other network first asks for confirmation. Confirming switches the connection mode and restarts the device; canceling keeps the current network. In 4G mode, its switch directly controls the cellular radio. Switching SIM cards takes effect after modem communication is restored and the device restarts.
 
 Keys & gestures: enable or disable horizontal swipe recognition and assign short and long key presses under Settings → Keys & gestures. Swipe right for the default previous-page action and left for the default next-page action, independently of custom key assignments. Configuration is stored on SD. See [Keys & gestures](docs/key-bindings.md) for details.
 
@@ -380,12 +383,12 @@ Approx. `MetalioEInk4PlusBoard` constructor sequence:
 
 ```mermaid
 flowchart TD
-    s1["1. EpdPanel_Init<br/>I2C + TCA + TPS65185 + EPDiy"] --> s2["2. ChargerControl_Init<br/>BQ27220 + CX25601N"]
-    s2 --> s3["3. Frontlight Init + NVS restore"]
+    s1["1. EpdPanel_Init<br/>I2C + TCA + TPS65185 + EPDiy"] --> s2["2. SD + JSON/NVS settings -> Network init"]
+    s2 --> s3["3. Touch firmware -> Gauge/charger -> Frontlight"]
     s3 --> s4["4. RTC -> Accel -> FT6336U touch"]
-    s4 --> s5["5. Display create"]
-    s5 --> s6["6. Vibe -> SD -> Keys -> BT audio mode 1"]
-    s6 --> s7["7. System monitor + PowerPolicy::Init"]
+    s4 --> s5["5. Display create -> Vibration"]
+    s5 --> s6["6. Wi-Fi configuration sync -> Keys"]
+    s6 --> s7["7. System monitor + PowerPolicy -> Bluetooth audio"]
 ```
 
 ### 9.4 Tree (excerpt)
@@ -553,7 +556,7 @@ VCOM factory programming supports scanner input, persistent ble_chip storage and
 
 Swiping down in an area without an actual vertical scroll range opens the quick panel, including scroll-enabled containers whose content fits within the viewport. Lists with vertical overflow retain their own gestures, including at the top and bottom. The panel includes the top status bar. Swipe up outside the sliders, tap outside the panel, or press Back or Home to close it while keeping the current page. OTA upgrades and standby dismiss and block the panel. Opening and closing it requests a GC16 full refresh, which produces a visible flash.
 
-In Wi-Fi mode, turning Wi-Fi off stops scanning, connections and wireless file transfer, and blocks automatic reconnection and standby restoration. Tap again to enable it. The switch state is saved across reboots without removing saved credentials. In 4G mode, the panel shows Wi-Fi as off and cannot enable it; Wi-Fi mode uses the saved switch state. Internet services over 4G do not depend on the saved Wi-Fi switch state, and missing weather data can also be fetched over 4G. Wi-Fi scans, connections and local transfers distinguish 4G mode and a disabled Wi-Fi switch from a driver initialization failure. When Wi-Fi is manually disabled, a toast also asks users to enable it before retrying.
+In Wi-Fi mode, turning Wi-Fi off stops scanning, connections and wireless file transfer, and blocks automatic reconnection and standby restoration. Tap again to enable it. The switch state is saved across reboots without removing saved credentials. In 4G mode, the panel provides a 4G switch. Turning it off stops cellular networking and disables the radio while retaining the shared Bluetooth and amplifier power supply. Turning it on reconnects. The saved off state is honored after wake and reboot; Wi-Fi mode retains its separate saved switch state. Internet services over 4G do not depend on the saved Wi-Fi switch state, and missing weather data can also be fetched over 4G. Wi-Fi scans, connections and local transfers distinguish 4G mode and a disabled Wi-Fi switch from a driver initialization failure. When Wi-Fi is manually disabled, a toast also asks users to enable it before retrying.
 
 ### 11.7 SD layout
 

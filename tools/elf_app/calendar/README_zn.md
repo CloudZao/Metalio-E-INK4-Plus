@@ -16,7 +16,7 @@
 
 ## 兼容性与限制
 
-内容区至少 600×1000。无农历、节日、提醒或后台日历同步；缺失系统日期不是有效的今天。
+内容区至少 480×720。无农历、节日、提醒或后台日历同步；缺失系统日期不是有效的今天。
 
 [calendar.c](calendar.c) · [公共接口与生命周期](../README_zn.md#5-能力接口)
 
@@ -26,6 +26,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/calendar -Target esp32s31 -OutputDirectory ./tools/elf_app/calendar/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/calendar -Target esp32s3 -OutputDirectory ./tools/elf_app/calendar/build/397
 ```
 
 输出为本应用目录下的 `build/470/calendar.elf`。环境、安装清单和发布要求见[公共说明](../README_zn.md#8-发布与设备操作)。

@@ -31,8 +31,9 @@ struct WorkBuddyHistoryAllocator : ChatAllocator<T> {
         if (n > available / sizeof(T)) {
             throw std::bad_alloc();
         }
-        const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         const size_t reserve = WorkBuddyHistoryReserveBytes();
+        FirmwareMemoryDemand demand(n * sizeof(T) + reserve - kFirmwarePsramReserveBytes);
+        const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (free < reserve || n > (free - reserve) / sizeof(T)) {
             throw std::bad_alloc();
         }

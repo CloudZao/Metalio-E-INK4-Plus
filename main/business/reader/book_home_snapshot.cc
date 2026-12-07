@@ -25,7 +25,6 @@ static constexpr const char* kKeyRec[kBookHomeSnapshotRecentMax] = {"rec0", "rec
 static constexpr const char* kKeyHsSec = "hs_sec";
 static constexpr const char* kKeyHsFin = "hs_fin";
 static constexpr const char* kKeyHsOk = "hs_ok";
-static constexpr size_t kMaxRelLen = 200;  // 单条相对路径上限，避免撑爆 NVS 字符串
 
 struct BookHomeSnapshotDayRecord {
     uint32_t date = 0, seconds = 0;
@@ -38,7 +37,7 @@ static bool s_agg_dirty = false;     // 内存统计已增量更新，首次加�
 static std::string s_recent_rel[kBookHomeSnapshotRecentMax];
 static BookHomeSnapshotAggregateStats s_agg;
 
-static std::array<BookHomeSnapshotDayRecord, 14> s_days{};
+static std::array<BookHomeSnapshotDayRecord, kBookHomeSnapshotDayCount> s_days{};
 static uint32_t s_undated_seconds = 0;
 static std::atomic<bool> s_persist_days_pending{false};
 static std::atomic<bool> s_persist_recent_pending{false};
@@ -67,39 +66,6 @@ static const char* BooksRoot() {
     return kDefaultBooksDir;
 }
 
-static bool IsSafeRelPath(const char* rel) {
-    if (rel == nullptr || rel[0] == '\0') {
-        return false;
-    }
-    const size_t n = std::strlen(rel);
-    if (n == 0 || n > kMaxRelLen) {
-        return false;
-    }
-    if (rel[0] == '/' || rel[0] == '\\') {
-        return false;
-    }
-    size_t seg_start = 0;
-    for (size_t i = 0; i <= n; ++i) {
-        if (i < n && (rel[i] == '\\' || rel[i] == ':')) {
-            return false;
-        }
-        if (i == n || rel[i] == '/') {
-            const size_t seg_len = i - seg_start;
-            if (seg_len == 0) {
-                return false;
-            }
-            if (seg_len == 1 && rel[seg_start] == '.') {
-                return false;
-            }
-            if (seg_len == 2 && rel[seg_start] == '.' && rel[seg_start + 1] == '.') {
-                return false;
-            }
-            seg_start = i + 1;
-        }
-    }
-    return true;
-}
-
 static const char* AbsToRel(const char* abs) {
     if (abs == nullptr || abs[0] == '\0') {
         return nullptr;
@@ -116,14 +82,14 @@ static const char* AbsToRel(const char* abs) {
         return nullptr;
     }
     const char* rel = abs + root_len + 1;
-    if (!IsSafeRelPath(rel)) {
+    if (!SdIsValidRelativePath(rel, kBookHomeSnapshotRecentPathMaxBytes)) {
         return nullptr;
     }
     return rel;
 }
 
 static std::string RelToAbs(const std::string& rel) {
-    if (!IsSafeRelPath(rel.c_str())) {
+    if (!SdIsValidRelativePath(rel.c_str(), kBookHomeSnapshotRecentPathMaxBytes)) {
         return {};
     }
     std::string abs = BooksRoot();
@@ -305,7 +271,7 @@ static void HydrateLocked() {
         for (size_t i = 0; i < kBookHomeSnapshotRecentMax; ++i) {
             s_recent_rel[i].clear();
             const std::string v = settings.GetString(kKeyRec[i], "");
-            if (IsSafeRelPath(v.c_str())) {
+            if (SdIsValidRelativePath(v.c_str(), kBookHomeSnapshotRecentPathMaxBytes)) {
                 s_recent_rel[i] = v;
             }
         }

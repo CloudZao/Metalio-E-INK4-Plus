@@ -24,9 +24,12 @@ def read_catalog(source: Path, macro: str, columns: int) -> list[tuple[str, ...]
 
 
 def web_strings(source: Path) -> dict[str, tuple[str, str]]:
+    entries = read_catalog(source, "LANG_WEB_STRING_LIST", 2)
+    entries.extend(entry for entry in read_catalog(source, "LANG_STRING_LIST", 2)
+                   if entry[0] in ("TRANSFER_WAITING", "TRANSFER_CANCELLING"))
     return {
         "@@" + name + "@@": (ast.literal_eval(zh), ast.literal_eval(en))
-        for name, zh, en in read_catalog(source, "LANG_WEB_STRING_LIST", 2)
+        for name, zh, en in entries
     }
 
 

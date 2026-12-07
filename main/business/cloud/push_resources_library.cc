@@ -1,5 +1,3 @@
-#include <cstdio>
-#include <cstring>
 #include <memory>
 #include <new>
 #include <esp_log.h>
@@ -14,7 +12,6 @@
 #include "business/cloud/push_resources_parse.h"
 #include "business/cloud/push_resources_priv.h"
 #include "business/cloud/wallpaper_cloud_library.h"
-#include "business/reader/book_library.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/network/http/api_http.h"
 #include "infra/network/http/http_download_file.h"
@@ -74,11 +71,11 @@ bool DownloadFont(const CloudPushResource& item, std::string& err_out, CloudDown
 }
 
 bool DownloadPushResource(const CloudPushResource& item, std::string& err_out, CloudDownloadProgressFn on_progress,
-                          void* progress_user, DownloadGate* gate, const char* cover_path, const char* save_path,
+                          void* progress_user, DownloadGate* gate, const char* save_path,
                           bool overwrite) {
     err_out.clear();
     if (item.type == PushResourceType::kBook) {
-        return DownloadCloudBook(ToBookTask(item), err_out, on_progress, progress_user, gate, cover_path, save_path,
+        return DownloadCloudBook(ToBookTask(item), err_out, on_progress, progress_user, gate, save_path,
                                  overwrite);
     }
     if (item.type == PushResourceType::kBadge) {
@@ -92,7 +89,7 @@ bool DownloadPushResource(const CloudPushResource& item, std::string& err_out, C
     return false;
 }
 
-bool DeletePushResourceRemote(const CloudPushResource& item, std::string& err_out, DownloadGate* gate) try {
+bool AckPushResourceDownloaded(const CloudPushResource& item, std::string& err_out, DownloadGate* gate) try {
     err_out.clear();
     if (gate && gate->IsCancelled()) {
         err_out = LangString_CLOUD_CANCELLED;
@@ -128,7 +125,7 @@ bool DeletePushResourceRemote(const CloudPushResource& item, std::string& err_ou
 
     cJSON* root = cJSON_CreateObject();
     if (root == nullptr) {
-        ESP_LOGE(kPushResourcesTag, "push delete failed stage=create_json");
+        ESP_LOGE(kPushResourcesTag, "operation=acknowledge_resource stage=create_json result=failed");
         err_out = LangString_CLOUD_JSON_CREATE_FAIL;
         return false;
     }
@@ -136,7 +133,7 @@ bool DeletePushResourceRemote(const CloudPushResource& item, std::string& err_ou
     std::unique_ptr<char, decltype(&cJSON_free)> printed(valid ? cJSON_PrintUnformatted(root) : nullptr, cJSON_free);
     cJSON_Delete(root);
     if (!printed) {
-        ESP_LOGE(kPushResourcesTag, "push delete failed stage=serialize_json");
+        ESP_LOGE(kPushResourcesTag, "operation=acknowledge_resource stage=serialize_json result=failed");
         err_out = LangString_CLOUD_JSON_SERIALIZE_FAIL;
         return false;
     }
@@ -144,7 +141,7 @@ bool DeletePushResourceRemote(const CloudPushResource& item, std::string& err_ou
 
     const std::string url = ApiPushResourcesUrl();
     if (url.empty()) {
-        ESP_LOGI(kPushResourcesTag, "skip push delete: cloud endpoints blank");
+        ESP_LOGI(kPushResourcesTag, "operation=acknowledge_resource result=skipped reason=endpoints_blank");
         return true;
     }
     http->SetTimeout(kPushResourcesHttpTimeoutMs);
@@ -179,10 +176,10 @@ bool DeletePushResourceRemote(const CloudPushResource& item, std::string& err_ou
         }
     }
 
-    ESP_LOGI(kPushResourcesTag, "operation=delete_remote_resource result=success type=%u", unsigned(item.type));
+    ESP_LOGI(kPushResourcesTag, "operation=acknowledge_resource result=success type=%u", unsigned(item.type));
     return true;
 } catch (const std::bad_alloc&) {
     err_out.clear();
-    ESP_LOGE(kPushResourcesTag, "push delete failed stage=allocate");
+    ESP_LOGE(kPushResourcesTag, "operation=acknowledge_resource stage=allocate result=no_memory");
     return false;
 }

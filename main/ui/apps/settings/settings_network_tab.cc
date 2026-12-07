@@ -1,7 +1,5 @@
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
-#include <string>
 #include <utility>
 #include <esp_timer.h>
 #include <wifi_station.h>
@@ -18,34 +16,27 @@
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
-#include "ui/common/widgets/screen_text.h"
-#include "ui/common/drawing/font/ui_fonts.h"
-#include "ui/common/drawing/ui_theme.h"
-#include "ui/common/runtime/screen_common_nav.h"
 
 static constexpr int kSimSlotExternal = 0;
 static constexpr int kSimSlotInternal = 1;
 
-struct SettingsNetworkTabNetworkUi {
+struct SettingsNetworkTabUi {
     lv_obj_t* root_scr = nullptr;
-    lv_obj_t* wifi_btn = nullptr;
-    lv_obj_t* cell_btn = nullptr;
-    lv_obj_t* wifi_cfg_box = nullptr;
-    lv_obj_t* wifi_power_btn = nullptr;  // 与快捷面板共用的 Wi-Fi 开关
-    int wifi_power_state = -1;           // 已绘制的任务状态、网络模式与开关状态组合
-    lv_obj_t* sim_box = nullptr;
+    lv_obj_t* power_btn = nullptr;  // 与快捷面板共用的当前页面网络开关
+    bool cellular_page = false;          // 当前页面为蜂窝网络设置
+    int power_state = -1;           // 已绘制的任务状态、网络模式与开关状态组合
     lv_obj_t* sim_ext_btn = nullptr;
     lv_obj_t* sim_int_btn = nullptr;
     lv_obj_t* overlay = nullptr;
     lv_obj_t* overlay_msg = nullptr;
 };
 
-static SettingsNetworkTabNetworkUi s_ui;
+static SettingsNetworkTabUi s_ui;
 static UiPageLifecycle s_page;
 static NetworkSettingsRequest s_request;
 static NetworkSettingsProgress s_shown_progress = NetworkSettingsProgress::Queued;
 static int s_shown_countdown = -1;
-static uint32_t s_wifi_update_ms = 0;
+static uint32_t s_power_update_ms = 0;
 
 static UiModal s_window_modal;
 
@@ -89,17 +80,13 @@ static void OpenOverlay(const char* msg) {
 
     lv_obj_t* card = lv_obj_create(mask);
     lv_obj_remove_style_all(card);
+    ScreenStyleDialogCard(card, UiSx(20));
     lv_obj_set_size(card, LV_HOR_RES - UiSx(80), LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(card, UiSy(96), 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_center(card);
-    lv_obj_set_style_bg_color(card, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(card, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(card, 2, 0);
     lv_obj_set_style_radius(card, 12, 0);
-    lv_obj_set_style_pad_all(card, UiSx(20), 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t* lbl = lv_label_create(card);
@@ -107,8 +94,6 @@ static void OpenOverlay(const char* msg) {
     lv_label_set_text(lbl, msg != nullptr ? msg : "");
     lv_obj_set_width(lbl, LV_PCT(100));
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(lbl, UiFont(), 0);
-    lv_obj_set_style_text_color(lbl, UiColorForeground(), 0);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
 }
 
@@ -128,90 +113,86 @@ static void RefreshSimUi() {
     SettingsSetListRowCurrent(s_ui.sim_int_btn, !ext);
 }
 
-static void SetSimSectionVisible(bool visible) {
-    if (s_ui.sim_box == nullptr) {
+static void RefreshNetworkPower(lv_timer_t* /*timer*/) {
+    if (!s_ui.power_btn) {
         return;
     }
-    if (visible) {
-        lv_obj_clear_flag(s_ui.sim_box, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_ui.sim_box, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-static void SetWifiConfigSectionVisible(bool visible) {
-    if (s_ui.wifi_cfg_box == nullptr) {
+    const auto phase = s_ui.cellular_page ? NetworkCellularGetSwitchState() : NetworkWifiGetSwitchState();
+    const bool changing_mode = NetworkSettingsBusy() && s_request->operation == NetworkSettingsOperation::SwitchNetwork;
+    const bool cellular = changing_mode ? s_request->target_type == NetworkType::CELLULAR : IsCellNetwork();
+    const bool selected = s_ui.cellular_page == cellular;
+    const bool enabled = selected && (changing_mode || (s_ui.cellular_page ? NetworkCellularIsEnabled()
+                                                                         : WifiStation::GetInstance().IsUserEnabled()));
+    const bool busy = phase == NetworkWifiSwitchState::kSwitching || NetworkSettingsBusy();
+    const int state = static_cast<int>(phase) * 8 + selected * 4 + enabled * 2 + busy;
+    if (state == s_ui.power_state) {
         return;
     }
-    if (visible) {
-        lv_obj_clear_flag(s_ui.wifi_cfg_box, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_ui.wifi_cfg_box, LV_OBJ_FLAG_HIDDEN);
+    s_ui.power_state = state;
+    lv_obj_set_state(s_ui.power_btn, LV_STATE_CHECKED, enabled);
+    lv_obj_set_state(s_ui.power_btn, LV_STATE_DISABLED, busy);
+    for (auto* button : {s_ui.sim_ext_btn, s_ui.sim_int_btn}) {
+        if (button) {
+            lv_obj_set_state(button, LV_STATE_DISABLED, busy || !enabled);
+        }
     }
-}
-
-static void RefreshWifiPower(lv_timer_t* /*timer*/) {
-    if (!s_ui.wifi_power_btn) {
-        return;
+    if (phase == NetworkWifiSwitchState::kFailed) {
+        ScreenShowToast(LangString_QUICK_FAILED);
     }
-    const auto phase = NetworkWifiGetSwitchState();
-    const bool available = !IsCellNetwork();
-    const bool enabled = available && WifiStation::GetInstance().IsUserEnabled();
-    const int state = static_cast<int>(phase) * 4 + available * 2 + enabled;
-    if (state == s_ui.wifi_power_state) {
-        return;
-    }
-    s_ui.wifi_power_state = state;
-    const bool switching = phase == NetworkWifiSwitchState::kSwitching || !available;
-    lv_obj_set_state(s_ui.wifi_power_btn, LV_STATE_CHECKED, enabled);
-    lv_obj_set_state(s_ui.wifi_power_btn, LV_STATE_DISABLED, switching);
-}
-
-static void OnWifiPowerClicked(lv_event_t* /*event*/) {
-    if (IsCellNetwork()) {
-        return;
-    }
-    NetworkWifiToggle();
-    RefreshWifiPower(nullptr);
 }
 
 static void RefreshNetworkOptions() {
-    const bool busy = NetworkSettingsBusy();
-    const bool switching = busy && s_request->operation == NetworkSettingsOperation::SwitchNetwork;
-    const bool is_cell = switching ? s_request->target_type == NetworkType::CELLULAR : IsCellNetwork();
-    if (s_ui.wifi_btn != nullptr) {
-        SettingsSetListRowCurrent(s_ui.wifi_btn, !is_cell);
+    RefreshSimUi();
+    s_ui.power_state = -1;
+    RefreshNetworkPower(nullptr);
+}
+
+static void ConfirmNetworkSwitch(NetworkType target) {
+    RefreshNetworkOptions();
+    if (s_ui.overlay != nullptr) {
+        return;
     }
-    if (s_ui.cell_btn != nullptr) {
-        SettingsSetListRowCurrent(s_ui.cell_btn, is_cell);
-    }
-    // Wi-Fi 模式显示无线开关，4G 模式显示 SIM 卡选择。
-    SetWifiConfigSectionVisible(!is_cell);
-    SetSimSectionVisible(is_cell);
-    if (is_cell) {
-        RefreshSimUi();
-    }
-    for (auto* button : {s_ui.wifi_btn, s_ui.cell_btn, s_ui.sim_ext_btn, s_ui.sim_int_btn}) {
-        if (button) {
-            lv_obj_set_state(button, LV_STATE_DISABLED, busy);
-        }
+    char message[192];
+    std::snprintf(message, sizeof(message), LangString_NETWORK_SWITCH_CONFIRM_FMT,
+                  target == NetworkType::CELLULAR ? LangString_COMMON_CELLULAR_4G : LangString_COMMON_WIFI);
+    ScreenDialogAction actions[] = {
+        {LangString_COMMON_CANCEL, {}},
+        {LangString_NETWORK_SWITCH_CONFIRM, [target] {
+            if (NetworkSettingsBusy() || NetworkSettingsCurrentType() == target) {
+                RefreshNetworkOptions();
+                return;
+            }
+            s_request = NetworkSettingsSwitchType(target);
+            if (!s_request) {
+                ScreenShowToast(LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+            }
+            RefreshNetworkOptions();
+        }}
+    };
+    s_ui.overlay = ScreenShowChoiceDialog(s_ui.root_scr, message, actions, 2);
+    if (s_ui.overlay) {
+        lv_obj_add_event_cb(s_ui.overlay, [](lv_event_t* event) {
+            if (lv_event_get_target_obj(event) == s_ui.overlay) {
+                s_ui.overlay = nullptr;
+            }
+        }, LV_EVENT_DELETE, nullptr);
     }
 }
 
-[[maybe_unused]] static void OnNetworkOptionClicked(lv_event_t* e) {
+static void OnNetworkPowerClicked(lv_event_t*) {
     if (NetworkSettingsBusy()) {
-        return;
-    }
-    const auto target = static_cast<NetworkType>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (NetworkSettingsCurrentType() == target) {
         RefreshNetworkOptions();
         return;
     }
-    s_request = NetworkSettingsSwitchType(target);
-    RefreshNetworkOptions();
-    if (!s_request) {
-        ScreenShowToast(LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+    if (s_ui.cellular_page != IsCellNetwork()) {
+        ConfirmNetworkSwitch(s_ui.cellular_page ? NetworkType::CELLULAR : NetworkType::WIFI);
+        return;
+    } else if (s_ui.cellular_page) {
+        NetworkCellularToggle();
+    } else {
+        NetworkWifiToggle();
     }
+    RefreshNetworkOptions();
 }
 
 static void ScheduleSimSlotQuery() {
@@ -247,9 +228,9 @@ static void ScheduleSimSwitch(int target_slot) {
 
 static void PollNetworkSettings() {
     const auto now = lv_tick_get();
-    if (now - s_wifi_update_ms >= 500) {
-        s_wifi_update_ms = now;
-        RefreshWifiPower(nullptr);
+    if (now - s_power_update_ms >= 500) {
+        s_power_update_ms = now;
+        RefreshNetworkPower(nullptr);
     }
     if (!s_request) {
         return;
@@ -308,31 +289,20 @@ static void OnSimIntClicked(lv_event_t* /*e*/) {
     ScheduleSimSwitch(kSimSlotInternal);
 }
 
-static void BuildWifiConfigSection(lv_obj_t* page) {
-    s_ui.wifi_power_btn = SettingsCreateToggle(page, LangString_COMMON_WIFI, OnWifiPowerClicked);
-    s_ui.wifi_cfg_box = lv_obj_get_parent(s_ui.wifi_power_btn);
-
-    RefreshWifiPower(nullptr);
-    SetWifiConfigSectionVisible(false);
-}
-
-[[maybe_unused]] static void BuildSimSection(lv_obj_t* page) {
-    s_ui.sim_box = SettingsCreateSection(page, LangString_SETTINGS_NET_SIM_TITLE);
-
-    auto* sim_list = SettingsCreateListGroup(s_ui.sim_box);
+static void BuildSimSection(lv_obj_t* page) {
+    auto* section = SettingsCreateSection(page, LangString_SETTINGS_NET_SIM_TITLE);
+    auto* sim_list = SettingsCreateListGroup(section);
     s_ui.sim_ext_btn = SettingsCreateListRow(sim_list, LangString_SETTINGS_NET_SIM_EXT, "", OnSimExtClicked, 0, false);
     s_ui.sim_int_btn = SettingsCreateListRow(sim_list, LangString_SETTINGS_NET_SIM_INT, "", OnSimIntClicked, 0, false);
-
-    SetSimSectionVisible(false);
 }
 
 void SettingsNetworkTab_BuildWifi(lv_obj_t* page) {
     s_ui = {};
     s_ui.root_scr = lv_obj_get_screen(page);
+    s_request = NetworkSettingsCurrent();
     s_page.Bind(page, {PollNetworkSettings, nullptr, SettingsNetworkTab_Reset, 100}, true);
-    BuildWifiConfigSection(page);
-    lv_obj_clear_flag(s_ui.wifi_cfg_box, LV_OBJ_FLAG_HIDDEN);
-    RefreshWifiPower(nullptr);
+    s_ui.power_btn = SettingsCreateToggle(page, LangString_COMMON_WIFI, OnNetworkPowerClicked);
+    RefreshNetworkPower(nullptr);
 }
 
 void SettingsNetworkTab_Reset() {
@@ -346,29 +316,19 @@ const char* SettingsNetworkTab_CurrentName() {
     return IsCellNetwork() ? LangString_COMMON_CELLULAR_4G : LangString_COMMON_WIFI;
 }
 
-void SettingsNetworkTab_Build(lv_obj_t* page) {
+void SettingsNetworkTab_BuildCellular(lv_obj_t* page) {
     s_ui = {};
-    s_page.Bind(page, {PollNetworkSettings, nullptr, SettingsNetworkTab_Reset, 100}, true);
+    s_ui.cellular_page = true;
     s_ui.root_scr = lv_obj_get_screen(page);
-
-    #if CONFIG_PRODUCT_GLOBAL
-    s_request = NetworkSettingsCurrent();
-    auto* group = SettingsCreateListGroup(page);
-    SettingsCreateListRow(group, LangString_SETTINGS_CONNECTION_MODE, LangString_COMMON_WIFI);
-    RefreshNetworkOptions();
-    #else
-    auto* mode_section = SettingsCreateSection(page, LangString_SETTINGS_CONNECTION_MODE);
-    auto* modes = SettingsCreateListGroup(mode_section);
-    s_ui.wifi_btn = SettingsCreateListRow(modes, LangString_SETTINGS_NET_MODE_WIFI, "", OnNetworkOptionClicked,
-                                         static_cast<intptr_t>(NetworkType::WIFI), false);
-    s_ui.cell_btn = SettingsCreateListRow(modes, LangString_SETTINGS_NET_MODE_4G, "", OnNetworkOptionClicked,
-                                         static_cast<intptr_t>(NetworkType::CELLULAR), false);
-    SettingsCreateSectionHint(mode_section, LangString_SETTINGS_NET_REBOOT_HINT);
-
+    s_page.Bind(page, {PollNetworkSettings, nullptr, SettingsNetworkTab_Reset, 100}, true);
+    if (!NetworkSettingsSupportsCellular()) {
+        return;
+    }
+    auto* controls = SettingsCreateListGroup(page);
+    s_ui.power_btn = SettingsCreateToggle(controls, LangString_COMMON_CELLULAR_4G, OnNetworkPowerClicked);
     BuildSimSection(page);
     ScheduleSimSlotQuery();
     RefreshNetworkOptions();
-    #endif
     auto* info = SettingsCreateSection(page, LangString_SETTINGS_NETWORK_INFORMATION);
-    SettingsNetworkSignal_Build(info, true);
+    SettingsNetworkSignal_Build(info, true, true);
 }

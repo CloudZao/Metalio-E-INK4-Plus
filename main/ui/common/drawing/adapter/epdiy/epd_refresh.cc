@@ -41,10 +41,6 @@ extern "C" bool epd_pixel_order_selftest(void);
 #endif
 
 static constexpr const char* TAG = "EpdRefresh";
-static_assert(BOARD_DISPLAY_PARTIALS_PER_FULL > 0 && BOARD_DISPLAY_PARTIALS_PER_FULL <= INT32_MAX - 2,
-              "Maintenance refresh count must fit a positive int32_t with two reserved partials");
-static_assert(BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS >= 0,
-              "Maintenance full-refresh interval must not be negative");
 enum class EpdRefreshPageDraw { None, Binary, Gray };
 
 struct EpdRefreshGrayRefresh {
@@ -58,8 +54,9 @@ static EpdRippleColumn* ripple_columns;
 static size_t fb_bytes;
 static SemaphoreHandle_t mailbox;
 static TaskHandle_t worker;
-static std::atomic<int> refresh_profile{0};
-static std::atomic<bool> save_profile{false};
+static std::atomic<int> refresh_profile{BOARD_REFRESH_PROFILE_DEFAULT};
+static std::atomic<int> full_refresh_count{BOARD_DISPLAY_PARTIALS_PER_FULL};
+static std::atomic<bool> save_screen_settings{false};
 static constexpr int kBlackDepthMv[] = {1200, 1600, 2000};  // 原黑色深度三档电压绝对值，毫伏
 static std::atomic<int> black_depth{0};
 static std::atomic<bool> save_black_depth{false};
@@ -78,7 +75,7 @@ static uint32_t drawing_sequence;  // 仅刷新任务写入，用于关联一次
 static std::atomic<uint32_t> completed{0}, updates{0}, errors{0}, coalesced{0}, last_ms{0};
 static std::atomic<int> last_error{0}, last_mode{0}, partials{0}, effect{1}, next_turn{0};
 // Testing an animation must not enable it for ordinary book navigation.
-static std::atomic<int> screen_effect{static_cast<int>(EpdEffect::Wipe)};
+static std::atomic<int> screen_effect{static_cast<int>(EpdEffect::None)};
 static std::atomic<int> reader_effect{static_cast<int>(EpdEffect::None)};
 static constexpr unsigned kScreenChange = 1;
 static constexpr unsigned kFullGc = 2;
@@ -523,7 +520,6 @@ static void Worker(void*) {
     int current_vcom = SelectedVcomMv();
     epd_set_vcom(-current_vcom);
     applied_vcom.store(current_vcom);
-    int64_t last_full = esp_timer_get_time();
     TickType_t wait_ticks = pdMS_TO_TICKS(100);
     for (;;) {
         ulTaskNotifyTake(pdTRUE, wait_ticks);
@@ -574,17 +570,18 @@ static void Worker(void*) {
         }
         xSemaphoreGive(mailbox);
         drawing_sequence = sequence;
-        const bool persist_profile = save_profile.exchange(false);
+        const bool persist_screen_settings = save_screen_settings.exchange(false);
         const int selected_profile = refresh_profile.load();
         if (selected_profile != applied_profile) {
             epd_hl_waveform(hl, ProfileWaveform(selected_profile));
             applied_profile = selected_profile;
             profile_full = true;
         }
-        if (persist_profile) {
+        if (persist_screen_settings) {
             Settings settings("screen", true);
             if (!settings.SetInt("refresh_profile", selected_profile) ||
-                !settings.SetInt("page_effect", screen_effect.load()) || !settings.Commit()) {
+                !settings.SetInt("page_effect", screen_effect.load()) ||
+                !settings.SetInt("full_refresh_n", full_refresh_count.load()) || !settings.Commit()) {
                 ESP_LOGE(TAG, "screen settings save failed");
             }
         }
@@ -667,13 +664,11 @@ static void Worker(void*) {
             const bool binary_pages = analysis.binary, gray_changed = analysis.gray_changed;
             const bool gray_page_turn = turn && !analysis.binary;
             const int partials_before = partials.load();
-            const int64_t full_age_ms = (esp_timer_get_time() - last_full) / 1000;
             // 推白模式先清理再显现；直接模式将开关机及待机目标一次上屏。
             // 小范围状态更新同样累计局刷次数，避免长期刷新却无法触发清屏。
             bool promote = !clean_reveal && (profile_full || full || state_unknown ||
                                              (pattern < 0 && !stream && !scrolling && !scroll_settle && changed > 0 &&
-                                              partials.load() >= BOARD_DISPLAY_PARTIALS_PER_FULL &&
-                                              full_age_ms >= BOARD_DISPLAY_FULL_REFRESH_MIN_INTERVAL_MS));
+                                              partials.load() >= full_refresh_count.load()));
             const auto page_effect = static_cast<EpdEffect>(
                 screen_change ? screen_effect.load() : (pattern < 0 ? reader_effect.load() : effect.load()));
             const bool direct_screen = screen_change && page_effect == EpdEffect::None;
@@ -725,17 +720,16 @@ static void Worker(void*) {
             if (updates.load() != draws_before || result != EPD_DRAW_SUCCESS) {
                 ESP_LOGD(TAG,
                          "route seq=%u merged=%u screen=%d full_gc=%d turn=%d stream=%d scroll=%d settle=%d "
-                         "changed=%d binary=%d gray=%d promote=%d combined=%d equalize=%d partials=%d gc_age=%lldms",
+                         "changed=%d binary=%d gray=%d promote=%d combined=%d equalize=%d partials=%d",
                          (unsigned)sequence, (unsigned)(sequence - consumed - 1), screen_change, full_gc, turn, stream,
                          scrolling, scroll_settle, changed, binary_pages, gray_changed, promote, combined,
-                         equalize_black, partials_before, (long long)full_age_ms);
+                         equalize_black, partials_before);
             }
             if (result == EPD_DRAW_SUCCESS) {
                 profile_full = false;
                 gray_on_panel = pattern == static_cast<int>(EpdPattern::Gray);
                 if (mode == MODE_GC16 || clean_reveal) {
                     partials.store(0);
-                    last_full = esp_timer_get_time();
                 } else if (changed > 0 || equalize_black) {
                     ++partials;
                 }
@@ -806,9 +800,12 @@ bool EpdRefreshInit() {
             saved = 0;
         }
         refresh_profile.store(saved);
-        const int page_effect = settings.GetInt("page_effect", static_cast<int>(EpdEffect::Wipe));
-        screen_effect.store(page_effect == static_cast<int>(EpdEffect::None)
-                                ? page_effect : static_cast<int>(EpdEffect::Wipe));
+        const int count = settings.GetInt("full_refresh_n", BOARD_DISPLAY_PARTIALS_PER_FULL);
+        full_refresh_count.store(EpdFullRefreshCountSupported(count)
+                                     ? count : BOARD_DISPLAY_PARTIALS_PER_FULL);
+        const int page_effect = settings.GetInt("page_effect", static_cast<int>(EpdEffect::None));
+        screen_effect.store(page_effect == static_cast<int>(EpdEffect::Wipe)
+                                ? page_effect : static_cast<int>(EpdEffect::None));
         const int depth = settings.GetInt("black_depth", 0);
         black_depth.store(depth >= 0 && depth <= 2 ? depth : 0);
         ESP_LOGI(TAG, "refresh profile=%d", saved);
@@ -1016,6 +1013,21 @@ void EpdRequestUiScrollSettle() {
     next_scroll_settle.store(true);
 }
 
+int EpdGetFullRefreshCount() {
+    return full_refresh_count.load();
+}
+
+bool EpdSetFullRefreshCount(int count) {
+    if (!worker || !EpdFullRefreshCountSupported(count)) {
+        return false;
+    }
+    if (full_refresh_count.exchange(count) != count) {
+        save_screen_settings.store(true);
+        xTaskNotifyGive(worker);
+    }
+    return true;
+}
+
 EpdEffect EpdGetScreenEffect() {
     return static_cast<EpdEffect>(screen_effect.load());
 }
@@ -1025,7 +1037,7 @@ bool EpdSetScreenEffect(EpdEffect selected) {
         return false;
     }
     if (screen_effect.exchange(static_cast<int>(selected)) != static_cast<int>(selected)) {
-        save_profile.store(true);
+        save_screen_settings.store(true);
         xTaskNotifyGive(worker);
     }
     return true;
@@ -1043,7 +1055,7 @@ bool EpdSetRefreshProfile(EpdRefreshProfile profile) {
         return false;
     }
     if (refresh_profile.exchange(static_cast<int>(profile)) != static_cast<int>(profile)) {
-        save_profile.store(true);
+        save_screen_settings.store(true);
         xTaskNotifyGive(worker);
     }
     return true;

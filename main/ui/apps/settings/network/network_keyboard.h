@@ -21,7 +21,7 @@ void Network_OpenPasswordPage(const std::string& ssid, wifi_auth_mode_t authmode
 void Network_OnPwdConnect(lv_event_t* e);
 
 /** @brief 关闭密码页并清理临时 UI */
-void Network_ClosePasswordPage();
+void Network_ClosePasswordPage(const char* reason);
 
 /** @brief 密码缓冲退一格 */
 void Network_BackspacePassword();

@@ -13,6 +13,7 @@ private:
     // 使用基类指针存储当前活动的板卡
     std::unique_ptr<Board> current_board_;
     NetworkType network_type_ = NetworkType::CELLULAR;
+    int32_t hardware_type_ = -1; // -1 未检测，0 Wi-Fi，1 蜂窝与 Wi-Fi
 
     // Cellular(NT26) pin configuration
     gpio_num_t cellular_tx_pin_;
@@ -25,15 +26,31 @@ private:
     // 初始化当前网络类型对应的板卡
     void InitializeCurrentBoard();
 
+protected:
+    /** @brief SD 配置导入后初始化联网板；供电就绪时检测尚未确认的网络硬件。 */
+    void InitializeNetwork(bool detect_hardware);
+
+    /** @brief 板级供电就绪、其他 UART 使用者启动前确认并保存网络硬件类型。 */
+    void DetectNetworkHardware();
+
 public:
-    /** @brief 读取联网偏好并创建活动板卡，蜂窝握手引脚由板级传入 */
+    /** @brief 保存蜂窝握手引脚；联网配置在板级存储就绪后加载。 */
     DualNetworkBoard(gpio_num_t cellular_tx_pin, gpio_num_t cellular_rx_pin, gpio_num_t cellular_dtr_pin,
-                     gpio_num_t cellular_ri_pin, int32_t default_net_type);
+                     gpio_num_t cellular_ri_pin);
 
     virtual ~DualNetworkBoard() = default;
 
     /** @brief 读取联网偏好，无记录时按默认值选择；全球产品固定使用 Wi-Fi */
     static NetworkType LoadNetworkTypeFromSettings(int32_t default_net_type);
+
+    /** @brief 查询已确认的蜂窝硬件能力，未检测时不开放蜂窝入口。 */
+    bool HasCellularHardware() const {
+        #if CONFIG_PRODUCT_GLOBAL
+        return false;
+        #else
+        return hardware_type_ == 1;
+        #endif
+    }
 
     /** @brief 保存目标网络并请求重启，失败时保持当前网络；已是目标类型时返回 true */
     bool SwitchToNetworkType(NetworkType type);

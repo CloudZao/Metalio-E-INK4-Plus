@@ -29,9 +29,6 @@ public:
     /** @brief 更新当前设置子页的导航标题。 */
     static void SetTitle(const char* title);
 
-    /** @brief 从 Wi-Fi 页打开连接方式与 SIM 卡设置，返回时恢复 Wi-Fi 页。 */
-    static void OpenNetworkMode();
-
     /** @brief 切换 Wi-Fi 列表与详情的导航标题和首页控件，空标题表示返回列表。 */
     static void SetWifiDetail(const char* title);
 };

@@ -220,7 +220,7 @@ int app_main(int argc, char** argv) {
         !api->record_pause || !api->record_stop || !api->record_get_status || !api->audio_play ||
         !api->audio_pause || !api->audio_stop || !api->audio_get_status || !api->audio_get_caps || !api->label || !api->button ||
         !api->set_text || !api->set_style || !api->set_enabled || !api->progress || !api->set_progress ||
-        !api->timer_start || !api->notify || !api->container || !api->drawing || !api->draw || api->width < 600 || api->height < 1000) return XZ_APP_ERR_UNSUPPORTED;
+        !api->timer_start || !api->notify || !api->container || !api->drawing || !api->draw || api->width < 480 || api->height < 720) return XZ_APP_ERR_UNSUPPORTED;
     xz_app_audio_caps_t caps;
     caps.struct_size = sizeof(caps);
     if (api->record_get_caps(api->host_context, &caps) != XZ_APP_OK || !(caps.formats & XZ_APP_AUDIO_WAV_PCM)) return XZ_APP_ERR_UNSUPPORTED;
@@ -228,11 +228,12 @@ int app_main(int argc, char** argv) {
     if (api->audio_get_caps(api->host_context, &caps) != XZ_APP_OK || !(caps.formats & XZ_APP_AUDIO_WAV_PCM)) return XZ_APP_ERR_UNSUPPORTED;
     zh = !api->language || api->language[0] != 'e';
 
-    const int pad = 24, gap = 16, width = api->width - pad * 2, inner = width - 48;
-    const int btn_h = 76, main_w = (inner - gap) * 2 / 3, side_w = inner - gap - main_w;
-    const int record_y = 118, record_h = 390;
-    const int saved_y = record_y + record_h + 20;
-    const int saved_h = api->height - saved_y - 64;
+    const int pad = 24, gap = 12, width = api->width - pad * 2, inner = width - 48;
+    const int btn_h = 64, main_w = (inner - gap) * 2 / 3, side_w = inner - gap - main_w;
+    const int record_y = 108, record_h = 240;
+    const int saved_y = record_y + record_h + 12;
+    const int saved_h = api->height - saved_y - 72;
+    if (width < 420 || saved_h < 260) return XZ_APP_ERR_UNSUPPORTED;
 
     if (!Label(api->root, pad, 22, width, 44, zh ? "录音机" : "Recorder", 30, XZ_APP_ALIGN_CENTER) ||
         !Label(api->root, pad, 68, width, 36, zh ? "录下这一刻" : "Capture this moment", 25, XZ_APP_ALIGN_CENTER))
@@ -244,22 +245,22 @@ int app_main(int argc, char** argv) {
     Style(record_card, 0, XZ_APP_ALIGN_LEFT, 18, 1, 0);
     Style(saved_card, 0, XZ_APP_ALIGN_LEFT, 18, 1, 0);
 
-    state_label = Label(record_card, 24, 28, inner, 40, "", 25, XZ_APP_ALIGN_CENTER);
-    timer_drawing = api->drawing(record_card, (width - 420) / 2, 96, 420, 102);
-    start_button = Button(record_card, 24, record_h - 24 - btn_h, main_w, btn_h, zh ? "开始录音" : "Start", 1, 1);
-    stop_button = Button(record_card, 24 + main_w + gap, record_h - 24 - btn_h, side_w, btn_h, zh ? "保存" : "Save", 3, 0);
+    state_label = Label(record_card, 24, 12, inner, 32, "", 25, XZ_APP_ALIGN_CENTER);
+    timer_drawing = api->drawing(record_card, (width - 420) / 2, 48, 420, 102);
+    start_button = Button(record_card, 24, record_h - 12 - btn_h, main_w, btn_h, zh ? "开始录音" : "Start", 1, 1);
+    stop_button = Button(record_card, 24 + main_w + gap, record_h - 12 - btn_h, side_w, btn_h, zh ? "保存" : "Save", 3, 0);
     if (!state_label || !timer_drawing || !start_button || !stop_button) return XZ_APP_ERR_MEMORY;
 
     if (!Label(saved_card, 24, 24, inner / 2, 40, zh ? "最近录音" : "Latest", 25, XZ_APP_ALIGN_LEFT)) return XZ_APP_ERR_MEMORY;
     duration_label = Label(saved_card, 24 + inner / 2, 24, inner / 2, 40, "--:--:--", 25, XZ_APP_ALIGN_RIGHT);
-    info_label = Label(saved_card, 24, 78, inner, 56, "", 25, XZ_APP_ALIGN_LEFT);
-    progress = api->progress(saved_card, 24, saved_h - 24 - btn_h - 72, inner, 10);
-    progress_label = Label(saved_card, 24, saved_h - 24 - btn_h - 52, inner, 36, "00:00:00 / 00:00:00", 25, XZ_APP_ALIGN_CENTER);
-    play_button = Button(saved_card, 24, saved_h - 24 - btn_h, main_w, btn_h, zh ? "播放" : "Play", 4, 0);
-    play_stop_button = Button(saved_card, 24 + main_w + gap, saved_h - 24 - btn_h, side_w, btn_h, zh ? "停止" : "Stop", 5, 0);
+    info_label = Label(saved_card, 24, 64, inner, 44, "", 25, XZ_APP_ALIGN_LEFT);
+    progress = api->progress(saved_card, 24, saved_h - 16 - btn_h - 56, inner, 10);
+    progress_label = Label(saved_card, 24, saved_h - 16 - btn_h - 40, inner, 32, "00:00:00 / 00:00:00", 25, XZ_APP_ALIGN_CENTER);
+    play_button = Button(saved_card, 24, saved_h - 12 - btn_h, main_w, btn_h, zh ? "播放" : "Play", 4, 0);
+    play_stop_button = Button(saved_card, 24 + main_w + gap, saved_h - 12 - btn_h, side_w, btn_h, zh ? "停止" : "Stop", 5, 0);
     if (!duration_label || !info_label || !progress || !progress_label || !play_button || !play_stop_button) return XZ_APP_ERR_MEMORY;
 
-    if (!Label(api->root, pad, api->height - 48, width, 32,
+    if (!Label(api->root, pad, api->height - 56, width, 44,
         zh ? "单条录音 · 重新录制将覆盖上一条" : "One take · New recording replaces the last",
         25, XZ_APP_ALIGN_CENTER)) return XZ_APP_ERR_MEMORY;
 

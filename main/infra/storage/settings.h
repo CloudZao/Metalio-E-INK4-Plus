@@ -5,6 +5,18 @@
 #include <string>
 #include <nvs_flash.h>
 
+/**
+ * @brief 登记配置变更、提交及放弃通知；回调不得阻断 NVS 保存。
+ * @param changed 成功写入后登记字段；key 为空表示整个命名空间，句柄为 0 表示已由外部提交。
+ * @param committed NVS 提交成功后通知，句柄仍有效。
+ * @param closed 释放未成功提交的句柄前清理对应登记。
+ */
+void SettingsConfigureMirror(bool (*changed)(nvs_handle_t, const char*, const char*),
+                             void (*committed)(nvs_handle_t), void (*closed)(nvs_handle_t));
+
+/** @brief 直接写入 NVS 的模块在提交成功后通知配置镜像。 */
+void SettingsNotifyCommitted(const char* ns, const char* key);
+
 class Settings {
 public:
     /** @brief 打开指定配置域；只读模式下不存在的配置域按空配置处理 */
@@ -43,6 +55,9 @@ public:
     bool Commit();
 
 private:
+    void MarkChanged(const char* key);
+    std::string namespace_; // 配置镜像仅处理登记的用户字段
+    bool changed_ = false; // 当前句柄存在已登记的配置修改
     nvs_handle_t nvs_handle_ = 0;  // 独占的配置句柄，打开失败时为零
     bool read_write_ = false;
     bool dirty_ = false;

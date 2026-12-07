@@ -91,9 +91,10 @@ void AudioRuntime::DropLocalPlayback(bool release_hardware) {
     }
 }
 
-bool AudioRuntime::AcquireLocalPlayback(void* owner) {
+bool AudioRuntime::AcquireLocalPlayback(void* owner, bool skip_idle_check) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!owner || clients_.load() || running_.load() || SystemState::GetInstance().Device() != kDeviceStateIdle ||
+    if (!owner || clients_.load() || running_.load() ||
+        (!skip_idle_check && SystemState::GetInstance().Device() != kDeviceStateIdle) ||
         !BluetoothAudio_ModeReady()) {
         return false;
     }

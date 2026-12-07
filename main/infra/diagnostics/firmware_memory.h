@@ -9,9 +9,16 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-inline constexpr uint32_t kFirmwareInternalFloorBytes = 50 * 1024;  // 内部 RAM 安全余量
+inline constexpr size_t kFirmwarePsramReserveBytes = 1024 * 1024; // 为解码、绘制及其他业务保留的 PSRAM
 
-inline constexpr size_t kFirmwarePsramReserveBytes = 2 * 1024 * 1024; // 为解码、绘制及其他业务保留的 PSRAM
+/**
+ * @brief 读取堆分配失败代次，首次调用登记 SDK 诊断回调；登记失败返回 false。
+ * @note 统一持有 SDK 的单一分配失败回调，仅计数，不改变分配器及既有日志策略。
+ */
+bool FirmwareReadAllocationFailures(uint32_t& count);
+
+/** @brief 按需回收可选缓存并串行申请 PSRAM，保留公共工作余量，不回退内部 RAM；失败返回空指针。 */
+void* FirmwareAllocatePsram(size_t bytes);
 
 /** @brief 查询是否允许开始下一项可选预取。 */
 bool FirmwarePrefetchAllowed();
@@ -82,31 +89,20 @@ private:
 
 /** @brief 按剩余内存和已持有缓存计算可选缓存预算，至少保留一半可用空间。 */
 inline size_t FirmwarePsramCacheBudget(size_t used) {
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kFirmwareInternalFloorBytes) {
-        return 0;
-    }
     const size_t available = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) + used;
     return available > kFirmwarePsramReserveBytes
         ? std::min(available / 2, available - kFirmwarePsramReserveBytes) : 0;
 }
 
-/** @brief 判断分配及后续操作能否保留内存余量，连续空间由实际分配结果确认。 */
+/** @brief 判断 PSRAM 分配及后续操作能否保留公共余量，连续空间由实际分配结果确认。 */
 inline bool FirmwarePsramCanAllocate(size_t bytes, size_t working = 0) {
     const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return free > kFirmwarePsramReserveBytes && working <= free - kFirmwarePsramReserveBytes &&
-           bytes <= free - kFirmwarePsramReserveBytes - working &&
-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= kFirmwareInternalFloorBytes;
+           bytes <= free - kFirmwarePsramReserveBytes - working;
 }
 
 inline std::mutex firmware_internal_budget_mutex;  // 保护任务创建、JPEG 工作区及图像和正文的内部 RAM 回退分配
-
-/** @brief 供统一任务创建入口估算内部 RAM 余量；调用方须串行保护检查与创建。 */
-inline bool FirmwareTaskMemoryAvailable(size_t stack_bytes, uint32_t stack_caps) {
-    const size_t internal_bytes = sizeof(StaticTask_t) +
-        ((stack_caps & MALLOC_CAP_SPIRAM) != 0 ? 0 : stack_bytes);
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >=
-           kFirmwareInternalFloorBytes + internal_bytes;
-}
+inline std::mutex firmware_psram_budget_mutex; // 串行保护共用 PSRAM 入口的准入与实际分配；回收须在锁外执行
 
 /**
  * @brief 记录内部 RAM 与 DMA 内存的当前、历史最小和最大连续空闲
@@ -117,10 +113,8 @@ inline void FirmwareMemoryCheckpoint(const char* phase) {
     constexpr uint32_t dma = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
     const auto free = heap_caps_get_free_size(internal);
     const auto minimum = heap_caps_get_minimum_free_size(internal);
-    ESP_LOGI("MemBudget", "%s internal8 free=%u min=%u largest=%u floor=%u %s", phase, unsigned(free),
-             unsigned(minimum), unsigned(heap_caps_get_largest_free_block(internal)),
-             unsigned(kFirmwareInternalFloorBytes),
-             minimum >= kFirmwareInternalFloorBytes ? "within-floor" : "BELOW-FLOOR");
+    ESP_LOGI("MemBudget", "%s internal8 free=%u min=%u largest=%u", phase, unsigned(free),
+             unsigned(minimum), unsigned(heap_caps_get_largest_free_block(internal)));
     ESP_LOGI("MemBudget", "%s internal-DMA free=%u min=%u largest=%u", phase, unsigned(heap_caps_get_free_size(dma)),
              unsigned(heap_caps_get_minimum_free_size(dma)), unsigned(heap_caps_get_largest_free_block(dma)));
 }

@@ -45,7 +45,7 @@
 static constexpr const char* TAG = "ApTransfer";
 static_assert(sizeof(BOARD_AP_SSID_PREFIX) - 1 + 5 <= 32, "AP SSID prefix must leave room for the MAC suffix");
 static constexpr size_t kNameCapacity = SD_FILE_NAME_CAPACITY;  // UTF-8 名称含终止符，为临时文件前后缀预留 9 字节
-static constexpr size_t kWebPathCapacity = 512;                 // 网页路径含终止符
+static constexpr size_t kWebPathCapacity = SD_WEB_PATH_CAPACITY; // 网页路径含终止符
 static constexpr size_t kFsPathCapacity = kWebPathCapacity + sizeof(SD_MOUNT_POINT);  // 挂载路径含终止符
 static constexpr size_t kTransferPathCapacity = kFsPathCapacity + 9;                  // 临时文件前后缀
 static constexpr size_t kEncodedPathCapacity = 3 * kWebPathCapacity;                  // URL 编码的最坏长度

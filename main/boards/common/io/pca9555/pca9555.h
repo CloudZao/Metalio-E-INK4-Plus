@@ -46,6 +46,9 @@ uint8_t pca9555_read_input(i2c_port_t port, int high_port);
 /** @brief 读取指定端口输入并保留底层错误码，high_port 取 0 或 1 */
 esp_err_t pca9555_read_input_ex(i2c_port_t port, int high_port, uint8_t* out);
 
+/** @brief 一次连续读取 P0、P1 输入，失败时 out 不变 */
+esp_err_t pca9555_read_inputs(i2c_port_t port, uint8_t out[2]);
+
 /** @brief 写入指定端口的八位输出锁存值，high_port 取 0 或 1 */
 esp_err_t pca9555_set_value(i2c_port_t port, uint8_t config_value, int high_port);
 

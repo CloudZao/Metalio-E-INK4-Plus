@@ -165,21 +165,6 @@ static int ClampFooterMask(int mask) {
     return mask & kBookReaderFooterAll;
 }
 
-static bool ValidFooterPositions(uint32_t positions) {
-    if (positions >> (kBookInformationCount * 6)) {
-        return false;
-    }
-    uint32_t seen = 0;
-    for (int i = 0; i < kBookInformationCount; ++i) {
-        const int item = BookInformationItemAt(positions, i);
-        if (BookInformationPosition(positions, i) > 6 || item >= kBookInformationCount || (seen & (1u << item))) {
-            return false;
-        }
-        seen |= 1u << item;
-    }
-    return true;
-}
-
 static int ClampOrient(int orient) {
     if (orient < kBookReaderOrientAuto || orient >= kBookReaderOrientCount) {
         return kBookReaderOrientPortrait;
@@ -211,7 +196,7 @@ static void LoadFromNvs() {
         s_footer_mask = hide ? 0 : kDefaultFooterMask;
     }
     s_footer_positions = settings.GetInt("foot_positions", -1);
-    if (s_footer_positions >= 0 && !ValidFooterPositions(s_footer_positions)) {
+    if (s_footer_positions >= 0 && !BookReaderPrefsValidFooterPositions(s_footer_positions)) {
         s_footer_positions = -1;
         ESP_LOGW(TAG, "operation=load_footer_layout result=invalid_snapshot; using preset");
     }
@@ -704,7 +689,7 @@ uint32_t BookReaderPrefsFooterPositions(bool current_layout) {
 }
 
 bool BookReaderPrefsSetFooterPositions(uint32_t positions) {
-    if (!ValidFooterPositions(positions)) {
+    if (!BookReaderPrefsValidFooterPositions(positions)) {
         return false;
     }
     BookReaderPrefsEnsureLoaded();

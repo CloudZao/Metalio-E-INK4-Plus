@@ -30,7 +30,7 @@ typedef struct {
     int lines_total;
 
     int current_frame; // 正在供数的波形相位。
-    int scan_frame; // 当前扫描的相位，供数可提前进入下一相。
+    int scan_frame; // 当前扫描的波形相位。
     /// number of frames in the current update cycle
     int cycle_frames;
     // First streaming fault; written without logging/allocation in the ISR.
@@ -41,7 +41,7 @@ typedef struct {
     SemaphoreHandle_t feed_done_smphr[NUM_RENDER_THREADS];
     SemaphoreHandle_t feed_space[NUM_RENDER_THREADS]; // 队列满时阻塞供数，避免占住更新任务所在内核。
     atomic_bool feed_waiting[NUM_RENDER_THREADS]; // 满队列等待已发布，供 ISR 选择性唤醒。
-    SemaphoreHandle_t prefill_done; // 每相两份预填完成信号。
+    SemaphoreHandle_t prefill_done; // 每相领取到触发行后通知扫描任务。
     SemaphoreHandle_t frame_done;
     // Set by the update owner; feeders must acknowledge through feed_done
     // before any per-update buffer can be released or reused.
@@ -105,7 +105,7 @@ void get_buffer_params(
 
 /**
  * @brief 准备下一相的查找表和供数状态
- * @note LCD 扫描计数由扫描任务单独维护，允许扫描与下一相供数重叠。
+ * @note LCD 扫描计数由扫描任务单独维护；当前相停止后才准备下一相。
  */
 void prepare_context_for_next_frame(RenderContext_t* ctx);
 

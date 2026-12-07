@@ -68,12 +68,12 @@ struct TtfRuntimeRequest {
     const uint32_t* codepoints = nullptr;          // 预热时使用的码点列表
     size_t count = 0;                              // 待预热码点数量
     const std::atomic<bool>* cancelled = nullptr;  // 可中断的页面预热请求
+    int error = 0; // 当前请求的原始错误码
     bool ok = false;                               // 操作结果
 };
 
 struct TtfRuntime {
-    bool memory_backed = false;                            // 完整源文件快照在 SD 暂不可用时仍可渲染
-    bool system_ui = false;                                // 紧凑界面缓存及 PSRAM FreeType 分配
+    bool system_ui = false;                                // 系统界面使用较小的可选缓存
     lv_font_t font{};                                       // 提供给正文渲染和 LVGL 的字体
     lv_font_t layout_font{};                                // 仅提供准确步进的分页字体视图
     uint16_t* advances = nullptr;                           // BMP 步进缓存，可选 PSRAM 128 KiB
@@ -91,7 +91,7 @@ struct TtfRuntime {
     TtfRuntimeBitmap* bitmaps = nullptr;                    // PSRAM 中的位图缓存索引
     std::atomic<bool> reclaim_pending{false}; // 在持锁工作结束后归还可选位图
     uint8_t* pixels = nullptr;                              // 有容量上限的 A8 环形缓冲
-    size_t bitmap_budget = kBitmapMinimum;                  // 根据 PSRAM 余量选择位图容量
+    size_t bitmap_budget = 0;                              // 实际持有的位图缓存容量
     uint8_t metric_next[kMetricCount / kCacheWays]{};       // 每组度量缓存的轮换淘汰位置
     uint8_t bitmap_slot_next[kBitmapCount / kCacheWays]{};  // 每组位图缓存的轮换淘汰位置
     uint64_t bitmap_next = 0;                               // 下一次位图写入的单调位置
@@ -99,29 +99,31 @@ struct TtfRuntime {
     unsigned suppressed_errors = 0;                         // 当前限频窗口内抑制的错误数量
 };
 
-static void* AllocateUiFontMemory(FT_Memory, long bytes) {
-    if (bytes <= 0 || !FirmwarePsramCanAllocate(static_cast<size_t>(bytes))) {
+static void* AllocateFontMemory(FT_Memory, long bytes) {
+    if (bytes <= 0) {
         return nullptr;
     }
-    return heap_caps_malloc(static_cast<size_t>(bytes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return FirmwareAllocatePsram(static_cast<size_t>(bytes));
 }
 
-static void FreeUiFontMemory(FT_Memory, void* memory) {
+static void FreeFontMemory(FT_Memory, void* memory) {
     heap_caps_free(memory);
 }
 
-static void* ReallocateUiFontMemory(FT_Memory, long previous_bytes, long bytes, void* memory) {
+static void* ReallocateFontMemory(FT_Memory, long previous_bytes, long bytes, void* memory) {
     if (bytes <= 0) {
         heap_caps_free(memory);
         return nullptr;
     }
-    if (bytes > previous_bytes && !FirmwarePsramCanAllocate(static_cast<size_t>(bytes - previous_bytes))) {
+    FirmwareMemoryDemand demand(bytes > previous_bytes ? static_cast<size_t>(bytes) : 0);
+    std::lock_guard<std::mutex> lock(firmware_psram_budget_mutex);
+    if (bytes > previous_bytes && !FirmwarePsramCanAllocate(static_cast<size_t>(bytes))) {
         return nullptr;
     }
     return heap_caps_realloc(memory, static_cast<size_t>(bytes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 
-static FT_MemoryRec_ s_ui_font_memory = {nullptr, AllocateUiFontMemory, FreeUiFontMemory, ReallocateUiFontMemory};
+static FT_MemoryRec_ s_font_memory = {nullptr, AllocateFontMemory, FreeFontMemory, ReallocateFontMemory};
 
 static void ReportError(TtfRuntime& font, const char* operation, FT_Error error, uint32_t glyph = 0) {
     if (SdAccessIsQuiescing()) {
@@ -286,7 +288,7 @@ static bool LoadAdvance(TtfRuntime& font, uint32_t codepoint, TtfRuntimeMetric& 
 }
 
 static const TtfRuntimeBitmap* FindBitmap(TtfRuntime& font, uint32_t glyph) {
-    if (glyph == 0) {
+    if (glyph == 0 || !font.pixels) {
         return nullptr;
     }
     const size_t base = CacheIndex(glyph, kBitmapCount);
@@ -359,12 +361,15 @@ static void CopyFontBitmapRows(const FT_Bitmap& source, uint8_t* destination, si
 }
 
 static bool RenderBitmap(TtfRuntime& font, uint32_t glyph, lv_draw_buf_t* output) {
-    if (!font.pixels) {
-        FirmwarePrefetchScope cache(kBitmapMinimum);
+    if (!font.pixels && font.reclaimer) {
+        const size_t budget = font.system_ui ? kUiBitmapBudget : kBitmapMinimum;
+        FirmwarePrefetchScope cache(budget);
         if (cache.Valid()) {
-            font.pixels = static_cast<uint8_t*>(heap_caps_malloc(kBitmapMinimum, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
+            font.pixels = FirmwarePsramCanAllocate(budget)
+                ? static_cast<uint8_t*>(heap_caps_malloc(budget, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
             if (font.pixels) {
-                font.bitmap_budget = kBitmapMinimum;
+                font.bitmap_budget = budget;
             }
         }
     }
@@ -433,38 +438,34 @@ static bool Execute(TtfRuntime& font, TtfRuntimeRequest& request) {
             FT_Done_Face(font.face);
         }
         if (font.library) {
-            if (font.system_ui) {
-                FT_Done_Library(font.library);
-            } else {
-                FT_Done_FreeType(font.library);
-            }
+            FT_Done_Library(font.library);
         }
         font.face = nullptr;
         font.library = nullptr;
         return true;
     }
     // 已打开字体的度量查询须完成开书收尾，不能因待机而退化为缺字宽度。
-    if (SdAccessIsQuiescing() && !font.memory_backed && request.operation != TtfRuntimeOperation::kMetrics &&
+    if (SdAccessIsQuiescing() && request.operation != TtfRuntimeOperation::kMetrics &&
         request.operation != TtfRuntimeOperation::kAdvance) {
         return false;
     }
     if (request.operation == TtfRuntimeOperation::kOpen) {
-        FT_Error error = font.system_ui ? FT_New_Library(&s_ui_font_memory, &font.library)
-                                       : FT_Init_FreeType(&font.library);
+        FT_Error error = FT_New_Library(&s_font_memory, &font.library);
         if (error != 0) {
             font.library = nullptr;
+            request.error = error;
             ReportError(font, "initialize FreeType", error);
             return false;
         }
-        if (font.system_ui) {
-            FT_Add_Default_Modules(font.library);
-        }
-        if (!TtfOpenFace(font.library, request.path, &font.face, &font.io_failed, &error, font.system_ui, &font.memory_backed)) {
+        FT_Add_Default_Modules(font.library);
+        if (!TtfOpenFace(font.library, request.path, &font.face, &font.io_failed, &error, font.system_ui)) {
+            request.error = error;
             ReportError(font, "open font", error);
             return false;
         }
         error = FT_Set_Pixel_Sizes(font.face, 0, request.size_px);
         if (error != 0) {
+            request.error = error;
             ReportError(font, "set size", error);
             return false;
         }
@@ -490,7 +491,7 @@ static bool Execute(TtfRuntime& font, TtfRuntimeRequest& request) {
     if (request.operation == TtfRuntimeOperation::kPrewarm) {
         int64_t yielded_us = esp_timer_get_time();
         for (size_t i = 0; i < request.count; ++i) {
-            if ((!font.memory_backed && SdAccessIsQuiescing()) || (request.cancelled && request.cancelled->load())) {
+            if ((SdAccessIsQuiescing()) || (request.cancelled && request.cancelled->load())) {
                 return false;
             }
             const auto* metric = LoadMetric(font, request.codepoints[i]);
@@ -621,57 +622,44 @@ static const void* GetBitmap(lv_font_glyph_dsc_t* dsc, lv_draw_buf_t* output) {
     return output;
 }
 
-TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use) {
+TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use, int* error) {
+    if (error) {
+        *error = FT_Err_Out_Of_Memory;
+    }
     if (!path || size_px < 20 || size_px > 80) {
+        if (error) {
+            *error = FT_Err_Invalid_Argument;
+        }
         return nullptr;
     }
     const bool system_ui = use == TtfRuntimeUse::SystemUi;
-    FirmwareMemoryDemand demand(kBitmapBudget + kWorkerStack + 512 * 1024);
     const size_t working_bytes = sizeof(TtfRuntime) + kMetricCount * sizeof(TtfRuntimeMetric) +
-                                 kBitmapCount * sizeof(TtfRuntimeBitmap) + kUiBitmapBudget + kWorkerStack;
-    if (system_ui && !FirmwarePsramCanAllocate(working_bytes)) {
-        ESP_LOGW(TAG, "operation=open source=system_ui result=memory_reserve");
+                                 kBitmapCount * sizeof(TtfRuntimeBitmap) + kWorkerStack;
+    FirmwareMemoryDemand demand(working_bytes + 512 * 1024);
+    if (!FirmwarePsramCanAllocate(working_bytes)) {
+        ESP_LOGW(TAG, "operation=open result=memory_reserve");
         return nullptr;
     }
-    void* memory = system_ui ? heap_caps_malloc(sizeof(TtfRuntime), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
-    auto* font = system_ui ? (memory ? new (memory) TtfRuntime : nullptr) : new (std::nothrow) TtfRuntime;
+    void* memory = FirmwareAllocatePsram(sizeof(TtfRuntime));
+    auto* font = memory ? new (memory) TtfRuntime : nullptr;
     if (!font) {
         ESP_LOGE(TAG, "font context allocation failed size=%d", size_px);
         return nullptr;
     }
     font->system_ui = system_ui;
     font->metrics = static_cast<TtfRuntimeMetric*>(
-        heap_caps_malloc(kMetricCount * sizeof(TtfRuntimeMetric), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        FirmwareAllocatePsram(kMetricCount * sizeof(TtfRuntimeMetric)));
     font->bitmaps = static_cast<TtfRuntimeBitmap*>(
-        heap_caps_calloc(kBitmapCount, sizeof(TtfRuntimeBitmap), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (system_ui) {
-        font->bitmap_budget = kUiBitmapBudget;
-    } else if (FirmwarePsramCanAllocate(kBitmapBudget)) {
-        font->bitmap_budget = kBitmapBudget;
-    }
-    font->pixels = static_cast<uint8_t*>(heap_caps_malloc(font->bitmap_budget, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!font->pixels && !system_ui && font->bitmap_budget != kBitmapMinimum) {
-        font->bitmap_budget = kBitmapMinimum;
-        font->pixels =
-            static_cast<uint8_t*>(heap_caps_malloc(font->bitmap_budget, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    }
+        FirmwareAllocatePsram(kBitmapCount * sizeof(TtfRuntimeBitmap)));
     font->queue = xQueueCreate(1, sizeof(TtfRuntimeRequest*));
     font->done = xSemaphoreCreateBinary();
-    if (!font->metrics || !font->bitmaps || !font->pixels || !font->queue || !font->done) {
-        ESP_LOGE(TAG, "font cache or synchronization allocation failed size=%d", size_px);
+    if (!font->metrics || !font->bitmaps || !font->queue || !font->done) {
+        ESP_LOGE(TAG, "font metrics or synchronization allocation failed size=%d", size_px);
         TtfRuntimeClose(font);
         return nullptr;
     }
-    if (!system_ui) {
-        font->advances =
-            static_cast<uint16_t*>(heap_caps_malloc(kAdvanceCount * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    }
-    if (font->advances) {
-        std::memset(font->advances, 0xFF, kAdvanceCount * sizeof(uint16_t));
-    }
-    for (size_t i = 0; i < kMetricCount; ++i) {
-        font->metrics[i] = {};
-    }
+    std::fill_n(font->metrics, kMetricCount, TtfRuntimeMetric{});
+    std::fill_n(font->bitmaps, kBitmapCount, TtfRuntimeBitmap{});
     // FreeType 栅格化统一放在独立 PSRAM 栈，避免增加 UI 和所有排版任务的栈。
     if (FirmwareCreateTask(Worker, system_ui ? "ui_ttf" : "book_ttf", kWorkerStack, font, tskIDLE_PRIORITY + 2, &font->task, 0,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
@@ -683,11 +671,38 @@ TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use) {
     request.path = path;
     request.size_px = size_px;
     if (!Send(*font, request)) {
+        if (error) {
+            *error = request.error ? request.error : -1;
+        }
         if (!SdAccessIsQuiescing()) {
             ESP_LOGW(TAG, "font load failed size=%d", size_px);
         }
         TtfRuntimeClose(font);
         return nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
+        font->bitmap_budget = system_ui ? kUiBitmapBudget : kBitmapMinimum;
+        if (!system_ui && FirmwarePsramCanAllocate(kBitmapBudget)) {
+            font->bitmap_budget = kBitmapBudget;
+        }
+        if (FirmwarePsramCanAllocate(font->bitmap_budget)) {
+            font->pixels = static_cast<uint8_t*>(
+                heap_caps_malloc(font->bitmap_budget, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
+        if (!font->pixels) {
+            font->bitmap_budget = 0;
+        }
+        if (!system_ui && FirmwarePsramCanAllocate(kAdvanceCount * sizeof(uint16_t))) {
+            font->advances = static_cast<uint16_t*>(
+                heap_caps_malloc(kAdvanceCount * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
+    }
+    if (font->advances) {
+        std::memset(font->advances, 0xFF, kAdvanceCount * sizeof(uint16_t));
+    }
+    if (error) {
+        *error = 0;
     }
     font->font.dsc = font;
     font->font.get_glyph_dsc = GetMetrics;
@@ -697,6 +712,7 @@ TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use) {
     font->layout_font.get_glyph_bitmap = nullptr;
     font->reclaimer.reset(new (std::nothrow) FirmwareCacheReclaimer(ReclaimRuntimeFont, font));
     if (!font->reclaimer) {
+        ReleaseRuntimeBitmaps(*font);
         ESP_LOGD(TAG, "operation=open stage=register_cache result=no_memory");
     }
     return font;
@@ -722,24 +738,12 @@ void TtfRuntimeClose(TtfRuntime* font) {
     heap_caps_free(font->metrics);
     heap_caps_free(font->bitmaps);
     heap_caps_free(font->pixels);
-    if (font->system_ui) {
-        font->~TtfRuntime();
-        heap_caps_free(font);
-    } else {
-        delete font;
-    }
+    font->~TtfRuntime();
+    heap_caps_free(font);
 }
 
 const lv_font_t* TtfRuntimeFont(const TtfRuntime* font) {
     return font ? &font->font : nullptr;
-}
-
-bool TtfRuntimeIsMemoryBacked(const TtfRuntime* font) {
-    return font && font->memory_backed;
-}
-
-bool TtfRuntimeSnapshotMatchesFile(const TtfRuntime* font) {
-    return font && font->memory_backed && TtfFaceSnapshotMatchesFile(font->face);
 }
 
 const lv_font_t* TtfRuntimeLayoutFont(const TtfRuntime* font) {
@@ -752,7 +756,7 @@ bool TtfRuntimePrewarm(TtfRuntime* font, const uint32_t* codepoints, size_t coun
     }
     for (size_t begin = 0; begin < count; begin += kPrewarmBatch) {
         std::lock_guard<std::mutex> lock(font->mutex);
-        if ((!font->memory_backed && SdAccessIsQuiescing()) || (cancelled && cancelled->load())) {
+        if ((SdAccessIsQuiescing()) || (cancelled && cancelled->load())) {
             return false;
         }
         const size_t batch = std::min(kPrewarmBatch, count - begin);

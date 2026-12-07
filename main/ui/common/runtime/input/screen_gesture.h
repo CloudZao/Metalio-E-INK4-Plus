@@ -3,6 +3,7 @@
 #include <lvgl.h>
 
 inline constexpr lv_obj_flag_t kTouchUiPagedVerticalDrag = LV_OBJ_FLAG_USER_2;  // 分页列表独占纵向拖动
+inline constexpr lv_obj_flag_t kTouchUiOwnsHorizontalDrag = LV_OBJ_FLAG_USER_4; // 控件独占横向手势，禁止全局导航
 
 /** @brief 配置分页视口；手势外框可包含固定操作区，指示条可绘制在独立外框上。 */
 void ScreenConfigurePagedViewport(lv_obj_t* viewport, bool owns_drag, lv_event_cb_t gesture = nullptr,

@@ -9,6 +9,7 @@
 #include <esp_timer.h>
 #include "business/app_store/app_data_store.h"
 #include "business/app_store/app_network.h"
+#include "business/app_store/app_files.h"
 #include "ui/apps/app_store/app_runtime_services.h"
 #include "boards/common/board/board.h"
 #include "boards/common/haptics/vibration.h"
@@ -108,6 +109,7 @@ static void UpdateForeground(AppRuntimeServicesState& state) {
     state.foreground = foreground;
     if (!foreground) {
         AppNetworkStop(state.network, false);
+        AppFilesStop(state.files, false);
     } else {
         AppNetworkForeground(state.network, true);
     }
@@ -347,7 +349,6 @@ static void* Keyboard(void* host, void* parent, void* input) {
         return nullptr;
     }
     state->keyboard = keyboard;
-    lv_obj_align(keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_event_cb(target, InputDeleted, LV_EVENT_DELETE, binding);
     lv_obj_add_event_cb(
         keyboard,
@@ -375,7 +376,6 @@ static int CloseKeyboard(void* host) {
     if (!state->keyboard) {
         return XZ_APP_ERR_NOT_FOUND;
     }
-    ScreenKeyboardPause(state->keyboard);
     lv_obj_delete(state->keyboard);
     return XZ_APP_OK;
 }
@@ -913,6 +913,7 @@ void AppRuntimeServicesBind(AppRuntimeServicesState& state, xz_app_api_t& api, l
     state.storage_key = AppStorageKey(item);
     state.audio = AppAudioCreate(item);
     state.network = AppNetworkCreate();
+    state.files = AppFilesCreate(item);
     state.open = true;
     try {
         state.images = AppImagesCreate(root, item, api.asset_size);
@@ -959,6 +960,35 @@ void AppRuntimeServicesBind(AppRuntimeServicesState& state, xz_app_api_t& api, l
     api.audio_stop = AudioStop;
     api.audio_set_volume = AudioSetVolume;
     api.audio_get_status = AudioGetStatus;
+    api.file_start = [](void* host, const xz_app_file_config_t* config, uint32_t* id) {
+        auto* service = ActiveNetwork(host);
+        return service ? AppFilesStart(service->files, config, id) : XZ_APP_ERR_NOT_READY;
+    };
+    api.file_get_status = [](void* host, uint32_t id, xz_app_file_status_t* result) {
+        auto* service = Active(host);
+        return service ? AppFilesStatus(service->files, id, result) : XZ_APP_ERR_NOT_READY;
+    };
+    api.file_get_data = [](void* host, uint32_t id, void* buffer, uint32_t capacity) {
+        auto* service = Active(host);
+        return service ? AppFilesData(service->files, id, buffer, capacity) : XZ_APP_ERR_NOT_READY;
+    };
+    api.file_get_entry = [](void* host, uint32_t id, uint32_t index, xz_app_file_entry_t* result) {
+        auto* service = Active(host);
+        return service ? AppFilesEntry(service->files, id, index, result) : XZ_APP_ERR_NOT_READY;
+    };
+    api.file_get_sd_path = [](void* host, const char* path, char* buffer, uint32_t capacity) {
+        auto* service = Active(host);
+        return service ? AppFilesSdPath(service->files, path, buffer, capacity) : XZ_APP_ERR_NOT_READY;
+    };
+    api.file_close = [](void* host, uint32_t id) {
+        auto* service = Active(host);
+        return service ? AppFilesClose(service->files, id) : XZ_APP_ERR_NOT_READY;
+    };
+    api.download_start = [](void* host, const xz_app_net_config_t* config, const char* path, int overwrite, uint32_t* id) -> int {
+        auto* service = ActiveNetwork(host);
+        if (overwrite != 0 && overwrite != 1) return XZ_APP_ERR_INVALID;
+        return service ? AppNetworkDownload(service->network, service->files, config, path, overwrite != 0, id) : XZ_APP_ERR_NOT_READY;
+    };
     api.record_get_caps = RecordCaps;
     api.record_start = RecordStart;
     api.record_pause = RecordPause;
@@ -1023,6 +1053,7 @@ void AppRuntimeServicesBind(AppRuntimeServicesState& state, xz_app_api_t& api, l
     if (state.network && state.foreground_timer) {
         api.capabilities |= XZ_APP_CAP_NETWORK | XZ_APP_CAP_DNS | XZ_APP_CAP_PING;
     }
+    if (state.files && state.foreground_timer) api.capabilities |= XZ_APP_CAP_FILES;
     if (state.foreground_timer && !state.storage_key.empty()) {
         api.capabilities |= XZ_APP_CAP_RECORDING;
     }
@@ -1040,6 +1071,8 @@ void AppRuntimeServicesClose(AppRuntimeServicesState& state) {
     }
     state.closing = true;
     AppNetworkStop(state.network, true);
+    AppFilesStop(state.files, true);
+    state.files.reset();
     state.network.reset();
     AppCameraPreviewClose(state.camera);
     AppImagesClose(state.images);

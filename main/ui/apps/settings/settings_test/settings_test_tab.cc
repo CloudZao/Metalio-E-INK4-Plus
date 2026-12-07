@@ -11,10 +11,49 @@
 #include "ui/apps/settings/settings_test/settings_test_touch_screen.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/system_control.h"
+#include "sysmgmt/storage/user_config.h"
+#include "sysmgmt/tasks/task_executor.h"
 #include "ui/apps/settings/settings_common.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/screen_common_nav.h"
+#include "ui/common/widgets/screen_common.h"
 
 static constexpr const char* TAG = "SettingsTestTab";
+static bool s_resetting = false;
+static ScreenUiCompletion s_reset_completion;
+
+static void RestoreDefaults() {
+    if (s_resetting) {
+        return;
+    }
+    s_resetting = true;
+    s_reset_completion.apply = [](ScreenUiCompletion*) {
+        s_resetting = false;
+        ScreenShowToast(LangString_SETTINGS_FACTORY_RESET_FAILED);
+    };
+    ScreenShowToast(LangString_SETTINGS_FACTORY_RESETTING);
+    if (!TaskExecutor::Schedule([] {
+            if (UserConfigRestoreDefaults() && SystemRequestReboot()) {
+                return;
+            }
+            ScreenCompleteWork(&s_reset_completion);
+        }, TaskDomain::Storage)) {
+        s_resetting = false;
+        ScreenShowToast(LangString_SETTINGS_FACTORY_RESET_FAILED);
+    }
+}
+
+static void OnFactoryResetClicked(lv_event_t* event) {
+    if (s_resetting) {
+        return;
+    }
+    ScreenDialogAction actions[] = {
+        {LangString_COMMON_CONFIRM, RestoreDefaults},
+        {LangString_COMMON_CANCEL, {}}
+    };
+    ScreenShowChoiceDialog(lv_obj_get_screen(lv_event_get_target_obj(event)),
+                           LangString_SETTINGS_FACTORY_RESET_QUESTION, actions, 2);
+}
 
 static void OnAutoTestClicked(lv_event_t* /*e*/) {
     ESP_LOGI(TAG, "open auto test screen");
@@ -56,4 +95,5 @@ void SettingsTestTab_Build(lv_obj_t* page) {
             ESP_LOGE(TAG, "test page reboot request failed");
         }
     });
+    SettingsCreateListRow(actions, LangString_SETTINGS_FACTORY_RESET, "", OnFactoryResetClicked);
 }

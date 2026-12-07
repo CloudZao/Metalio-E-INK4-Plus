@@ -40,7 +40,7 @@ static_assert(kUiFontCount == static_cast<unsigned>(UiFontRole::Caption) + 1);
 
 struct UiFontResource {
     char file[SD_FILE_NAME_CAPACITY] = {}; // fonts_ttf 内的文件名
-    std::atomic<unsigned> generation{0}; // 加载或后台校验完成的 SD 挂载代次
+    unsigned generation = 0; // 字体加载时的 SD 挂载代次，发布后保持不变
     TtfRuntime* fonts[2] = {}; // 正文及辅助字号，字号相同则共用实例
     lv_font_t preview{}; // 预览控件引用的稳定字体对象
 
@@ -273,9 +273,7 @@ static void RefreshFontSource(unsigned generation) {
     {
         std::lock_guard<std::mutex> lock(s_font_mutex);
         const bool use_builtin = s_current && s_current->file[0] &&
-            (paused || s_current->generation != generation) &&
-            (!TtfRuntimeIsMemoryBacked(s_current->fonts[0]) ||
-             !TtfRuntimeIsMemoryBacked(s_current->fonts[1]));
+            (paused || s_current->generation != generation);
         changed = s_use_builtin != use_builtin;
         if (changed) {
             s_use_builtin = use_builtin;
@@ -313,11 +311,16 @@ const lv_font_t* UiFontCompact(const lv_font_t* preferred) {
     return UiFont(UiFontRole::Caption);
 }
 
-UiFontResourcePtr UiFontLoadFile(const char* file) try {
+UiFontResourcePtr UiFontLoadFile(const char* file, bool preview_only, int* error) try {
+    if (error) {
+        *error = 0;
+    }
     if (!ValidFontFile(file)) {
+        if (error) {
+            *error = 0x03;
+        }
         return {};
     }
-    UiFontResourcePtr candidate;
     const unsigned generation = SdAccessMountGeneration();
     {
         std::lock_guard<std::mutex> lock(s_font_mutex);
@@ -325,16 +328,7 @@ UiFontResourcePtr UiFontLoadFile(const char* file) try {
             if (!file[0] || s_current->generation == generation) {
                 return s_current;
             }
-            candidate = s_current;
         }
-    }
-    // 仅后台核对源字节；旧快照继续服务界面，不持有字体锁或 UI 锁等待 SD。
-    if (candidate && TtfRuntimeIsMemoryBacked(candidate->fonts[0]) &&
-        TtfRuntimeIsMemoryBacked(candidate->fonts[1]) &&
-        TtfRuntimeSnapshotMatchesFile(candidate->fonts[0]) &&
-        (candidate->fonts[1] == candidate->fonts[0] || TtfRuntimeSnapshotMatchesFile(candidate->fonts[1]))) {
-        candidate->generation.store(generation, std::memory_order_release);
-        return candidate;
     }
     auto resource = std::make_shared<UiFontResource>();
     std::snprintf(resource->file, sizeof(resource->file), "%s", file);
@@ -344,18 +338,27 @@ UiFontResourcePtr UiFontLoadFile(const char* file) try {
     }
     SdAccessTransaction transaction;
     if (!transaction) {
+        if (error) {
+            *error = -1;
+        }
         return {};
     }
     resource->generation = SdAccessMountGeneration();
     char path[SD_FILE_PATH_CAPACITY];
     std::snprintf(path, sizeof(path), "%s/%s", SD_PATH_FONT_SRC, file);
-    resource->fonts[0] = TtfRuntimeOpen(path, GetUiResourceProfile().ui_font_size, TtfRuntimeUse::SystemUi);
+    resource->fonts[0] = TtfRuntimeOpen(path, GetUiResourceProfile().ui_font_size, TtfRuntimeUse::SystemUi, error);
     if (!resource->fonts[0]) {
         return {};
     }
-    resource->fonts[1] = GetUiResourceProfile().ui_font_size == GetUiResourceProfile().ui_caption_font_size
-        ? resource->fonts[0] : TtfRuntimeOpen(path, GetUiResourceProfile().ui_caption_font_size, TtfRuntimeUse::SystemUi);
-    if (!resource->fonts[1] || SdAccessIsQuiescing() || resource->generation != SdAccessMountGeneration()) {
+    resource->fonts[1] = preview_only || GetUiResourceProfile().ui_font_size == GetUiResourceProfile().ui_caption_font_size
+        ? resource->fonts[0] : TtfRuntimeOpen(path, GetUiResourceProfile().ui_caption_font_size, TtfRuntimeUse::SystemUi, error);
+    if (!resource->fonts[1]) {
+        return {};
+    }
+    if (SdAccessIsQuiescing() || resource->generation != SdAccessMountGeneration()) {
+        if (error) {
+            *error = -1;
+        }
         return {};
     }
     resource->preview = *TtfRuntimeFont(resource->fonts[0]);
@@ -365,6 +368,9 @@ UiFontResourcePtr UiFontLoadFile(const char* file) try {
     return resource;
 } catch (const std::bad_alloc&) {
     ESP_LOGE("UiFont", "operation=load result=no_memory");
+    if (error) {
+        *error = 0x40;
+    }
     return {};
 }
 

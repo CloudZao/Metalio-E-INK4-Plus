@@ -16,6 +16,7 @@
 #include "ui/common/widgets/screen_text.h"
 #include "business/network/network_settings.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
+#include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/drawing/rendering/quick_control_icons.h"
@@ -62,6 +63,9 @@ struct ScreenFrontlightPanelUi {
     lv_obj_t* light_icon = nullptr;                                             // 前光开关图标
     lv_obj_t* brightness = nullptr;                                             // 亮度滑条
     lv_obj_t* warmth = nullptr;                                                 // 色温滑条
+    lv_obj_t* refresh_mode = nullptr;  // 当前刷新模式
+    lv_obj_t* refresh_interval = nullptr;  // 当前全刷间隔
+    lv_obj_t* theme_mode = nullptr;  // 当前白天或黑夜模式
     lv_timer_t* timer = nullptr;                                                // 网络状态刷新
     ScreenFrontlightWifiState wifi_state = ScreenFrontlightWifiState::Unknown;  // 已绘制的网络状态
     int light_state = -1;                                                       // 已绘制的前光开关状态
@@ -95,10 +99,8 @@ static void RefreshLightSwitch() {
     for (auto* slider : {s_ui.brightness, s_ui.warmth}) {
         lv_obj_set_style_bg_color(slider, on ? UiColorForeground() : UiColorBackground(), LV_PART_INDICATOR);
     }
-    const bool mask = !on || UiThemeIsDark();
-    lv_image_set_src(s_ui.light_icon, mask ? &kQuickBrightnessMask.image : &kQuickBrightnessImage.image);
     lv_obj_set_style_image_recolor(s_ui.light_icon, on ? UiColorBackground() : UiColorForeground(), 0);
-    lv_obj_set_style_image_recolor_opa(s_ui.light_icon, mask ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_image_recolor_opa(s_ui.light_icon, LV_OPA_COVER, 0);
 }
 
 static void LightChanged(lv_event_t* event) {
@@ -144,30 +146,36 @@ static void RefreshWifi(lv_timer_t*) {
     if (!s_ui.root) {
         return;
     }
-    const bool available = WifiNetworkSelected();
-    auto* wifi = available ? &WifiStation::GetInstance() : nullptr;
-    const bool enabled = wifi != nullptr && wifi->IsUserEnabled();
-    const auto switch_state = NetworkWifiGetSwitchState();
-    wifi_mode_t mode = WIFI_MODE_NULL;
-    const bool ap = esp_wifi_get_mode(&mode) == ESP_OK && (mode & WIFI_MODE_AP) != 0;
-    wifi_ap_record_t ap_info = {};
-    const bool connected = enabled && esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK;
+    const bool cellular = !WifiNetworkSelected();
+    auto* wifi = cellular ? nullptr : &WifiStation::GetInstance();
+    const bool enabled = cellular ? NetworkCellularIsEnabled() : wifi->IsUserEnabled();
+    const auto switch_state = cellular ? NetworkCellularGetSwitchState() : NetworkWifiGetSwitchState();
     ScreenFrontlightWifiState state = ScreenFrontlightWifiState::Off;
-    if (available) {
-        if (switch_state == NetworkWifiSwitchState::kSwitching) {
-            state = ScreenFrontlightWifiState::Switching;
-        } else if (switch_state == NetworkWifiSwitchState::kFailed) {
-            state = ScreenFrontlightWifiState::Failed;
-        } else if (!enabled) {
-            state = ScreenFrontlightWifiState::Off;
-        } else if (ap) {
-            state = ScreenFrontlightWifiState::AccessPoint;
-        } else if (connected) {
-            state = ScreenFrontlightWifiState::Connected;
-        } else if (wifi->IsLinkInProgress()) {
-            state = ScreenFrontlightWifiState::Connecting;
+    if (switch_state == NetworkWifiSwitchState::kSwitching) {
+        state = ScreenFrontlightWifiState::Switching;
+    } else if (switch_state == NetworkWifiSwitchState::kFailed) {
+        state = ScreenFrontlightWifiState::Failed;
+    } else if (enabled) {
+        if (cellular) {
+            const auto status = Board::GetInstance().GetNetworkStatus();
+            if (status.phase == NetworkPhase::Ready) {
+                state = ScreenFrontlightWifiState::Connected;
+            } else if (status.phase == NetworkPhase::Connecting) {
+                state = ScreenFrontlightWifiState::Connecting;
+            } else {
+                state = ScreenFrontlightWifiState::Disconnected;
+            }
         } else {
-            state = ScreenFrontlightWifiState::Disconnected;
+            wifi_mode_t mode = WIFI_MODE_NULL;
+            wifi_ap_record_t ap_info{};
+            if (esp_wifi_get_mode(&mode) == ESP_OK && (mode & WIFI_MODE_AP) != 0) {
+                state = ScreenFrontlightWifiState::AccessPoint;
+            } else if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+                state = ScreenFrontlightWifiState::Connected;
+            } else {
+                state = wifi->IsLinkInProgress() ? ScreenFrontlightWifiState::Connecting
+                                                : ScreenFrontlightWifiState::Disconnected;
+            }
         }
     }
     // 网络状态不变时不改对象，避免周期性触发墨水屏刷新。
@@ -190,7 +198,7 @@ static void RefreshWifi(lv_timer_t*) {
     }
     lv_obj_set_style_image_recolor(s_ui.wifi_paw, foreground, 0);
     lv_obj_set_style_image_recolor_opa(s_ui.wifi_paw, LV_OPA_COVER, 0);
-    if (!available || switch_state == NetworkWifiSwitchState::kSwitching) {
+    if (switch_state == NetworkWifiSwitchState::kSwitching) {
         lv_obj_add_state(s_ui.wifi, LV_STATE_DISABLED);
     } else {
         lv_obj_remove_state(s_ui.wifi, LV_STATE_DISABLED);
@@ -198,7 +206,11 @@ static void RefreshWifi(lv_timer_t*) {
 }
 
 static void ToggleWifi(lv_event_t*) {
-    NetworkWifiToggle();
+    if (WifiNetworkSelected()) {
+        NetworkWifiToggle();
+    } else {
+        NetworkCellularToggle();
+    }
     RefreshWifi(nullptr);
 }
 
@@ -218,6 +230,111 @@ static lv_obj_t* Label(lv_obj_t* parent, const char* text) {
     lv_obj_set_style_text_color(label, UiColorForeground(), 0);
     lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
     return label;
+}
+
+static void RefreshScreenControls() {
+    const char* profiles[] = {LangString_SETTINGS_SCREEN_REFRESH_CLEAR, LangString_SETTINGS_SCREEN_REFRESH_BALANCED,
+                              LangString_SETTINGS_SCREEN_REFRESH_FAST};
+    lv_label_set_text(s_ui.refresh_mode, profiles[static_cast<int>(EpdGetRefreshProfile())]);
+    lv_label_set_text_fmt(s_ui.refresh_interval, "%d", EpdGetFullRefreshCount());
+    lv_label_set_text(s_ui.theme_mode, UiThemeIsDark() ? LangString_QUICK_THEME_NIGHT : LangString_QUICK_THEME_DAY);
+    auto* icon = lv_obj_get_child(lv_obj_get_parent(s_ui.theme_mode), 0);
+    lv_label_set_text(icon, UiThemeIsDark() ? FONT_AWESOME_MOON : FONT_AWESOME_SUN);
+}
+
+static void CycleScreenSetting(lv_event_t* event) {
+    const auto setting = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+    const bool mode = setting == 0;
+    bool ok = false;
+    if (mode) {
+        const EpdRefreshProfile order[] = {EpdRefreshProfile::Balanced, EpdRefreshProfile::Clear, EpdRefreshProfile::Fast};
+        const auto current = EpdGetRefreshProfile();
+        for (int i = 0; i < 3; ++i) {
+            if (order[i] != current) {
+                continue;
+            }
+            for (int step = 1; step <= 3; ++step) {
+                const auto next = order[(i + step) % 3];
+                if (EpdProfileSupported(next)) {
+                    ok = EpdSetRefreshProfile(next);
+                    break;
+                }
+            }
+            break;
+        }
+    } else if (setting == 1) {
+        const int current = EpdGetFullRefreshCount();
+        for (int i = 0; i < kEpdFullRefreshOptionCount; ++i) {
+            if (kEpdFullRefreshOptions[i] == current) {
+                ok = EpdSetFullRefreshCount(kEpdFullRefreshOptions[(i + 1) % kEpdFullRefreshOptionCount]);
+                break;
+            }
+        }
+    } else {
+        ok = UiThemeSetDark(!UiThemeIsDark());
+        if (ok && UiThemeIsDark()) {
+            ScreenShowToast(LangString_SETTINGS_THEME_NIGHT_HINT);
+        }
+    }
+    if (!ok && setting != 2) {
+        ESP_LOGW(TAG, "operation=screen_cycle setting=%d result=rejected", static_cast<int>(setting));
+    }
+    RefreshScreenControls();
+}
+
+static lv_obj_t* ScreenSetting(lv_obj_t* parent, int x, int y, int width, int height, intptr_t setting) {
+    auto* button = Box(parent, x, y, width, height);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(button, UiColorForeground(), 0);
+    lv_obj_set_style_border_width(button, 2, 0);
+    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
+    lv_obj_set_style_radius(button, height * 2 / 5, 0);
+    HapticAttachClick(button);
+    lv_obj_add_event_cb(button, CycleScreenSetting, LV_EVENT_CLICKED, reinterpret_cast<void*>(setting));
+    const bool compact = setting != 0;
+    auto* icon = Label(button, setting == 2 ? FONT_AWESOME_MOON : FONT_AWESOME_ARROWS_ROTATE);
+    lv_obj_set_style_text_font(icon, &font_awesome_30_1, 0);
+    lv_obj_set_style_text_color(icon, UiColorBackground(), 0);
+    lv_obj_set_style_transform_scale(icon, LV_HOR_RES * (compact ? 192 : 384) / kDesignWidth, 0);
+    lv_obj_align(icon, LV_ALIGN_LEFT_MID, LV_HOR_RES * (compact ? 8 : 25) / kDesignWidth,
+                 -LV_HOR_RES * 8 / kDesignWidth);
+    const int text_x = LV_HOR_RES * (compact ? 48 : 100) / kDesignWidth;
+    const int padding = UiSx(8), gap = UiSy(3);
+    const int text_w = width - text_x - padding;
+    const auto* status_font = UiFont(UiFontRole::Caption);
+    const int title_padding = compact ? UiSx(4) : padding;
+    const int title_w = compact ? width - 2 * title_padding : text_w;
+    const char* title_text = setting == 0 ? LangString_SETTINGS_SCREEN_REFRESH_TITLE
+                               : setting == 1 ? LangString_QUICK_FULL_REFRESH
+                                              : LangString_QUICK_DISPLAY;
+    if (setting == 1 && ScreenMeasureTextWidth(UiFont(), LangString_SETTINGS_SCREEN_FULL_REFRESH_COUNT) <= title_w) {
+        title_text = LangString_SETTINGS_SCREEN_FULL_REFRESH_COUNT;
+    }
+    auto* title = Label(button, title_text);
+    lv_obj_set_style_text_color(title, UiColorBackground(), 0);
+    if (compact) {
+        lv_obj_set_width(title, title_w);
+        lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
+    } else {
+        ScreenFitLabel(title, title_w, height - 2 * padding - status_font->line_height - gap);
+    }
+    lv_obj_set_style_text_align(title, compact ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_update_layout(button);
+    const int title_h = lv_obj_get_height(title);
+    const int title_y = std::max(padding, std::min<int>(height / 5, height * 3 / 5 - gap - title_h));
+    lv_obj_set_pos(title, compact ? title_padding : text_x, title_y);
+    auto* value = Label(button, "");
+    lv_obj_set_style_text_font(value, status_font, 0);
+    lv_obj_set_style_text_color(value, UiColorBackground(), 0);
+    lv_obj_set_size(value, setting == 1 ? title_w : text_w, status_font->line_height);
+    lv_obj_set_style_text_align(value, setting == 1 ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_WRAP);
+    const int value_y = std::max<int>(height * 3 / 5, title_y + title_h + gap);
+    lv_obj_set_pos(value, setting == 1 ? title_padding : text_x, value_y);
+    if (compact) {
+        lv_obj_set_pos(icon, LV_HOR_RES * 8 / kDesignWidth, value_y);
+    }
+    return value;
 }
 
 static lv_obj_t* NativeIcon(lv_obj_t* parent, const lv_image_dsc_t* source) {
@@ -291,7 +408,7 @@ static lv_obj_t* Slider(lv_obj_t* parent, int x, int y, int width, int height, i
     for (auto code : {LV_EVENT_VALUE_CHANGED, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST}) {
         lv_obj_add_event_cb(slider, LightChanged, code, nullptr);
     }
-    const auto* mask = warmth ? &kQuickColorTempMask.image : &kQuickBrightnessMask.image;
+    const auto* mask = warmth ? &kQuickColorTempMask : &kQuickBrightnessMask;
     auto* icon = Box(slider, 0, 0, mask->header.w, mask->header.h);
     lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(icon, LV_OBJ_FLAG_FLOATING);
@@ -347,10 +464,14 @@ void ScreenFrontlightShow() {
     }
     const int margin = width * 40 / kDesignWidth;
     const int inset = std::max(6, width * 12 / kDesignWidth);
-    const int wifi_h = std::max<int>(width * 107 / kDesignWidth, 2 * status_font->line_height + 2 * inset + 4);
-    const int slider_h = std::max(width * 249 / kDesignWidth, 2 * wifi_h + inset);
+    const int available = LV_VER_RES - panel_y - 2 * margin;
+    const int minimum_h = 3 * status_font->line_height + 2 * inset + 4;
+    const int maximum_h = BOARD_HAS_FRONTLIGHT ? (available - 2 * inset) / 3 : (available - inset) / 2;
+    const int wifi_h = std::min(std::max<int>(width * 107 / kDesignWidth, minimum_h), maximum_h);
+    const int slider_h = std::min(std::max(width * 249 / kDesignWidth, 2 * wifi_h + inset),
+                                  available - inset - wifi_h);
     const int content_h = BOARD_HAS_FRONTLIGHT ? slider_h : wifi_h;
-    const int height = std::min<int>(LV_VER_RES - panel_y, content_h + 2 * margin);
+    const int height = content_h + inset + wifi_h + 2 * margin;
     const int radius = width * 28 / kDesignWidth;
     auto* clip = Box(root, 0, panel_y, width, height);
     // 将顶部圆角移出矩形裁剪区，保留底部圆角和连续的两侧边框。
@@ -368,6 +489,8 @@ void ScreenFrontlightShow() {
     const int slider_w = width * 122 / kDesignWidth;
     const int switch_w = BOARD_HAS_FRONTLIGHT ? width * 310 / kDesignWidth : width - 2 * margin;
     const int switch_x = BOARD_HAS_FRONTLIGHT ? width * 58 / kDesignWidth : margin;
+    const int choice_w = BOARD_HAS_FRONTLIGHT ? switch_w : (width - 2 * switch_x - inset) / 2;
+    const int interval_x = width - switch_x - choice_w;
     const int text_x = width * 100 / kDesignWidth;
     const int paw_edge = width * 80 / kDesignWidth;
     const int text_w = switch_w - text_x - paw_edge - inset;
@@ -378,11 +501,11 @@ void ScreenFrontlightShow() {
     lv_obj_set_style_radius(s_ui.wifi, wifi_h * 2 / 5, 0);
     HapticAttachClick(s_ui.wifi);
     lv_obj_add_event_cb(s_ui.wifi, ToggleWifi, LV_EVENT_CLICKED, nullptr);
-    s_ui.wifi_icon = Label(s_ui.wifi, FONT_AWESOME_WIFI);
+    s_ui.wifi_icon = Label(s_ui.wifi, WifiNetworkSelected() ? FONT_AWESOME_WIFI : FONT_AWESOME_SIGNAL);
     lv_obj_set_style_text_font(s_ui.wifi_icon, &font_awesome_30_1, 0);
     lv_obj_set_style_transform_scale(s_ui.wifi_icon, width * 384 / kDesignWidth, 0);
     lv_obj_align(s_ui.wifi_icon, LV_ALIGN_LEFT_MID, width * 25 / kDesignWidth, -width * 8 / kDesignWidth);
-    s_ui.wifi_title = Label(s_ui.wifi, LangString_COMMON_WIFI);
+    s_ui.wifi_title = Label(s_ui.wifi, WifiNetworkSelected() ? LangString_COMMON_WIFI : LangString_COMMON_CELLULAR_4G);
     lv_obj_set_style_text_font(s_ui.wifi_title, status_font, 0);
     lv_obj_set_pos(s_ui.wifi_title, text_x, wifi_h / 5);
     lv_obj_set_width(s_ui.wifi_title, text_w);
@@ -393,7 +516,7 @@ void ScreenFrontlightShow() {
     lv_obj_set_style_text_font(s_ui.wifi_status, status_font, 0);
     lv_obj_set_height(s_ui.wifi_status, status_font->line_height);
     lv_label_set_long_mode(s_ui.wifi_status, LV_LABEL_LONG_DOT);
-    s_ui.wifi_paw = NativeIcon(s_ui.wifi, &kQuickCatPawImage.image);
+    s_ui.wifi_paw = NativeIcon(s_ui.wifi, &kQuickCatPawImage);
     lv_obj_set_size(s_ui.wifi_paw, paw_edge, paw_edge);
     lv_image_set_inner_align(s_ui.wifi_paw, LV_IMAGE_ALIGN_CONTAIN);
     lv_obj_align(s_ui.wifi_paw, LV_ALIGN_RIGHT_MID, -width * 4 / kDesignWidth, 0);
@@ -405,7 +528,7 @@ void ScreenFrontlightShow() {
         lv_obj_set_style_radius(s_ui.light_switch, wifi_h * 2 / 5, 0);
         HapticAttachClick(s_ui.light_switch);
         lv_obj_add_event_cb(s_ui.light_switch, ToggleLight, LV_EVENT_CLICKED, nullptr);
-        s_ui.light_icon = NativeIcon(s_ui.light_switch, &kQuickBrightnessImage.image);
+        s_ui.light_icon = NativeIcon(s_ui.light_switch, &kQuickBrightnessMask);
         lv_obj_align(s_ui.light_icon, LV_ALIGN_LEFT_MID, 6, -16);
         s_ui.light_title = Label(s_ui.light_switch, LangString_SETTINGS_FRONTLIGHT_TITLE);
         lv_obj_set_pos(s_ui.light_title, text_x, wifi_h / 5);
@@ -413,11 +536,18 @@ void ScreenFrontlightShow() {
         lv_obj_set_style_text_font(s_ui.light_status, status_font, 0);
         lv_obj_set_pos(s_ui.light_status, text_x, wifi_h * 3 / 5);
         auto& light = Frontlight::GetInstance();
-        s_ui.brightness =
-            Slider(panel, width * 383 / kDesignWidth, top, slider_w, slider_h, light.target_brightness(), false);
-        s_ui.warmth = Slider(panel, width * 545 / kDesignWidth, top, slider_w, slider_h, light.warmth(), true);
+        const int slider_x = interval_x + (choice_w - 2 * slider_w - margin) / 2;
+        s_ui.brightness = Slider(panel, slider_x, top, slider_w, slider_h, light.target_brightness(), false);
+        s_ui.warmth = Slider(panel, slider_x + slider_w + margin, top, slider_w, slider_h, light.warmth(), true);
         RefreshLightSwitch();
     }
+    const int choice_y = top + content_h + inset;
+    s_ui.refresh_mode = ScreenSetting(panel, switch_x, choice_y, choice_w, wifi_h, 0);
+    const int compact_w = (choice_w - inset) / 2;
+    s_ui.refresh_interval = ScreenSetting(panel, interval_x, choice_y, compact_w, wifi_h, 1);
+    s_ui.theme_mode = ScreenSetting(panel, interval_x + compact_w + inset, choice_y,
+                                    choice_w - compact_w - inset, wifi_h, 2);
+    RefreshScreenControls();
     RefreshWifi(nullptr);
     s_ui.timer = lv_timer_create(RefreshWifi, 1000, nullptr);
     if (auto* display = LVAdapterDisplay::Instance()) {

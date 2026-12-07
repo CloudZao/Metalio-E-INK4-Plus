@@ -28,7 +28,6 @@ struct ReaderPageResult {
     bool navigation_ready = false; // 已物化目标页并关闭导航文件句柄，可直接补绘
     bool chapter_only = false; // 本次只准备章节分页，暂不生成栅格
     bool ok = false;                                                           // 导航和物化结果
-    bool dark = false;                                                         // 准备页面时的界面明暗快照
     bool deferred = false; // 预取因公共需求或执行权忙而延后，允许稍后重试
     bool prefetch = false;                                                     // 仅预取，不发布位置或保存阅读进度
 };

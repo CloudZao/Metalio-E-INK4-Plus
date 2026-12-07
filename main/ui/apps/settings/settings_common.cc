@@ -8,6 +8,7 @@
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/drawing/font/font_awesome.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/runtime/modal.h"
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/screen_scrollbar.h"
@@ -19,6 +20,16 @@ struct SettingsPagingState {
     int index; // 当前目录批次
     int count; // 已知目录批数
 };
+
+static lv_obj_t *s_help = nullptr;
+static UiModal s_help_modal;
+struct SettingsHelpPages {
+    lv_obj_t *body = nullptr; // 固定高度的分页视口
+    int stride = 1; // 一页的像素高度
+    int count = 1; // 总页数
+    int page = 0; // 当前页，从零开始
+};
+static SettingsHelpPages s_help_pages;
 
 static void SettingsPagingEvent(lv_event_t* event);
 
@@ -521,4 +532,150 @@ lv_obj_t* SettingsCreateBackButton(lv_obj_t* parent, lv_event_cb_t callback) {
         lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
     }
     return button;
+}
+
+static lv_obj_t *SettingsHelpContainer(lv_obj_t *parent) {
+    auto *object = lv_obj_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_obj_set_width(object, LV_PCT(100));
+    lv_obj_set_height(object, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(object, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(object, UiSy(8), 0);
+    lv_obj_clear_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+    return object;
+}
+
+static lv_obj_t *SettingsHelpText(lv_obj_t *parent, const char *text, bool centered = false) {
+    auto *label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(label, UiFont(), 0);
+    lv_obj_set_style_text_color(label, UiColorForeground(), 0);
+    lv_obj_set_style_text_align(label, centered ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+    return label;
+}
+
+static void CloseSettingsHelp(void *) {
+    if (s_help) {
+        lv_obj_delete(lv_obj_get_parent(s_help));
+    }
+}
+
+static void ChangeSettingsHelpPage(int direction) {
+    ScreenScrollbarShow(s_help_pages.body);
+    s_help_pages.page = std::clamp(s_help_pages.page + direction, 0, s_help_pages.count - 1);
+    lv_obj_scroll_to_y(s_help_pages.body, s_help_pages.page * s_help_pages.stride, LV_ANIM_OFF);
+    lv_obj_invalidate(s_help_pages.body);
+}
+
+static void SettingsHelpPageGesture(lv_event_t *event) {
+    ScreenHandlePagedGesture(event, [](void*, int direction) {
+        ChangeSettingsHelpPage(direction);
+        return true;
+    }, nullptr);
+}
+
+static void DrawSettingsHelpScrollbar(lv_event_t *event) {
+    ScreenScrollbarDrawRange(event, s_help_pages.page, s_help_pages.count - 1, 1, {UiSx(5), 1, UiSy(12)});
+}
+
+static void FillSettingsHelpPage(lv_obj_t *content, uint32_t first, uint32_t end, int used) {
+    if (end - first <= 1) {
+        return;
+    }
+    const int space = s_help_pages.stride - used;
+    for (uint32_t index = first + 1; index < end; ++index) {
+        auto *item = lv_obj_get_child(content, index);
+        lv_obj_set_y(item, lv_obj_get_style_y(item, LV_PART_MAIN) + space * (index - first) / (end - first - 1));
+    }
+}
+
+static void PaginateSettingsHelp(lv_obj_t *content) {
+    lv_obj_update_layout(s_help);
+    s_help_pages.stride = std::max<int>(1, lv_obj_get_content_height(s_help_pages.body));
+    lv_obj_set_layout(content, LV_LAYOUT_NONE);
+    int y = 0;
+    int page_top = 0;
+    uint32_t first = 0;
+    for (uint32_t index = 0; index < lv_obj_get_child_count(content); ++index) {
+        auto *item = lv_obj_get_child(content, index);
+        const int height = lv_obj_get_height(item);
+        int required = height;
+        if ((index == 0 || lv_obj_get_style_text_font(item, LV_PART_MAIN) == UiFont(UiFontRole::Emphasis)) &&
+            index + 1 < lv_obj_get_child_count(content)) {
+            required += UiSy(8) + lv_obj_get_height(lv_obj_get_child(content, index + 1));
+        }
+        if (index > first && y - page_top + required > s_help_pages.stride) {
+            FillSettingsHelpPage(content, first, index, y - page_top - UiSy(8));
+            page_top += s_help_pages.stride;
+            first = index;
+            y = page_top;
+        }
+        lv_obj_set_pos(item, 0, y);
+        y += height + UiSy(8);
+    }
+    s_help_pages.count = std::max<int>(1, (y - UiSy(8) + s_help_pages.stride - 1) / s_help_pages.stride);
+    lv_obj_set_height(content, s_help_pages.count * s_help_pages.stride);
+    lv_obj_update_layout(s_help);
+    ChangeSettingsHelpPage(0);
+}
+
+void SettingsShowFunctionHelp(lv_obj_t *owner, const char *title, void (*build_content)(lv_obj_t *)) {
+    if (s_help) {
+        return;
+    }
+    auto *mask = lv_obj_create(owner);
+    lv_obj_remove_style_all(mask);
+    lv_obj_set_size(mask, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(mask, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(mask, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(mask, LV_OBJ_FLAG_SCROLLABLE);
+    s_help = lv_obj_create(mask);
+    lv_obj_remove_style_all(s_help);
+    lv_obj_set_size(s_help, LV_PCT(94), LV_PCT(92));
+    lv_obj_center(s_help);
+    lv_obj_set_flex_flow(s_help, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_border_width(s_help, UiSx(1), 0);
+    lv_obj_set_style_border_color(s_help, UiColorForeground(), 0);
+    lv_obj_set_style_border_opa(s_help, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_help, UiSx(8), 0);
+    lv_obj_set_style_pad_all(s_help, UiSx(16), 0);
+    lv_obj_set_style_pad_row(s_help, UiSy(12), 0);
+    lv_obj_set_style_bg_color(s_help, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(s_help, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(s_help, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_help, [](lv_event_t *) {
+        s_help = nullptr;
+        s_help_pages = {};
+    }, LV_EVENT_DELETE, nullptr);
+    s_help_modal.Bind(mask, CloseSettingsHelp, nullptr);
+    auto *head = SettingsHelpContainer(s_help);
+    lv_obj_set_height(head, UiSy(44));
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    auto *heading = SettingsHelpText(head, title);
+    lv_obj_set_width(heading, 0);
+    lv_obj_set_flex_grow(heading, 1);
+    lv_obj_set_style_text_font(heading, UiFont(UiFontRole::Emphasis), 0);
+    auto *close = ScreenCreateSelectableOption(
+        head, "×", [](lv_event_t *) { CloseSettingsHelp(nullptr); }, 0);
+    lv_obj_set_style_min_height(close, 0, 0);
+    lv_obj_set_size(close, kSettingsRoundButtonSize, kSettingsRoundButtonSize);
+    lv_obj_set_style_pad_all(close, 0, 0);
+    lv_obj_set_style_radius(close, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_ext_click_area(close, UiSx(6));
+    auto *body = SettingsHelpContainer(s_help);
+    lv_obj_set_height(body, 0);
+    lv_obj_set_flex_grow(body, 1);
+    ScreenConfigurePagedViewport(body, true);
+    lv_obj_set_style_pad_right(body, UiSx(12), 0);
+    lv_obj_add_event_cb(body, SettingsHelpPageGesture, LV_EVENT_GESTURE, nullptr);
+    lv_obj_add_event_cb(body, DrawSettingsHelpScrollbar, LV_EVENT_DRAW_POST_END, nullptr);
+    ScreenScrollbarAttach(body);
+    s_help_pages.body = body;
+    auto *content = SettingsHelpContainer(body);
+    lv_obj_clear_flag(content, LV_OBJ_FLAG_CLICKABLE);
+    build_content(content);
+    PaginateSettingsHelp(content);
 }

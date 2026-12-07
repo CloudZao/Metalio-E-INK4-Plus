@@ -15,6 +15,9 @@
 #include "ui/common/runtime/page_lifecycle.h"
 #include "business/app_store/app_store_icons.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
+#include "ui/common/drawing/adapter/lv_adapter_display.h"
+#include "ui/common/drawing/display_orient.h"
+#include "ui/common/widgets/screen_frontlight.h"
 #include "ui/common/drawing/font/fontpack_lvgl.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
@@ -38,6 +41,15 @@ struct AppStoreRuntimePage {
     lv_obj_t* content = nullptr;               // 应用可绘制区域
     lv_obj_t* loading = nullptr;               // 应用内容就绪前的居中加载层
     lv_obj_t* status = nullptr;                // 加载状态
+    EpdStatusBar bar; // 宿主状态栏
+    int entry_orientation = kDisplayUiPortrait; // 进入应用前方向
+    int orientation = kDisplayUiPortrait; // 已应用方向，待机不改变
+    int pending_orientation = -1; // 尚未执行的最后一次请求
+    bool status_bar_visible = true; // 当前状态栏显隐，仅影响本应用
+    int pending_status_bar_visible = -1; // 尚未执行的显隐请求
+    xz_app_layout_t on_layout = nullptr; // ELF 布局通知
+    void* layout_context = nullptr; // 布局回调数据
+    bool started = false; // ELF 入口已经执行
     bool closing = false;                      // 已离页时禁止执行 ELF 入口
     uint32_t loading_sequence = 0;             // 加载页创建前最后提交的物理帧
 };
@@ -93,6 +105,7 @@ static void* Button(void* parent, int x, int y, int width, int height, const cha
     lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
     Style(button, x, y, width, height);
     lv_obj_set_style_border_width(button, 2, 0);
+    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
     auto* label = lv_label_create(button);
     lv_obj_set_width(label, width - 12);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
@@ -181,20 +194,148 @@ static uint32_t ReadAsset(void* context, uint32_t offset, void* buffer, uint32_t
 
 static lv_obj_t* CreateRuntime();
 
+static_assert(XZ_APP_ORIENT_PORTRAIT == static_cast<int>(kDisplayUiPortrait));
+static_assert(XZ_APP_ORIENT_LAND_LEFT == static_cast<int>(kDisplayUiLandLeft));
+static_assert(XZ_APP_ORIENT_LAND_RIGHT == static_cast<int>(kDisplayUiLandRight));
+static_assert(XZ_APP_ORIENT_PORTRAIT_DOWN == static_cast<int>(kDisplayUiPortraitDown));
+
+static AppStoreRuntimePage* ActiveLayoutPage(void* host) {
+    auto* page = s_active_page;
+    if (!page || host != &page->runtime->services || page->closing ||
+        !page->runtime->services.open || page->runtime->services.closing ||
+        lv_obj_get_screen(page->content) != lv_screen_active() ||
+        StandbyPresentation::IsActive() || StandbyPresentation::IsResuming()) {
+        return nullptr;
+    }
+    return page;
+}
+
+static int SetOrientation(void* host, int orientation) {
+    auto* page = ActiveLayoutPage(host);
+    if (!page) {
+        return XZ_APP_ERR_NOT_READY;
+    }
+    if (orientation < XZ_APP_ORIENT_PORTRAIT || orientation > XZ_APP_ORIENT_PORTRAIT_DOWN) {
+        return XZ_APP_ERR_INVALID;
+    }
+    page->pending_orientation = orientation;
+    return XZ_APP_OK;
+}
+
+static int GetOrientation(void* host) {
+    auto* page = ActiveLayoutPage(host);
+    return page ? page->orientation : XZ_APP_ERR_NOT_READY;
+}
+
+static int SetStatusBarVisible(void* host, int visible) {
+    auto* page = ActiveLayoutPage(host);
+    if (!page) {
+        return XZ_APP_ERR_NOT_READY;
+    }
+    if (visible != 0 && visible != 1) {
+        return XZ_APP_ERR_INVALID;
+    }
+    page->pending_status_bar_visible = visible;
+    return XZ_APP_OK;
+}
+
+static int GetStatusBarVisible(void* host) {
+    auto* page = ActiveLayoutPage(host);
+    return page ? static_cast<int>(page->status_bar_visible) : XZ_APP_ERR_NOT_READY;
+}
+
+static int SetOnLayout(void* host, xz_app_layout_t callback, void* context) {
+    auto* page = ActiveLayoutPage(host);
+    if (!page) {
+        return XZ_APP_ERR_NOT_READY;
+    }
+    page->on_layout = callback;
+    page->layout_context = context;
+    if (callback) {
+        callback(context, page->orientation, page->runtime->api.width, page->runtime->api.height);
+    }
+    return XZ_APP_OK;
+}
+
+static void ApplyPendingLayout(AppStoreRuntimePage& page) {
+    if ((page.pending_orientation < 0 && page.pending_status_bar_visible < 0) ||
+        StandbyPresentation::IsActive() ||
+        StandbyPresentation::IsResuming() || ScreenFrontlightIsVisible() ||
+        page.runtime->services.transition_pending || !EpdTryBeginUiRender()) {
+        return;
+    }
+    struct RenderGuard {
+        ~RenderGuard() {
+            EpdEndUiRender();
+        }
+    } guard;
+    const int orientation = page.pending_orientation >= 0 ? page.pending_orientation : page.orientation;
+    const bool visible = page.pending_status_bar_visible >= 0 ? page.pending_status_bar_visible != 0
+                                                             : page.status_bar_visible;
+    page.pending_orientation = -1;
+    page.pending_status_bar_visible = -1;
+    const bool orientation_changed = DisplayUiSetOrient(orientation);
+    if (orientation_changed || visible != page.status_bar_visible) {
+        page.orientation = orientation;
+        page.status_bar_visible = visible;
+        auto& api = page.runtime->api;
+        // 关闭旧尺寸键盘，应用可在重排后重新创建。
+        api.keyboard_close(api.host_context);
+        lv_obj_set_width(page.bar.overlay, LV_HOR_RES);
+        lv_obj_set_width(page.bar.bar, LV_HOR_RES);
+        lv_obj_set_width(page.bar.low_battery_popup, LV_HOR_RES * 9 / 10);
+        if (visible) {
+            lv_obj_remove_flag(page.bar.bar, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(page.bar.overlay, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(page.bar.bar, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(page.bar.overlay, LV_OBJ_FLAG_HIDDEN);
+        }
+        const int top = visible ? page.bar.height : 0;
+        lv_obj_set_pos(page.content, 0, top);
+        lv_obj_set_size(page.content, LV_HOR_RES, LV_VER_RES - top);
+        lv_obj_update_layout(lv_obj_get_screen(page.content));
+        api.width = lv_obj_get_width(page.content);
+        api.height = lv_obj_get_height(page.content);
+        EpdCancelPageTurn();
+        if (auto* display = LVAdapterDisplay::Instance()) {
+            display->RequestFullOnNextCommit();
+        }
+        api.request_screen_change(api.host_context);
+        for (auto* input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
+            if (lv_indev_get_type(input) == LV_INDEV_TYPE_POINTER) {
+                lv_indev_reset(input, nullptr);
+                lv_indev_wait_release(input);
+            }
+        }
+        if (page.on_layout) {
+            page.on_layout(page.layout_context, orientation, api.width, api.height);
+        }
+        lv_obj_invalidate(lv_obj_get_screen(page.content));
+    }
+}
+
 static void Tick() {
     auto* page = s_active_page;
     if (!page) {
         return;
     }
     auto& runtime = *page->runtime;
-    if (page->closing || !runtime.executable->ready.load()) {
+    if (page->closing) {
+        return;
+    }
+    if (page->started) {
+        ApplyPendingLayout(*page);
+        return;
+    }
+    if (!runtime.executable->ready.load()) {
         return;
     }
     if (static_cast<int32_t>(EpdGetStats().completed - page->loading_sequence) <= 0) {
         return;
     }
-    s_runtime_lifecycle.Unbind();
     if (!runtime.executable->loaded) {
+        s_runtime_lifecycle.Unbind();
         lv_label_set_text(page->status, runtime.executable->error.c_str());
         return;
     }
@@ -216,11 +357,22 @@ static void Tick() {
                    WidgetEnabled,
                    LocalDate};
     AppRuntimeServicesBind(runtime.services, runtime.api, page->content, runtime.executable->item);
+    runtime.api.capabilities |= XZ_APP_CAP_ORIENTATION | XZ_APP_CAP_STATUS_BAR;
+    runtime.api.set_orientation = SetOrientation;
+    runtime.api.get_orientation = GetOrientation;
+    runtime.api.set_on_layout = SetOnLayout;
+    runtime.api.set_status_bar_visible = SetStatusBarVisible;
+    runtime.api.get_status_bar_visible = GetStatusBarVisible;
+    page->started = true;
     char* args[] = {reinterpret_cast<char*>(&runtime.api), nullptr};
     const int result = esp_elf_request(&runtime.executable->elf, 0, 1, args);
     if (result != 0) {
         ESP_LOGE("AppRuntime", "operation=launch stage=entry result=failed code=%d", result);
         AppRuntimeServicesClose(runtime.services);
+        page->pending_orientation = -1;
+        page->pending_status_bar_visible = -1;
+        page->on_layout = nullptr;
+        s_runtime_lifecycle.Unbind();
         lv_obj_clean(page->content);
         // 入口失败后立即释放 ELF，不等页面删除；返回值保留在日志供定位。
         runtime.executable->Close();
@@ -279,7 +431,10 @@ static lv_obj_t* CreateRuntime() {
     lv_obj_set_style_bg_color(root, UiColorBackground(), 0);
     lv_obj_set_style_text_color(root, UiColorForeground(), 0);
     lv_obj_set_style_text_font(root, UiFont(), 0);
-    auto bar = ScreenCreateStatusBar(root);
+    page->entry_orientation = DisplayUiGetOrient();
+    page->orientation = page->entry_orientation;
+    page->bar = ScreenCreateStatusBar(root);
+    const auto& bar = page->bar;
     page->content = lv_obj_create(root);
     Style(page->content, 0, bar.height, LV_HOR_RES, LV_VER_RES - bar.height);
     lv_obj_set_style_border_width(page->content, 0, 0);
@@ -316,6 +471,9 @@ static lv_obj_t* CreateRuntime() {
     lv_obj_center(group);
     page->loading_sequence = EpdGetStats().submitted;
     s_runtime_lifecycle.Bind(root, {Tick, [](UiPagePowerEvent event) {
+        if (s_active_page && event == UiPagePowerEvent::ResumeCalibration) {
+            DisplayUiSetOrient(s_active_page->orientation);
+        }
         if (s_active_page && event == UiPagePowerEvent::PauseApplications) {
             AppNetworkStop(s_active_page->runtime->services.network, false);
         }
@@ -333,4 +491,22 @@ static lv_obj_t* CreateRuntime() {
 void AppStoreScreen::Launch(const AppStoreItem& item) {
     s_pending = item;
     ScreenNavigateTo(CreateRuntime);
+}
+
+void AppStoreScreen::PrepareNavigation() {
+    auto* page = s_active_page;
+    if (!page || page->closing) {
+        return;
+    }
+    page->closing = true;
+    page->pending_orientation = -1;
+    page->pending_status_bar_visible = -1;
+    page->on_layout = nullptr;
+    s_runtime_lifecycle.Unbind();
+    AppRuntimeServicesClose(page->runtime->services);
+    if (DisplayUiSetOrient(page->entry_orientation)) {
+        if (auto* display = LVAdapterDisplay::Instance()) {
+            display->RequestFullOnNextCommit();
+        }
+    }
 }

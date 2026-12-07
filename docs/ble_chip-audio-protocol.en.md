@@ -26,6 +26,8 @@ Audio travels over I2S, separately from AT control. The host is an I2S slave clo
 
 ## 3. Operating modes
 
+Settings → Bluetooth provides Help in the Modes and features section, covering the four modes, pairing and usage. Swipe to turn pages; use the close button or Back to dismiss the window.
+
 ### Mode 1: local audio
 
 ```text
@@ -96,8 +98,10 @@ The exact meaning of `AT+PP=1` is undocumented and should not be equated with pa
 
 ## 5. Other AT commands
 
+Background audio initialization first queries the Bluetooth firmware version. For a valid `Vmajor.minor` version above `V1.03`, it checks the module name: `METALIO-E-INK4` for 397 and `METALIO-E-INK4-PLUS` for 470, including their global variants. If the name differs, it sets the name, waits for the module to restart and reads it back before initializing the audio mode. Unsupported or unrecognized versions and failed queries preserve the existing name and allow audio initialization to continue.
+
 - **Version**: send `AT+GVER=1\r\n`; accept `AT+GVER=V...`, 2–63 bytes, restricted to letters, digits and `.-_+`. Parameterless `AT+GVER\r` compatibility/reply format is unconfirmed.
-- **Name**: `AT+GLBN=1\r` returns `AT+LOCAL_NAME=<name>`. `AT+SLBN=<name>\r` restarts after about 700 ms. Reject the command-shaped echo, restore mode and query again. Host setters allow 1–63 bytes without control characters; module limits are unspecified. The UI is read-only.
+- **Name**: `AT+GLBN=1\r` returns `AT+LOCAL_NAME=<name>`. `AT+SLBN=<name>\r` restarts after about 700 ms. Reject the command-shaped echo; automatic configuration queries the name again after restart and restores the audio mode. Module name limits are unspecified. The UI is read-only; no manual rename UI or API is provided.
 - **Media**: `AT+PP\r` toggles playback, with `AT+PREV\r`, `AT+NEXT\r` and `AT+VOLDOWN\r`. Exact volume-up spelling is unconfirmed; do not assume `AT+VOLUP` is valid. `MPAUSE` conditions and dedicated handling are unspecified. Host software volume is independent.
 - **Sample rate**: mode 1 lists `AT+SAMPLE=N\r` for 8000, 16000, 44100, 48000, 88200 or 96000. Replies, default, persistence and restart requirements are unspecified. It is not integrated; coordinate the whole I2S/audio path before changing the configured 16 kHz.
 - **UART baud**: `AT+SUARTBAUD` syntax/replies are unspecified. The host initializes at 115200 without dynamic switching.

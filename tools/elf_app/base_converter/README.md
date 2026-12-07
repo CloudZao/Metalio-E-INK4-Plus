@@ -16,7 +16,7 @@ Enter decimal `255` to see hexadecimal `FF` and octal `377`. Changing input base
 
 ## Compatibility and limits
 
-Range is 0–4294967295, without signed/two's-complement interpretation, fractions or arbitrary precision. Requires at least 600×1000; state is not persisted.
+Range is 0–4294967295, without signed/two's-complement interpretation, fractions or arbitrary precision. Requires at least 480×720; state is not persisted.
 
 [base_converter.c](base_converter.c) · [Shared interfaces and lifecycle](../README.md#5-capability-interfaces)
 
@@ -26,6 +26,7 @@ From the repository root, activate the matching ESP toolchain and set `$compiler
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/base_converter -Target esp32s31 -OutputDirectory ./tools/elf_app/base_converter/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/base_converter -Target esp32s3 -OutputDirectory ./tools/elf_app/base_converter/build/397
 ```
 
 Output is `build/470/base_converter.elf` relative to this app. See [shared instructions](../README.md#8-publishing-and-device-operations) for the environment, installation manifest and publication requirements.

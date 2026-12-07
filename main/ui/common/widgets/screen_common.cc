@@ -21,6 +21,7 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/drawing/rendering/epd_content_policy.h"
 
 LV_FONT_DECLARE(font_awesome_30_1);
 
@@ -64,13 +65,10 @@ static void ScreenDialogActionClicked(lv_event_t* event) {
 }
 
 static const lv_image_dsc_t* DotBackdropImg() {
-    static bool was_dark = false;
-    const bool dark = UiThemeIsDark();
-    if (!s_dot_backdrop_ready || was_dark != dark) {
+    if (!s_dot_backdrop_ready) {
         lv_image_cache_drop(&s_dot_backdrop_img);
-        was_dark = dark;
         for (int i = 0; i < kDotBackdropW * kDotBackdropH; ++i) {
-            s_dot_backdrop_l8[i] = dark ? 0x00 : 0xFF;
+            s_dot_backdrop_l8[i] = 0xFF;
         }
         for (int gy = 0; gy < kDotBackdropH; gy += kDotPitch) {
             const int x0 = ((gy / kDotPitch) & 1) ? (kDotPitch / 2) : 2;
@@ -79,7 +77,7 @@ static const lv_image_dsc_t* DotBackdropImg() {
                     for (int dx = 0; dx < kDotSize; ++dx) {
                         const int x = (gx + dx) % kDotBackdropW;
                         const int y = (gy + 2 + dy) % kDotBackdropH;
-                        s_dot_backdrop_l8[y * kDotBackdropW + x] = dark ? 0xFF : 0x00;
+                        s_dot_backdrop_l8[y * kDotBackdropW + x] = 0x00;
                     }
                 }
             }
@@ -197,9 +195,10 @@ EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr) {
     out.battery_label = lv_label_create(right_icons);
     lv_label_set_text(out.battery_label, FONT_AWESOME_BATTERY_FULL);
     lv_obj_set_style_text_font(out.battery_label, &font_awesome_30_1, 0);
+    lv_obj_set_style_transform_scale(out.battery_label, 300, 0);
     lv_obj_set_style_text_color(out.battery_label, UiColorForeground(), 0);
     // 补偿固定图标字体可见中心与 LVGL 居中取整的差异。
-    lv_obj_set_style_translate_y(out.battery_label, 1, 0);
+    lv_obj_set_style_translate_y(out.battery_label, -1, 0);
     lv_obj_clear_flag(out.battery_label, LV_OBJ_FLAG_CLICKABLE);
 
     out.overlay = lv_obj_create(scr);
@@ -313,6 +312,7 @@ void ScreenApplyDotBackdrop(lv_obj_t* obj) {
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_image_src(obj, DotBackdropImg(), 0);
     lv_obj_set_style_bg_image_tiled(obj, true, 0);
+    EpdSetContentRole(obj, EpdContentRole::UiMonochrome);
 }
 
 void ScreenStyleDialogCard(lv_obj_t* card, lv_coord_t padding) {
@@ -336,7 +336,11 @@ void ScreenDismissChoiceDialog() {
     }
 }
 
-lv_obj_t* ScreenShowChoiceDialog(lv_obj_t* parent, const char* title, ScreenDialogAction* actions, size_t count) try {
+lv_obj_t* ScreenShowChoiceDialog(lv_obj_t* parent, const char* title, ScreenDialogAction* actions, size_t count,
+                                  lv_obj_t** title_label) try {
+    if (title_label) {
+        *title_label = nullptr;
+    }
     if (!parent || !actions || count == 0 || count > 3 || s_choice_dialog) {
         return nullptr;
     }
@@ -391,6 +395,9 @@ lv_obj_t* ScreenShowChoiceDialog(lv_obj_t* parent, const char* title, ScreenDial
     }
     lv_obj_update_layout(card);
     lv_obj_center(card);
+    if (title_label) {
+        *title_label = label;
+    }
     return mask;
 } catch (const std::bad_alloc&) {
     ESP_LOGE("ScreenDialog", "operation=create result=no_memory");

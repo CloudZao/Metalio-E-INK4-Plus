@@ -30,7 +30,6 @@ extern const char* LangString_BOOK_ILLUSTRATION;
 extern const char* LangString_BOOK_TEXT_DIRECTION;
 extern const char* LangString_BOOK_TEXT_LEFT_TO_RIGHT;
 extern const char* LangString_BOOK_TEXT_RIGHT_TO_LEFT;
-extern const char* LangString_BOOK_TURN_SLIDE;
 extern const char* LangString_BOOK_TURN_PUSH;
 extern const char* LangString_BOOK_TURN_TITLE;
 extern const char* LangString_BOOK_SHAKE_TURN;

@@ -3,6 +3,7 @@
 #include "app_api.h"
 
 struct AppNetwork;
+struct AppFiles;
 
 /** @brief 创建只由宿主持有的应用网络会话。 */
 std::shared_ptr<AppNetwork> AppNetworkCreate();
@@ -30,6 +31,16 @@ int AppNetworkDiagnostics(const std::shared_ptr<AppNetwork>& state, uint32_t id,
 
 /** @brief 异步连接或提交 HTTP 请求，复制所有应用输入。 */
 int AppNetworkOpen(const std::shared_ptr<AppNetwork>& state, const xz_app_net_config_t* config, uint32_t* id);
+
+/** @brief 打开宿主音频 HTTP GET 流，使用接收超时而非整首播放期限 */
+int AppNetworkOpenAudio(const std::shared_ptr<AppNetwork>& state, const char* url, uint32_t* id);
+
+/** @brief 校验音频直链，沿用托管 HTTP 输入限制 */
+bool AppNetworkAudioUrlValid(const char* url);
+
+/** @brief HTTP GET 在现有网络工作线程中直接写入应用子目录，完成后事务提交 */
+int AppNetworkDownload(const std::shared_ptr<AppNetwork>& state, const std::shared_ptr<AppFiles>& files,
+                       const xz_app_net_config_t* config, const char* path, bool overwrite, uint32_t* id);
 
 /** @brief 复制一条待发送负载，不阻塞 UI。 */
 int AppNetworkSend(const std::shared_ptr<AppNetwork>& state, uint32_t id, const void* data,

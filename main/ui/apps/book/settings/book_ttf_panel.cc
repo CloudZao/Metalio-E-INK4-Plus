@@ -494,6 +494,7 @@ void TtfRebuildContent() {
             lv_obj_set_style_border_side(size_row,
                                          static_cast<lv_border_side_t>(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_BOTTOM), 0);
             lv_obj_set_style_border_width(size_row, 1, 0);
+            lv_obj_set_style_border_color(size_row, UiColorForeground(), 0);
             lv_obj_set_style_pad_ver(size_row, UiSy(8), 0);
             lv_obj_set_flex_flow(size_row, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(size_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -567,6 +568,7 @@ void TtfRebuildContent() {
                                   LV_FLEX_ALIGN_CENTER);
             lv_obj_set_style_border_side(progress_head, LV_BORDER_SIDE_TOP, 0);
             lv_obj_set_style_border_width(progress_head, 1, 0);
+            lv_obj_set_style_border_color(progress_head, UiColorForeground(), 0);
             lv_obj_set_style_pad_top(progress_head, UiSy(12), 0);
             Book_DisableScroll(progress_head);
             auto* stage = lv_label_create(progress_head);

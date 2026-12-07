@@ -375,7 +375,7 @@ void epd_renderer_init(enum EpdInitOptions options) {
     render_context.static_line_buffer = NULL;
 
     render_context.frame_done = xSemaphoreCreateBinary();
-    render_context.prefill_done = xSemaphoreCreateCounting(NUM_RENDER_THREADS, 0);
+    render_context.prefill_done = xSemaphoreCreateBinary();
     assert(render_context.prefill_done != NULL);
 
     for (int i = 0; i < NUM_RENDER_THREADS; i++) {
@@ -402,8 +402,8 @@ void epd_renderer_init(enum EpdInitOptions options) {
     if (display != NULL && display->bus_width == 16) {
         queue_len = max(queue_len, 64);
     }
-    // 每线程保留 127 个可用槽，两线程共同承担 192 行预填及扫描抖动。
-    queue_len = max(queue_len, 128);
+    // 8 位总线的 63 行领取触发要求两条队列各至少 32 槽，含一个空槽。
+    queue_len = max(queue_len, 32);
     ESP_LOGD("epd", "line queue len=%d threads=%d (stream prefill)", queue_len, NUM_RENDER_THREADS);
 
     if (render_context.conversion_lut == NULL) {

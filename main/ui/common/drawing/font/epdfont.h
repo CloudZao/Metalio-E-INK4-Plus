@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/** epdfont v1 — SD 卡轻量位图字体（索引常驻，位图按需/按页加载）。 */
+/** epdfont v1 — SD 卡轻量位图字体（区间索引常驻，字形信息缓存有界，位图按需加载）。 */
 
 #define EPDFONT_MAGIC "EPDFONT\0"
 #define EPDFONT_VERSION 1
@@ -57,7 +57,7 @@ typedef struct epdfont_t epdfont_t;
 /** @brief 打开 SD 卡上的位图字体，成功返回句柄，失败返回空指针。 */
 epdfont_t* epdfont_open(const char* path);
 
-/** @brief 关闭字体文件并释放索引、页缓存及字体句柄。 */
+/** @brief 关闭字体文件并释放区间索引、字形信息缓存、页缓存及字体句柄。 */
 void epdfont_close(epdfont_t* font);
 
 /** @brief 获取 LVGL 字体对象，其生命周期与字体句柄相同。 */
@@ -71,9 +71,6 @@ uint32_t epdfont_glyph_count(const epdfont_t* font);
 
 /** @brief 按 UTF-8 文本收集码点并预读字形到页缓存，供后续绘制复用。 */
 bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len);
-
-/** @brief 清空字形页缓存并保留度量信息，下一次预热重新载入位图。 */
-void epdfont_clear_page_cache(epdfont_t* font);
 
 #ifdef __cplusplus
 }

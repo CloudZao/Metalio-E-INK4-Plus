@@ -7,8 +7,6 @@
 #include <cJSON.h>
 #include <esp_log.h>
 #include <strings.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include "business/cloud/push_resources_parse.h"
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
@@ -18,7 +16,6 @@
 #include "business/cloud/push_resources_library.h"
 #include "business/cloud/push_resources_priv.h"
 #include "business/cloud/wallpaper_cloud_library.h"
-#include "business/reader/book_library.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/network/http/api_http.h"
 #include "sysmgmt/power/policy/power_policy.h"
@@ -39,7 +36,7 @@ static const char* ResourceFormatForLog(const std::string& value) {
     return "unknown";
 }
 
-static void LogResourceSummary(const cJSON* item, const CloudPushResource& res, size_t index) {
+static void LogResourceSummary(const CloudPushResource& res, size_t index) {
     const char* type = res.type == PushResourceType::kBook    ? "BOOK"
                        : res.type == PushResourceType::kBadge ? "BADGE"
                                                               : "FONT";
@@ -47,12 +44,8 @@ static void LogResourceSummary(const cJSON* item, const CloudPushResource& res, 
     if (std::strcmp(format, "unknown") == 0) {
         format = ResourceFormatForLog(res.name);
     }
-    const cJSON* width = cJSON_GetObjectItemCaseSensitive(item, "coverWidth");
-    const cJSON* height = cJSON_GetObjectItemCaseSensitive(item, "coverHeight");
-    const int w = cJSON_IsNumber(width) && width->valueint > 0 ? width->valueint : 0;
-    const int h = cJSON_IsNumber(height) && height->valueint > 0 ? height->valueint : 0;
-    ESP_LOGI(kPushResourcesTag, "list item=%u type=%s file_format=%s cover_format=%s cover_size=%dx%d",
-             static_cast<unsigned>(index), type, format, ResourceFormatForLog(res.cover_image_url), w, h);
+    ESP_LOGD(kPushResourcesTag, "list item=%u type=%s file_format=%s",
+             static_cast<unsigned>(index), type, format);
 }
 
 const char* CloudPushResource::TypeLabel() const {
@@ -66,15 +59,6 @@ const char* CloudPushResource::TypeLabel() const {
         default:
             return LangString_COMMON_UNKNOWN;
     }
-}
-
-const std::string& CloudPushResource::CoverThumbUrl() const {
-    return cover_image_url;
-}
-
-bool CloudPushResource::HasCoverThumb() const {
-    return (type == PushResourceType::kBook || type == PushResourceType::kBadge || type == PushResourceType::kFont) &&
-           !cover_image_url.empty();
 }
 
 std::string CloudPushResource::LocalPath() const {
@@ -102,15 +86,6 @@ std::string CloudPushResource::LocalPath() const {
         return path;
     }
     return {};
-}
-
-bool CloudPushResource::IsDownloaded() const {
-    struct stat st{};
-    const std::string path = LocalPath();
-    if (path.empty() || stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
-        return false;
-    }
-    return st.st_size > 0;
 }
 
 // 网络输入只保留一个块；资源对象逐条交给现有 cJSON 校验。
@@ -284,7 +259,7 @@ private:
             }
             CloudPushResource resource;
             if (ParsePushResourceObject(item.get(), resource)) {
-                LogResourceSummary(item.get(), resource, out_.size());
+                LogResourceSummary(resource, out_.size());
                 out_.push_back(std::move(resource));
             } else {
                 ESP_LOGW(kPushResourcesTag, "skip invalid push resource item");
@@ -476,15 +451,10 @@ bool ParsePushResourceObject(const cJSON* obj, CloudPushResource& out) {
     const cJSON* task_id = cJSON_GetObjectItemCaseSensitive(obj, "taskId");
     const cJSON* resource_id = cJSON_GetObjectItemCaseSensitive(obj, "resourceId");
     const cJSON* name = cJSON_GetObjectItemCaseSensitive(obj, "name");
-    const cJSON* resource_name = cJSON_GetObjectItemCaseSensitive(obj, "resourceName");
     const cJSON* download_url = cJSON_GetObjectItemCaseSensitive(obj, "downloadUrl");
-    const cJSON* cover_image_url = cJSON_GetObjectItemCaseSensitive(obj, "coverImageUrl");
     const cJSON* file_size = cJSON_GetObjectItemCaseSensitive(obj, "fileSize");
     const cJSON* sha256 = cJSON_GetObjectItemCaseSensitive(obj, "sha256");
     const cJSON* format = cJSON_GetObjectItemCaseSensitive(obj, "format");
-    const cJSON* page_count = cJSON_GetObjectItemCaseSensitive(obj, "pageCount");
-    const cJSON* font_style = cJSON_GetObjectItemCaseSensitive(obj, "fontStyle");
-    const cJSON* font_weight = cJSON_GetObjectItemCaseSensitive(obj, "fontWeight");
 
     if (!cJSON_IsString(resource_type) || resource_type->valuestring == nullptr || !cJSON_IsString(task_id) ||
         task_id->valuestring == nullptr || task_id->valuestring[0] == '\0' || !cJSON_IsString(name) ||
@@ -505,14 +475,7 @@ bool ParsePushResourceObject(const cJSON* obj, CloudPushResource& out) {
         out.resource_id = resource_id->valuestring;
     }
     out.name = name->valuestring;
-    if (cJSON_IsString(resource_name) && resource_name->valuestring != nullptr) {
-        out.resource_name = resource_name->valuestring;
-    }
     out.download_url = download_url->valuestring;
-    if (cJSON_IsString(cover_image_url) && cover_image_url->valuestring != nullptr &&
-        cover_image_url->valuestring[0] != '\0') {
-        out.cover_image_url = cover_image_url->valuestring;
-    }
     ParseUint64Field(file_size, &out.file_size);
     if (cJSON_IsString(sha256) && sha256->valuestring != nullptr) {
         out.sha256 = sha256->valuestring;
@@ -520,42 +483,17 @@ bool ParsePushResourceObject(const cJSON* obj, CloudPushResource& out) {
     if (cJSON_IsString(format) && format->valuestring != nullptr) {
         out.format = format->valuestring;
     }
-    if (cJSON_IsNumber(page_count)) {
-        out.page_count = page_count->valueint;
-    } else {
-        uint64_t pc = 0;
-        if (ParseUint64Field(page_count, &pc) && pc <= static_cast<uint64_t>(INT_MAX)) {
-            out.page_count = static_cast<int>(pc);
-        }
-    }
-    if (cJSON_IsString(font_style) && font_style->valuestring != nullptr) {
-        out.font_style = font_style->valuestring;
-    }
-    if (cJSON_IsNumber(font_weight)) {
-        out.font_weight = font_weight->valueint;
-    }
     return true;
 }
 
 CloudBookTask ToBookTask(const CloudPushResource& item) {
     CloudBookTask t;
-    t.task_id = item.task_id;
     t.book_id = item.resource_id;
     t.name = item.name;
-    if (!item.resource_name.empty()) {
-        t.title = item.resource_name;
-    } else {
-        t.title = TitleFromPath(item.name.c_str());
-        if (t.title.empty()) {
-            t.title = item.name;
-        }
-    }
     t.format = item.format;
     t.download_url = item.download_url;
-    t.cover_image_url = item.cover_image_url;
     t.file_size = item.file_size;
     t.sha256 = item.sha256;
-    t.page_count = item.page_count;
     return t;
 }
 

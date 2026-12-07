@@ -45,6 +45,8 @@ tools/ebook/.venv/
 !components/elf_loader/**
 !components/json/
 !components/json/**
+!components/minimp3/
+!components/minimp3/**
 
 # Generated sample app packages and reading pages.
 tools/elf_app/**/*.elf
@@ -61,3 +63,9 @@ tools/elf_app/imaging/icon.pbm
 # Generated ELF build trees and resource headers.
 /tools/elf_app/*/build/
 /tools/elf_app/gravity_maze/music_assets.h
+
+/tools/elf_app/whack_mole/assets.bin
+/tools/elf_app/whack_mole/mole_assets.h
+/tools/elf_app/mp3_player_470_test.zip
+/tools/elf_app/mp3_player/music/test-01.mp3
+/tools/elf_app/mp3_player/music/test-02.mp3

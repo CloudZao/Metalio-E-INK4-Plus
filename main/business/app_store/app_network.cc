@@ -24,6 +24,7 @@
 #include "http.h"
 #include "network_interface.h"
 #include "app_network.h"
+#include "app_files.h"
 #include "boards/common/board/board.h"
 #include "infra/network/http/download_gate.h"
 #include "sysmgmt/power/policy/power_policy.h"
@@ -71,6 +72,8 @@ struct AppNetworkConnection {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> running{true}; // 包含底层接收线程退出
     DownloadGate gate;
+    std::shared_ptr<AppFileDownload> download; // 仅网络工作线程执行文件 I/O，退出前归还写入预留
+    bool audio_stream = false; // 宿主音频按需消费，不限制整首播放时长
     std::mutex mutex; // 仅保护有界内存复制和状态，不跨网络操作持有
     xz_app_net_status_t status{sizeof(xz_app_net_status_t), XZ_APP_NET_OPENING};
     std::array<AppNetworkRecord, kRecordCount> records{};
@@ -133,7 +136,9 @@ static void SetFailure(AppNetworkConnection& connection, int result, int code, c
             first = true;
         }
     }
-    if (first && !NetworkCancelled(connection)) {
+    if (first && !NetworkCancelled(connection) && result != XZ_APP_ERR_EXISTS &&
+        std::strcmp(stage, "download_commit") != 0 &&
+        !(result == XZ_APP_ERR_NOT_FOUND && std::strcmp(stage, "download_file_open") == 0)) {
         const esp_log_level_t level = result == XZ_APP_ERR_MEMORY || !std::strcmp(stage, "exception") ? ESP_LOG_ERROR : ESP_LOG_WARN;
         ESP_LOG_LEVEL_LOCAL(level, TAG, "operation=connection id=%lu protocol=%lu stage=%s result=%d code=%d",
                  static_cast<unsigned long>(connection.id), static_cast<unsigned long>(connection.protocol), stage, result, code);
@@ -148,7 +153,7 @@ static bool QueueReceived(AppNetworkConnection& connection, const void* data, si
     if (connection.status.result != XZ_APP_OK) {
         return false;
     }
-    const bool stream = connection.protocol == XZ_APP_NET_TCP || connection.protocol == XZ_APP_NET_TLS;
+    const bool stream = connection.audio_stream || connection.protocol == XZ_APP_NET_TCP || connection.protocol == XZ_APP_NET_TLS;
     if (stream && !length) {
         return true;
     }
@@ -219,7 +224,7 @@ static void RunHttp(AppNetworkConnection& connection, NetworkInterface& network)
     }
     const int64_t deadline = connection.deadline_us;
     http->SetTimeout(connection.timeout_ms);
-    http->SetRequestDeadline(deadline);
+    http->SetRequestDeadline(connection.audio_stream ? 0 : deadline);
     http->SetKeepAlive(false);
     for (uint32_t index = 0; index < connection.header_count; ++index) {
         http->SetHeader(connection.headers[index].first, connection.headers[index].second);
@@ -258,32 +263,81 @@ static void RunHttp(AppNetworkConnection& connection, NetworkInterface& network)
         }
     }
     MarkConnected(connection);
+    uint64_t expected = 0;
+    bool length_known = false;
+    if (connection.download || connection.audio_stream) {
+        if (status != 200) {
+            SetFailure(connection, XZ_APP_ERR_IO, status, "download_status");
+            return;
+        }
+        const auto length = http->GetResponseHeader("content-length");
+        if (!length.empty()) {
+            length_known = true;
+            const auto first = length.find_first_not_of(" \t");
+            const auto last = length.find_last_not_of(" \t");
+            if (first == std::string::npos) {
+                SetFailure(connection, XZ_APP_ERR_INVALID, 0, "download_length");
+                return;
+            }
+            for (size_t index = first; index <= last; ++index) {
+                const char c = length[index];
+                if (c < '0' || c > '9' || expected > (UINT64_MAX - (c - '0')) / 10) {
+                    SetFailure(connection, XZ_APP_ERR_INVALID, 0, "download_length");
+                    return;
+                }
+                expected = expected * 10 + c - '0';
+            }
+            if (connection.response_limit && expected > connection.response_limit) {
+                SetFailure(connection, XZ_APP_ERR_LIMIT, 0, "download_limit");
+                return;
+            }
+        }
+    }
+    if (connection.download) {
+        const int opened = connection.download->Open();
+        if (opened != XZ_APP_OK) {
+            SetFailure(connection, opened, errno, "download_file_open");
+            return;
+        }
+    }
     char chunk[1024];
     const size_t chunk_size = std::min<size_t>(sizeof(chunk), connection.receive_capacity);
     uint64_t total = 0;
     while (!NetworkCancelled(connection)) {
-        if (esp_timer_get_time() >= deadline) {
+        if (!connection.audio_stream && esp_timer_get_time() >= deadline) {
             SetFailure(connection, XZ_APP_ERR_TIMEOUT, ETIMEDOUT, "http_read");
             return;
         }
-        // HTTP 可以背压，给前台读取留出空间；超时仍使用同一绝对期限。
+        // HTTP 可以背压；普通请求沿用总期限，音频暂停不消耗播放期限。
         bool space = false;
         {
             std::lock_guard<std::mutex> lock(connection.mutex);
             space = connection.record_count < kRecordCount && connection.receive_capacity - connection.receive_used >= chunk_size;
         }
-        if (!space) {
+        if (!connection.download && !space) {
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
         const int length = http->Read(chunk, chunk_size);
         if (length < 0) {
             const int code = http->GetLastError();
-            SetFailure(connection, code == ETIMEDOUT || esp_timer_get_time() >= deadline ? XZ_APP_ERR_TIMEOUT : XZ_APP_ERR_IO,
+            SetFailure(connection, code == ETIMEDOUT || (!connection.audio_stream && esp_timer_get_time() >= deadline) ? XZ_APP_ERR_TIMEOUT : XZ_APP_ERR_IO,
                        code, "http_read");
             return;
         }
         if (!length) {
+            if (length_known && total != expected) {
+                SetFailure(connection, XZ_APP_ERR_IO, 0, "http_incomplete");
+                return;
+            }
+            if (connection.download) {
+                if (NetworkCancelled(connection)) return;
+                const int committed = connection.download->Finish();
+                if (committed != XZ_APP_OK) {
+                    SetFailure(connection, committed, errno, "download_commit");
+                    return;
+                }
+            }
             std::lock_guard<std::mutex> lock(connection.mutex);
             connection.status.state = XZ_APP_NET_COMPLETE;
             return;
@@ -294,7 +348,15 @@ static void RunHttp(AppNetworkConnection& connection, NetworkInterface& network)
             return;
         }
         total += length;
-        if (!QueueReceived(connection, chunk, length, XZ_APP_NET_BINARY)) {
+        if (connection.download) {
+            const int written = connection.download->Write(chunk, length);
+            if (written != XZ_APP_OK) {
+                SetFailure(connection, written, errno, "download_write");
+                return;
+            }
+            std::lock_guard<std::mutex> lock(connection.mutex);
+            connection.status.received_bytes = SaturatingAdd(connection.status.received_bytes, length);
+        } else if (!QueueReceived(connection, chunk, length, XZ_APP_NET_BINARY)) {
             return;
         }
     }
@@ -620,7 +682,8 @@ static void NetworkWorker(void* argument) {
         try {
             auto& board = Board::GetInstance();
             if (!NetworkCancelled(*connection)) {
-                const int remaining_ms = static_cast<int>(std::max<int64_t>(0, (connection->deadline_us - esp_timer_get_time()) / 1000));
+                const int remaining_ms = static_cast<int>(std::clamp<int64_t>(
+                    (connection->deadline_us - esp_timer_get_time()) / 1000, 0, 60000));
                 if (!remaining_ms) {
                     SetFailure(*connection, XZ_APP_ERR_TIMEOUT, ETIMEDOUT, "network_ready");
                 } else if (board.GetNetworkErrorText(nullptr) || !board.EnsureNetworkReady(remaining_ms)) {
@@ -667,6 +730,10 @@ static void NetworkWorker(void* argument) {
                 connection->status.state = XZ_APP_NET_CLOSED;
                 connection->status.result = XZ_APP_ERR_CANCELLED;
             }
+        }
+        if (connection->download) {
+            connection->download->Close();
+            connection->download.reset();
         }
         connection->running.store(false);
         ESP_LOGI(TAG, "operation=connection id=%lu result=finished", static_cast<unsigned long>(connection->id));
@@ -774,9 +841,9 @@ static std::string Lowercase(std::string value) {
     return value;
 }
 
-static bool ValidConfig(const xz_app_net_config_t& config) {
+static bool ValidConfig(const xz_app_net_config_t& config, bool download = false) {
     if (config.struct_size < sizeof(config) || config.protocol < XZ_APP_NET_HTTP || config.protocol > XZ_APP_NET_UDP ||
-        config.timeout_ms < 1000 || config.timeout_ms > 60000 || !BoundedText(config.address, 1024) ||
+        config.timeout_ms < 1000 || config.timeout_ms > (download ? INT_MAX : 60000) || !BoundedText(config.address, 1024) ||
         config.header_count > 8 || (config.header_count && !config.headers) ||
         !config.receive_buffer_size || config.receive_buffer_size > INT_MAX || config.send_buffer_size > INT_MAX ||
         config.body_length > config.send_buffer_size || (config.body_length && !config.body) || (config.ca_pem && !BoundedText(config.ca_pem, 8192))) {
@@ -989,7 +1056,8 @@ int AppNetworkDiagnostics(const std::shared_ptr<AppNetwork>& state, uint32_t id,
     return XZ_APP_OK;
 }
 
-int AppNetworkOpen(const std::shared_ptr<AppNetwork>& state, const xz_app_net_config_t* config, uint32_t* id) {
+static int OpenNetwork(const std::shared_ptr<AppNetwork>& state, const xz_app_net_config_t* config, uint32_t* id,
+                       const std::shared_ptr<AppFileDownload>& download, bool audio_stream = false) {
     if (!state || state->closed || NetworkUnavailable()) {
         return XZ_APP_ERR_NOT_READY;
     }
@@ -998,7 +1066,7 @@ int AppNetworkOpen(const std::shared_ptr<AppNetwork>& state, const xz_app_net_co
     }
     *id = 0;
     try {
-        if (!ValidConfig(*config)) {
+        if (!ValidConfig(*config, static_cast<bool>(download))) {
             return XZ_APP_ERR_INVALID;
         }
         const uint64_t receive_bytes = config->receive_buffer_size;
@@ -1008,11 +1076,13 @@ int AppNetworkOpen(const std::shared_ptr<AppNetwork>& state, const xz_app_net_co
             return XZ_APP_ERR_LIMIT;
         }
         auto connection = std::make_shared<AppNetworkConnection>();
+        connection->download = download;
+        connection->audio_stream = audio_stream;
         connection->receive_capacity = config->receive_buffer_size;
         connection->send_capacity = static_cast<uint32_t>(send_bytes);
         connection->response_limit = config->response_size_limit;
-        connection->buffer = static_cast<uint8_t*>(heap_caps_malloc(static_cast<size_t>(buffer_bytes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!connection->buffer) {
+        if (!download) connection->buffer = static_cast<uint8_t*>(heap_caps_malloc(static_cast<size_t>(buffer_bytes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!download && !connection->buffer) {
             ESP_LOGE(TAG, "operation=open stage=buffer result=no_memory");
             return XZ_APP_ERR_MEMORY;
         }
@@ -1033,6 +1103,46 @@ int AppNetworkOpen(const std::shared_ptr<AppNetwork>& state, const xz_app_net_co
         return StartNetworkWorker(state, connection, id);
     } catch (const std::bad_alloc&) {
         ESP_LOGE(TAG, "operation=open stage=copy result=no_memory");
+        return XZ_APP_ERR_MEMORY;
+    }
+}
+
+int AppNetworkOpen(const std::shared_ptr<AppNetwork>& state, const xz_app_net_config_t* config, uint32_t* id) {
+    return OpenNetwork(state, config, id, {});
+}
+
+static xz_app_net_config_t AudioNetworkConfig(const char* url) {
+    xz_app_net_config_t config {};
+    config.struct_size = sizeof(config);
+    config.protocol = XZ_APP_NET_HTTP;
+    config.address = url;
+    config.method = "GET";
+    config.timeout_ms = 15000;
+    config.receive_buffer_size = 16384;
+    return config;
+}
+
+bool AppNetworkAudioUrlValid(const char* url) {
+    return ValidConfig(AudioNetworkConfig(url));
+}
+
+int AppNetworkOpenAudio(const std::shared_ptr<AppNetwork>& state, const char* url, uint32_t* id) {
+    const auto config = AudioNetworkConfig(url);
+    return OpenNetwork(state, &config, id, {}, true);
+}
+
+int AppNetworkDownload(const std::shared_ptr<AppNetwork>& state, const std::shared_ptr<AppFiles>& files,
+                       const xz_app_net_config_t* config, const char* path, bool overwrite, uint32_t* id) {
+    if (!config || !id) return XZ_APP_ERR_INVALID;
+    *id = 0;
+    try {
+        if (!ValidConfig(*config, true) || config->protocol != XZ_APP_NET_HTTP ||
+            std::strcmp(config->method, "GET") != 0 || config->body_length) return XZ_APP_ERR_INVALID;
+        std::shared_ptr<AppFileDownload> download;
+        const int result = AppFileDownload::Create(files, path, overwrite, download);
+        return result == XZ_APP_OK ? OpenNetwork(state, config, id, download) : result;
+    } catch (const std::bad_alloc&) {
+        ESP_LOGE(TAG, "operation=download stage=copy result=no_memory");
         return XZ_APP_ERR_MEMORY;
     }
 }
@@ -1098,7 +1208,7 @@ int AppNetworkRead(const std::shared_ptr<AppNetwork>& state, uint32_t id, void* 
         return XZ_APP_ERR_NOT_READY;
     }
     auto& record = connection->records[connection->record_head];
-    const bool stream = connection->protocol == XZ_APP_NET_TCP || connection->protocol == XZ_APP_NET_TLS;
+    const bool stream = connection->audio_stream || connection->protocol == XZ_APP_NET_TCP || connection->protocol == XZ_APP_NET_TLS;
     if (record.length > capacity && (!stream || !capacity)) {
         return XZ_APP_ERR_LIMIT;
     }

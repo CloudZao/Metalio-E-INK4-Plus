@@ -16,7 +16,7 @@
 
 ## 兼容性与限制
 
-内容区至少 600×900；当前 397 内容区不足。计算结果不持久保存。
+内容区至少 480×720。计算结果不持久保存。
 
 
 [calculator.c](calculator.c) · [公共接口与生命周期](../README_zn.md#5-能力接口)
@@ -27,6 +27,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/calculator -Target esp32s31 -OutputDirectory ./tools/elf_app/calculator/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/calculator -Target esp32s3 -OutputDirectory ./tools/elf_app/calculator/build/397
 ```
 
 输出为本应用目录下的 `build/470/calculator.elf`。环境、安装清单和发布要求见[公共说明](../README_zn.md#8-发布与设备操作)。
@@ -39,15 +40,17 @@
 
 ```powershell
 $compiler = '<riscv32-esp-elf-gcc.exe 的完整路径>'
-./tools/elf_app/calculator/build.ps1 -Compiler $compiler
+./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/calculator -Target esp32s31
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/calculator -Target esp32s3
 ```
 
-输出为 `tools/elf_app/calculator/calculator.elf`。开发自己的应用时可复制该目录，并使目录名与主源文件名一致：
+输出为 `tools/elf_app/calculator/build/470/calculator.elf`。开发自己的应用时可复制该目录，并使目录名与主源文件名一致：
 
 ```powershell
 Copy-Item -LiteralPath ./tools/elf_app/calculator -Destination ./tools/elf_app/my_app -Recurse
 Rename-Item -LiteralPath ./tools/elf_app/my_app/calculator.c -NewName my_app.c
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/my_app
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/my_app -Target esp32s3
 ```
 
 保留 `app_main` 的参数、ABI、接口存在性和内容区尺寸检查；按实际需求修改布局、回调及业务逻辑。不要直接链接 LVGL 或 ESP-IDF。`calculator_engine.h` 仅是计算器私有业务实现，可按新应用职责替换；重新绘制 `icon.pbm`，并在上传时使用新的应用标识。包通过入口、资源和导入检查不代表真机交互已验证，发布前按[公共验证要求](../README_zn.md#9-发布前验证与排障)验证。

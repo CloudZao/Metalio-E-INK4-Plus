@@ -15,7 +15,10 @@ const char* UiNetworkIcon(const NetworkStatus& status) {
         }
         return status.signal >= -70 ? FONT_AWESOME_WIFI_FAIR : FONT_AWESOME_WIFI_WEAK;
     }
-    if (status.phase != NetworkPhase::Ready || status.signal < 0 || status.signal > 31) {
+    if (status.phase != NetworkPhase::Ready) {
+        return FONT_AWESOME_PLANE;
+    }
+    if (status.signal < 0 || status.signal > 31) {
         return FONT_AWESOME_SIGNAL_OFF;
     }
     if (status.signal <= 9) {

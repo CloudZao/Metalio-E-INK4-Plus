@@ -5,7 +5,7 @@ Wi-Fi 凭证由「设置 → 网络 → 配置 WIFI 网络」设备端界面维�
 未保存网络或连接失败时，不启动网页配网热点；原网页、配网 AP、SmartConfig 及专用 DNS 已移除。
 传输页的 AP 文件管理由 `main/display/screen/cloud_screen/ap/` 独立实现，见 [AP 文件管理](../../docs/ap-file-transfer.md)。
 
-已有凭证时通过 `WifiStation::GetInstance().Start()` 启动 STA；浅睡暂停和唤醒恢复使用其 `PauseForLp()` / `ResumeFromLp()`。
+已有凭证时通过 `WifiStation::GetInstance().Start()` 启动 STA；成功返回 `ESP_OK`，驱动初始化失败时释放 STA 网口并返回原始错误码，调用方应结束本次联网等待，后续可再次启动。浅睡暂停和唤醒恢复使用其 `PauseForLp()` / `ResumeFromLp()`。
 
 ## 兼容性与 OTA 恢复
 

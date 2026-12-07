@@ -7,13 +7,14 @@ void DisplayUiConfigure(const DisplayUiBindings& bindings) {
     s_bindings = bindings;
 }
 
-lv_obj_t* DisplayUiCreateStartup(bool touch_ready, bool defer_restore, DisplayUiScreenFactory& pending) {
+lv_obj_t* DisplayUiCreateStartup(bool touch_ready, bool defer_restore, bool cellular_hardware,
+                                 DisplayUiScreenFactory& pending) {
     pending = nullptr;
     if (!s_bindings.create_startup) {
         ESP_LOGE("DisplayUi", "operation=startup result=unconfigured");
         return nullptr;
     }
-    return s_bindings.create_startup(touch_ready, defer_restore, pending);
+    return s_bindings.create_startup(touch_ready, defer_restore, cellular_hardware, pending);
 }
 
 bool DisplayUiPreparePowerOff() {

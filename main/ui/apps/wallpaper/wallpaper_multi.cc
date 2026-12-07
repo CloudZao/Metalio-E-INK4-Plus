@@ -251,6 +251,19 @@ void OnWpMultiRemove(lv_event_t* /*e*/) {
     }
 }
 
+void Wallpaper_OnBlankLongPressed(lv_event_t* /*e*/) {
+    if (Wallpaper_State().list.loading || Wallpaper_State().list.files.empty()) {
+        return;
+    }
+    if (Wallpaper_State().mode != UiMode::kList || Wallpaper_OperationPending(WallpaperOperation::Delete)) {
+        return;
+    }
+    if (Wallpaper_State().list.multi) {
+        return;
+    }
+    EnterWpMultiModeSelect(-1);
+}
+
 void Wallpaper_OnRowLongPressed(lv_event_t* e) {
     if (Wallpaper_State().list.loading) {
         return;

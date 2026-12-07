@@ -1,10 +1,5 @@
-#include <atomic>
 #include <cstdio>
 #include <cstring>
-#include <memory>
-#include <new>
-#include <string>
-#include <vector>
 #include <esp_log.h>
 #include "assets/lang_bluetooth.h"
 #include "assets/lang_config.h"
@@ -18,8 +13,6 @@
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/widgets/screen_common.h"
-#include "ui/common/runtime/modal.h"
-#include "ui/common/widgets/screen_keyboard.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/screen_options.h"
 #include "ui/apps/settings/settings_screen.h"
@@ -34,28 +27,26 @@ static constexpr int kBluetoothModeCount = sizeof(kBluetoothModes) / sizeof(kBlu
 
 struct BluetoothUiState {
     lv_obj_t* root = nullptr;                       // 根容器
-    lv_obj_t* status_label = nullptr;               // 状态文案
     lv_obj_t* name_label = nullptr;                 // 经典蓝牙名称
-    lv_obj_t* current_mode_label = nullptr;         // 当前模式说明
     lv_obj_t* mode_rows[kBluetoothModeCount] = {};  // 模式选项行
     lv_obj_t* mode_description_label = nullptr;     // 当前选中模式的说明
     lv_obj_t* mode2_entry = nullptr;                // 蓝牙设备管理入口。
     lv_obj_t* mode2_panel = nullptr;                // 模式 2 面板
-    lv_obj_t* hid_panel = nullptr;                  // 模式 5 HID 测试入口
+    lv_obj_t* mode_features_section = nullptr;     // 模式专有功能分区。
+    lv_obj_t* hid_entry = nullptr;                  // 模式 5 HID 测试入口
     lv_obj_t* device_list = nullptr;                // 设备列表
-    lv_obj_t* music_btn = nullptr;                  // 音乐模式按钮
-    lv_obj_t* call_btn = nullptr;                   // 通话模式按钮
 };
 
 static UiPageLifecycle s_page;
 static UiPageLifecycle s_hid_page;
 static BluetoothControlSnapshot s_control;
 static uint32_t s_devices_revision = 0;
+static uint32_t s_status_revision = 0;
 static BtMode s_shown_mode = BtMode::kNone;
 
 static BluetoothUiState& Bluetooth_State();
 static void Bluetooth_strip_container(lv_obj_t* object);
-static void Bluetooth_update_status_label(const char* text);
+static void Bluetooth_show_status(const char* text);
 static void Bluetooth_show_mode2_panel(bool show);
 static void Bluetooth_refresh_mode_buttons();
 static void Bluetooth_restore_mode_ui();
@@ -79,237 +70,6 @@ static BluetoothUiState& Bluetooth_State() {
 static bool Bluetooth_screen_active = false;
 
 static lv_obj_t* CreateHidTestScreen();
-static lv_obj_t* name_keyboard_panel = nullptr;  // 名称键盘遮罩。
-static lv_obj_t* name_confirm_panel = nullptr;   // 名称确认遮罩。
-static lv_obj_t* name_hint = nullptr;            // 键盘内提示。
-static lv_obj_t* name_input = nullptr;           // 静态输入文本。
-static lv_obj_t* name_box = nullptr;             // 输入框。
-static lv_obj_t* name_keyboard = nullptr;        // 与 Wi-Fi 共用的键盘。
-static char edited_name[64] = {};                // 当前编辑内容。
-static char pending_name[64] = {};               // 勾选时冻结的待确认名称。
-
-static UiModal s_window_modal;
-
-static void CloseNameConfirmation() {
-    if (name_confirm_panel != nullptr) {
-        lv_obj_delete(name_confirm_panel);
-    }
-}
-
-static void CloseNameKeyboard() {
-    CloseNameConfirmation();
-    if (name_keyboard_panel != nullptr) {
-        lv_obj_delete(name_keyboard_panel);
-    }
-}
-
-static void RefreshNameInput() {
-    if (name_input == nullptr) {
-        return;
-    }
-    const char* tail = edited_name;
-    const auto* font = UiFont();
-    const int width = lv_obj_get_content_width(name_box) - UiSx(12);
-    lv_point_t size;
-    while (true) {
-        lv_text_get_size(&size, tail, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        if (width <= 0 || size.x <= width || *tail == '\0') {
-            break;
-        }
-        do {
-            ++tail;
-        } while ((static_cast<unsigned char>(*tail) & 0xC0) == 0x80);
-    }
-    lv_label_set_text(name_input, tail);
-    lv_obj_set_width(name_input, size.x > 0 ? size.x : 1);
-}
-
-static void ShowNameConfirmation() {
-    if (name_confirm_panel != nullptr) {
-        return;
-    }
-    if (!Bluetooth_is_valid_name(edited_name)) {
-        lv_label_set_text(name_hint, LangString_BT_NAME_INVALID);
-        return;
-    }
-    snprintf(pending_name, sizeof(pending_name), "%s", edited_name);
-    ScreenKeyboardPause(name_keyboard);
-    auto* mask = lv_obj_create(lv_screen_active());
-    name_confirm_panel = mask;
-    s_window_modal.Bind(mask, [](void*) { CloseNameConfirmation(); });
-    Bluetooth_strip_container(mask);
-    lv_obj_set_size(mask, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_opa(mask, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(
-        mask,
-        [](lv_event_t* e) {
-            if (lv_event_get_target(e) == lv_event_get_current_target(e)) {
-                CloseNameConfirmation();
-            }
-        },
-        LV_EVENT_CLICKED, nullptr);
-    lv_obj_add_event_cb(mask, [](lv_event_t*) { name_confirm_panel = nullptr; }, LV_EVENT_DELETE, nullptr);
-    auto* card = lv_obj_create(mask);
-    Bluetooth_strip_container(card);
-    lv_obj_set_width(card, LV_HOR_RES - UiSx(80));
-    lv_obj_set_height(card, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_all(card, UiSx(20), 0);
-    lv_obj_set_style_pad_row(card, UiSy(20), 0);
-    lv_obj_set_style_bg_color(card, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_image_src(card, nullptr, 0);
-    lv_obj_set_style_border_width(card, kScreenBorderW, 0);
-    lv_obj_set_style_border_color(card, UiColorForeground(), 0);
-    lv_obj_set_style_radius(card, kScreenOptionRadius, 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_center(card);
-    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    auto* message = lv_label_create(card);
-    lv_label_set_text_fmt(message, LangString_BT_NAME_CONFIRM_FMT, pending_name);
-    lv_obj_set_width(message, lv_pct(100));
-    lv_label_set_long_mode(message, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(message, UiFont(), 0);
-    lv_obj_set_style_text_color(message, UiColorForeground(), 0);
-    lv_obj_clear_flag(message, LV_OBJ_FLAG_CLICKABLE);
-    auto* row = lv_obj_create(card);
-    Bluetooth_strip_container(row);
-    lv_obj_set_size(row, lv_pct(100), kScreenOptionH);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(row, kScreenOptionGap, 0);
-    auto* cancel =
-        Bluetooth_make_action_button(row, LangString_COMMON_CANCEL, [](lv_event_t*) { CloseNameConfirmation(); });
-    auto* confirm = Bluetooth_make_action_button(row, LangString_BT_NAME_CONFIRM, [](lv_event_t*) {
-        if (Bluetooth_rename(pending_name)) {
-            CloseNameKeyboard();
-        } else {
-            CloseNameConfirmation();
-        }
-    });
-    for (auto* button : {cancel, confirm}) {
-        lv_obj_set_width(button, 0);
-        lv_obj_set_flex_grow(button, 1);
-        lv_obj_add_event_cb(button, ScreenFitButtonLabelOnSize, LV_EVENT_SIZE_CHANGED, lv_obj_get_child(button, 0));
-    }
-}
-
-[[maybe_unused]] static void OpenNameKeyboard() {
-    if (name_keyboard_panel != nullptr || BluetoothCommandsBusy()) {
-        return;
-    }
-    auto* mask = lv_obj_create(lv_screen_active());
-    name_keyboard_panel = mask;
-    Bluetooth_strip_container(mask);
-    lv_obj_set_size(mask, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_opa(mask, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(
-        mask,
-        [](lv_event_t* e) {
-            if (lv_event_get_target(e) == lv_event_get_current_target(e)) {
-                CloseNameKeyboard();
-            }
-        },
-        LV_EVENT_CLICKED, nullptr);
-    lv_obj_add_event_cb(
-        mask,
-        [](lv_event_t*) {
-            name_keyboard_panel = nullptr;
-            name_input = name_hint = name_box = name_keyboard = nullptr;
-            edited_name[0] = pending_name[0] = '\0';
-        },
-        LV_EVENT_DELETE, nullptr);
-    auto* panel = lv_obj_create(mask);
-    Bluetooth_strip_container(panel);
-    lv_obj_set_size(panel, lv_pct(100), ScreenKeyboardPreferredHeight() + UiSy(180) + kBluetoothContentPad * 2);
-    lv_obj_align(panel, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(panel, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(panel, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(panel, kScreenBorderW, 0);
-    lv_obj_set_style_pad_all(panel, kBluetoothContentPad, 0);
-    lv_obj_set_style_pad_row(panel, UiSy(8), 0);
-    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(
-        panel,
-        [](lv_event_t* e) {
-            if (lv_event_get_target(e) == lv_event_get_current_target(e)) {
-                CloseNameKeyboard();
-            }
-        },
-        LV_EVENT_CLICKED, nullptr);
-    name_hint = lv_label_create(panel);
-    lv_label_set_text(name_hint, LangString_BT_NAME_EDIT_HINT);
-    lv_obj_set_width(name_hint, lv_pct(100));
-    lv_label_set_long_mode(name_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(name_hint, UiFont(), 0);
-    lv_obj_set_style_text_color(name_hint, UiColorForeground(), 0);
-    lv_obj_clear_flag(name_hint, LV_OBJ_FLAG_CLICKABLE);
-    name_box = lv_obj_create(panel);
-    Bluetooth_strip_container(name_box);
-    lv_obj_set_size(name_box, lv_pct(100), UiSy(64));
-    lv_obj_set_style_border_width(name_box, kScreenBorderW, 0);
-    lv_obj_set_style_border_color(name_box, UiColorForeground(), 0);
-    lv_obj_set_style_pad_hor(name_box, UiSx(10), 0);
-    lv_obj_set_flex_flow(name_box, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(name_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_add_flag(name_box, LV_OBJ_FLAG_CLICKABLE);
-    name_input = lv_label_create(name_box);
-    lv_label_set_long_mode(name_input, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_font(name_input, UiFont(), 0);
-    lv_obj_set_style_text_color(name_input, UiColorForeground(), 0);
-    lv_obj_clear_flag(name_input, LV_OBJ_FLAG_CLICKABLE);
-    static const lv_point_precise_t cursor_points[] = {
-        {0, 0}, {UiSx(8), 0}, {UiSx(4), 0}, {UiSx(4), UiSy(38)}, {0, UiSy(38)}, {UiSx(8), UiSy(38)}};
-    auto* cursor = lv_line_create(name_box);
-    lv_line_set_points(cursor, cursor_points, 6);
-    lv_obj_set_style_line_width(cursor, UiSx(2), 0);
-    lv_obj_set_style_line_color(cursor, UiColorForeground(), 0);
-    lv_obj_clear_flag(cursor, LV_OBJ_FLAG_CLICKABLE);
-    auto* label = Bluetooth_State().name_label;
-    edited_name[0] = '\0';
-    if (label != nullptr && strcmp(lv_label_get_text(label), LangString_COMMON_UNKNOWN) != 0) {
-        snprintf(edited_name, sizeof(edited_name), "%s", lv_label_get_text(label));
-    }
-    name_keyboard = ScreenKeyboardCreate(panel, [](ScreenKeyboardEvent event, const char* text, void*) {
-        size_t length = strlen(edited_name);
-        switch (event) {
-            case ScreenKeyboardEvent::kInsert:
-                if (length + strlen(text) < sizeof(edited_name)) {
-                    strcat(edited_name, text);
-                }
-                break;
-            case ScreenKeyboardEvent::kBackspace:
-                if (length > 0) {
-                    do {
-                        --length;
-                    } while (length > 0 && (static_cast<unsigned char>(edited_name[length]) & 0xC0) == 0x80);
-                    edited_name[length] = '\0';
-                }
-                break;
-            case ScreenKeyboardEvent::kClear:
-                edited_name[0] = '\0';
-                break;
-            case ScreenKeyboardEvent::kConfirm:
-                ShowNameConfirmation();
-                return;
-            case ScreenKeyboardEvent::kLayout:
-                break;
-        }
-        RefreshNameInput();
-    });
-    if (name_keyboard == nullptr) {
-        CloseNameKeyboard();
-        return;
-    }
-    lv_obj_set_height(name_keyboard, 0);
-    lv_obj_set_flex_grow(name_keyboard, 1);
-    ScreenKeyboardReset(name_keyboard);
-    lv_obj_update_layout(panel);
-    RefreshNameInput();
-}
-
 static lv_obj_t* hid_test_screen = nullptr;       // HID 全屏测试页。
 static lv_obj_t* hid_test_status = nullptr;       // HID 测试页独立状态栏。
 static bool hid_alt_held = false;                 // UI 线程记录尚未释放的 Alt。
@@ -416,46 +176,19 @@ static void Bluetooth_strip_container(lv_obj_t* obj) {
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
 }
 
-static void Bluetooth_update_status_label(const char* text) {
+static void Bluetooth_show_status(const char* text) {
     if (audio_devices_status != nullptr) {
         lv_label_set_text(audio_devices_status, text);
-        return;
-    }
-    if (name_hint != nullptr) {
-        lv_label_set_text(name_hint, text);
         return;
     }
     if (hid_test_status != nullptr && lv_screen_active() == hid_test_screen) {
         lv_label_set_text(hid_test_status, text);
         return;
     }
-    if (Bluetooth_State().status_label == nullptr) {
-        return;
-    }
-    lv_label_set_text(Bluetooth_State().status_label, text);
+    ScreenShowToast(text);
 }
 
 static void Bluetooth_refresh_mode_buttons() {
-    if (auto* label = Bluetooth_State().current_mode_label) {
-        const char* description = LangString_COMMON_UNKNOWN;
-        switch (BluetoothCurrentMode()) {
-            case BtMode::kMode1:
-                description = LangString_BT_MODE1;
-                break;
-            case BtMode::kMode2:
-                description = LangString_BT_MODE2;
-                break;
-            case BtMode::kMode3:
-                description = LangString_BT_MODE3;
-                break;
-            case BtMode::kMode5:
-                description = LangString_BT_MODE5;
-                break;
-            default:
-                break;
-        }
-        lv_label_set_text(label, description);
-    }
     if (auto* label = Bluetooth_State().mode_description_label) {
         const char* description = LangString_COMMON_UNKNOWN;
         switch (BluetoothCurrentMode()) {
@@ -479,14 +212,17 @@ static void Bluetooth_refresh_mode_buttons() {
     if (BluetoothCurrentMode() != BtMode::kMode5) {
         ReleaseHidAlt();
     }
-    auto* hid_panel = Bluetooth_State().hid_panel;
-    if (hid_panel != nullptr) {
+    auto* hid_entry = Bluetooth_State().hid_entry;
+    if (hid_entry != nullptr) {
         if (BluetoothCurrentMode() == BtMode::kMode5) {
-            lv_obj_clear_flag(hid_panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(hid_entry, LV_OBJ_FLAG_HIDDEN);
         } else {
-            lv_obj_add_flag(hid_panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(hid_entry, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    const auto mode = BluetoothCurrentMode();
+    lv_obj_set_flag(Bluetooth_State().mode_features_section, LV_OBJ_FLAG_HIDDEN,
+                    mode != BtMode::kMode2 && mode != BtMode::kMode5);
     for (int i = 0; i < kBluetoothModeCount; ++i) {
         if (Bluetooth_State().mode_rows[i] == nullptr) {
             continue;
@@ -584,10 +320,10 @@ static void Bluetooth_on_reset_bt_clicked(lv_event_t*) {
     if (!ReleaseHidAlt() || BluetoothCommandsBusy()) {
         return;
     }
-    Bluetooth_update_status_label(LangString_BT_PWR_RESETTING);
+    Bluetooth_show_status(LangString_BT_PWR_RESETTING);
     const auto sequence = EpdGetStats().submitted + 1;
     if (!BluetoothResetModule([sequence] { return EpdWait(sequence, 5000); })) {
-        Bluetooth_update_status_label(LangString_BT_PWR_RESET_FAILED);
+        Bluetooth_show_status(LangString_BT_PWR_RESET_FAILED);
     }
 }
 
@@ -733,7 +469,24 @@ static lv_obj_t* CreateHidTestScreen() {
     return screen;
 }
 
+static void BuildBluetoothHelp(lv_obj_t* content) {
+    const char* titles[] = {LangString_BT_MODE1, LangString_BT_MODE2, LangString_BT_MODE3, LangString_BT_MODE5};
+    const char* descriptions[] = {LangString_BT_MODE1_HELP, LangString_BT_MODE2_HELP,
+                                  LangString_BT_MODE3_HELP, LangString_BT_MODE5_HELP};
+    for (int i = 0; i < kBluetoothModeCount; ++i) {
+        auto* title = SettingsCreateSectionHint(content, titles[i]);
+        lv_obj_set_style_text_font(title, UiFont(UiFontRole::Emphasis), 0);
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_LEFT, 0);
+        auto* description = SettingsCreateSectionHint(content, descriptions[i]);
+        lv_obj_set_style_text_align(description, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_line_space(description, UiSy(4), 0);
+    }
+}
+
 void BluetoothScreen::BuildInto(lv_obj_t* parent) {
+    s_control.revision = 0;
+    BluetoothReadControl(s_control);
+    s_status_revision = s_control.status_revision;
     s_control.revision = 0;
     s_devices_revision = 0;
     s_shown_mode = BtMode::kNone;
@@ -757,8 +510,6 @@ void BluetoothScreen::BuildInto(lv_obj_t* parent) {
     lv_label_set_long_mode(Bluetooth_State().name_label, LV_LABEL_LONG_DOT);
     lv_obj_set_height(Bluetooth_State().name_label, UiFont(UiFontRole::Caption)->line_height);
     info_row(LangString_BT_RESET_TITLE, LangString_BT_RESET_ACTION, Bluetooth_on_reset_bt_clicked);
-    Bluetooth_State().current_mode_label =
-        info_row(LangString_BT_CURRENT_MODE, LangString_COMMON_UNKNOWN, nullptr);
 
     auto* mode_section = SettingsCreateSection(parent, LangString_BT_MODE_TITLE);
 
@@ -773,11 +524,24 @@ void BluetoothScreen::BuildInto(lv_obj_t* parent) {
     lv_obj_set_style_text_align(Bluetooth_State().mode_description_label, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_align(Bluetooth_State().mode_description_label, LV_ALIGN_TOP_LEFT, 0);
 
-    auto* devices_entry =
-        Bluetooth_make_action_button(parent, LangString_BT_AUDIO_DEVICES, [](lv_event_t*) { OpenAudioDevices(); });
-    Bluetooth_State().mode2_entry = devices_entry;
-    lv_obj_set_width(devices_entry, lv_pct(100));
-    lv_obj_add_flag(devices_entry, LV_OBJ_FLAG_HIDDEN);
+    auto* help_section = SettingsCreateSection(parent, LangString_BT_MODE_HELP_TITLE);
+    auto* help_group = SettingsCreateListGroup(help_section);
+    SettingsCreateListRow(help_group, LangString_BT_HELP, "", [](lv_event_t* event) {
+        SettingsShowFunctionHelp(lv_obj_get_screen(lv_event_get_target_obj(event)),
+                                 LangString_BT_HELP, BuildBluetoothHelp);
+    });
+
+    auto* features = SettingsCreateSection(parent, LangString_BT_MODE_FEATURES);
+    Bluetooth_State().mode_features_section = features;
+    auto* features_group = SettingsCreateListGroup(features);
+    Bluetooth_State().mode2_entry = SettingsCreateListRow(
+        features_group, LangString_BT_AUDIO_DEVICES, "", [](lv_event_t*) { OpenAudioDevices(); });
+    Bluetooth_State().hid_entry = SettingsCreateListRow(
+        features_group, LangString_BT_HID_TITLE, "", [](lv_event_t*) {
+            if (!BluetoothCommandsBusy()) {
+                ScreenNavigateTo(CreateHidTestScreen, SettingsScreen::CreateBluetooth);
+            }
+        });
 
     lv_obj_t* panel = lv_obj_create(parent);
     Bluetooth_State().mode2_panel = panel;
@@ -823,30 +587,10 @@ void BluetoothScreen::BuildInto(lv_obj_t* parent) {
     lv_obj_set_style_pad_column(btn_row, kScreenOptionGap, 0);
 
     lv_obj_t* music = Bluetooth_make_action_button(btn_row, LangString_BT_MUSIC_BTN, Bluetooth_on_music_mode_clicked);
-    Bluetooth_State().music_btn = music;
     lv_obj_set_flex_grow(music, 1);
 
     lv_obj_t* call = Bluetooth_make_action_button(btn_row, LangString_BT_CALL_BTN, Bluetooth_on_call_mode_clicked);
-    Bluetooth_State().call_btn = call;
     lv_obj_set_flex_grow(call, 1);
-
-    lv_obj_t* status = lv_label_create(parent);
-    Bluetooth_State().status_label = status;
-    lv_label_set_text(status, LangString_BT_SELECT_MODE);
-    lv_obj_set_style_text_font(status, UiFont(), 0);
-    lv_obj_set_style_text_color(status, UiColorForeground(), 0);
-    lv_obj_set_size(status, lv_pct(100), UiSy(60));
-    lv_label_set_long_mode(status, LV_LABEL_LONG_WRAP);
-    lv_obj_clear_flag(status, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* hid_entry = Bluetooth_make_action_button(parent, LangString_BT_HID_TITLE, [](lv_event_t*) {
-        if (BluetoothCommandsBusy()) {
-            return;
-        }
-        ScreenNavigateTo(CreateHidTestScreen, SettingsScreen::CreateBluetooth);
-    });
-    Bluetooth_State().hid_panel = hid_entry;
-    lv_obj_set_width(hid_entry, lv_pct(100));
 
     Bluetooth_restore_mode_ui();
 }
@@ -854,7 +598,6 @@ void BluetoothScreen::BuildInto(lv_obj_t* parent) {
 void BluetoothScreen::ResetUi() {
     s_page.Unbind();
     CloseAudioDevices();
-    CloseNameKeyboard();
     ReleaseHidAlt();
     Bluetooth_reset_ui_state();
 }
@@ -865,7 +608,7 @@ void BluetoothScreen::OnActivated() {
     ReleaseHidAlt();
     BluetoothStartControl();
     if (!Bluetooth_query_name()) {
-        Bluetooth_update_status_label(LangString_BT_NAME_FAILED);
+        Bluetooth_show_status(LangString_BT_NAME_FAILED);
     }
 }
 
@@ -873,7 +616,6 @@ void BluetoothScreen::OnDeactivated() {
     s_page.Unbind();
     ESP_LOGI(TAG, "deactivate: bluetooth tab");
     CloseAudioDevices();
-    CloseNameKeyboard();
     ReleaseHidAlt();
     // 设置旧页延迟删除时，HID 测试页已接管同一 UART 回调。
     if (hid_test_screen != nullptr && lv_screen_active() == hid_test_screen) {
@@ -885,10 +627,6 @@ void BluetoothScreen::OnDeactivated() {
 
 bool BluetoothScreen::DismissOverlay() {
 
-    if (name_keyboard_panel != nullptr) {
-        CloseNameKeyboard();
-        return true;
-    }
     if (audio_devices_page != nullptr) {
         CloseAudioDevices();
         return true;
@@ -921,27 +659,7 @@ static lv_obj_t* Bluetooth_make_action_button(lv_obj_t* parent, const char* labe
 
 static void Bluetooth_restore_mode_ui() {
     Bluetooth_refresh_mode_buttons();
-    switch (BluetoothCurrentMode()) {
-        case BtMode::kMode1:
-            Bluetooth_show_mode2_panel(false);
-            Bluetooth_update_status_label(LangString_BT_MODE1_SET);
-            break;
-        case BtMode::kMode2:
-            Bluetooth_show_mode2_panel(true);
-            Bluetooth_update_status_label(LangString_BT_MODE2_SET);
-            break;
-        case BtMode::kMode3:
-            Bluetooth_show_mode2_panel(false);
-            Bluetooth_update_status_label(LangString_BT_MODE3_SET);
-            break;
-        case BtMode::kMode5:
-            Bluetooth_show_mode2_panel(false);
-            Bluetooth_update_status_label(LangString_BT_MODE5_SET);
-            break;
-        default:
-            Bluetooth_show_mode2_panel(false);
-            break;
-    }
+    Bluetooth_show_mode2_panel(BluetoothCurrentMode() == BtMode::kMode2);
 }
 
 static void PollBluetoothControl() {
@@ -963,7 +681,10 @@ static void PollBluetoothControl() {
             Bluetooth_add_device_to_list(device.address, device.name);
         }
     }
-    if (s_control.status[0]) {
-        Bluetooth_update_status_label(s_control.status);
+    if (s_status_revision != s_control.status_revision) {
+        s_status_revision = s_control.status_revision;
+        if (s_control.status[0]) {
+            Bluetooth_show_status(s_control.status);
+        }
     }
 }

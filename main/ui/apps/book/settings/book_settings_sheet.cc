@@ -949,7 +949,7 @@ static const char* SheetTurnSummary() {
     if (BookReaderPrefsPageTurn() == kBookReaderPageTurnWipe) {
         return LangString_BOOK_TURN_PUSH;
     }
-    return LangString_BOOK_TURN_SLIDE;
+    return LangString_SETTINGS_SCREEN_PAGE_DIRECT;
 }
 
 static void DrawFooterConnections(lv_event_t* event) {
@@ -1281,7 +1281,7 @@ static void BuildSheetSettings(lv_obj_t* body) {
         const int column = SettingsColumn(body, {LangString_BOOK_TURN_TITLE, LangString_BOOK_AUTO_TURN,
                                                  LangString_BOOK_TURN_INTERVAL, LangString_BOOK_SHAKE_TURN,
                                                  LangString_BOOK_SHAKE_LEVEL});
-        const char* labels[] = {LangString_BOOK_TURN_SLIDE, LangString_BOOK_TURN_PUSH};
+        const char* labels[] = {LangString_SETTINGS_SCREEN_PAGE_DIRECT, LangString_BOOK_TURN_PUSH};
         const int values[] = {kBookReaderPageTurnSlide, kBookReaderPageTurnWipe};
         SettingsRow(body, LangString_BOOK_TURN_TITLE, BOARD_SUPPORTS_PAGE_WIPE ? 2 : 1, labels, SheetPageTurn, values,
                     BookReaderPrefsPageTurn(), false, 0, column);
@@ -1989,6 +1989,8 @@ static void BuildSheetBookmarks(lv_obj_t* body) {
         lv_obj_set_pos(slot, ax, ay);
         auto* image = lv_image_create(slot);
         lv_image_set_src(image, src);
+        lv_obj_set_style_image_recolor(image, UiColorForeground(), 0);
+        lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, 0);
         const int scale = std::min(aw * 256 / src->header.w, ah * 256 / src->header.h);
         lv_image_set_scale(image, std::max(1, scale));
         lv_obj_center(image);
@@ -2394,6 +2396,8 @@ void BuildReadingBottomSheet() {
                                            nav_h - bottom_gap - 2 - label_height - UiSy(4) - 2 * padding}));
             auto* icon = lv_image_create(btn);
             lv_image_set_src(icon, icons[i]);
+            lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
+            lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
             const int scale = std::min(256, icon_edge * 256 / 32);
             lv_image_set_scale(icon, std::max(1, scale));
             lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE);

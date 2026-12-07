@@ -64,26 +64,34 @@ static void Click(void* context) {
 int app_main(int argc,char** argv) {
     if(!AppInit(argc,argv) || app->struct_size<offsetof(xz_app_api_t,set_enabled)+sizeof(app->set_enabled) || !app->set_enabled) return -1;
     has_today=ReadToday();year=has_today?today_year:2000;month=has_today?today_month:1;selected_day=has_today?today_day:1;
-    const int pad=24,gap=8,width=app->width-pad*2,cw=(width-gap*6)/7;
-    AppStyle(Label(pad,18,width-200,48,zh?"万年历":"Calendar"),30,XZ_APP_ALIGN_LEFT,0,0);
-    AppStyle(Label(app->width-pad-180,22,180,40,zh?"公历":"Gregorian"),25,XZ_APP_ALIGN_RIGHT,0,0);
-    AppStyle(Label(pad,94,width,134,""),30,XZ_APP_ALIGN_CENTER,1,0);
-    heading=Label(pad+16,112,width-32,56,""); AppStyle(heading,36,XZ_APP_ALIGN_CENTER,0,0);
-    month_info=Label(pad+16,176,width-32,38,""); AppStyle(month_info,25,XZ_APP_ALIGN_CENTER,0,0);
+    const int pad=12,gap=6,width=app->width-pad*2,cw=(width-gap*6)/7;
+    const int title_w=zh?140:200;
+    AppStyle(Label(pad,6,title_w,36,zh?"万年历":"Calendar"),30,XZ_APP_ALIGN_LEFT,0,0);
+    AppStyle(Label(pad+title_w,10,width-title_w,32,zh?"公历":"Gregorian"),25,XZ_APP_ALIGN_RIGHT,0,0);
+    AppStyle(Label(pad,46,width,92,""),30,XZ_APP_ALIGN_CENTER,1,0);
+    heading=Label(pad+12,54,width-24,40,""); AppStyle(heading,30,XZ_APP_ALIGN_CENTER,0,0);
+    month_info=Label(pad+12,96,width-24,32,""); AppStyle(month_info,25,XZ_APP_ALIGN_CENTER,0,0);
     static const char* const cn[]={"上一年","上一月","下一月","下一年"};
     static const char* const en[]={"Prev year","Prev month","Next month","Next year"};
-    for(int i=0;i<4;++i) {navigation[i]=Button(pad+i*((width-36)/4+12),250,(width-36)/4,60,zh?cn[i]:en[i],Click,i);AppStyle(navigation[i],25,XZ_APP_ALIGN_CENTER,1,0);if(!navigation[i])return -1;}
+    const int bw=(width-gap)/2,bh=40;
+    for(int i=0;i<4;++i) {
+        navigation[i]=Button(pad+(i%2)*(bw+gap),148+(i/2)*(bh+gap),bw,bh,zh?cn[i]:en[i],Click,i);
+        AppStyle(navigation[i],25,XZ_APP_ALIGN_CENTER,1,0);if(!navigation[i])return -1;
+    }
     static const char* const days_cn[]={"一","二","三","四","五","六","日"};
     static const char* const days_en[]={"Mon","Tue","Wed","Thu","Fri","Sat","Sun"};
-    for(int i=0;i<7;++i) AppStyle(Label(pad+i*(cw+gap),330,cw,34,zh?days_cn[i]:days_en[i]),25,XZ_APP_ALIGN_CENTER,0,0);
-    const int ch=(app->height-650)/6<76?(app->height-650)/6:76;
-    for(int i=0;i<42;++i) {cells[i]=Button(pad+i%7*(cw+gap),378+i/7*(ch+gap),cw,ch,"",Click,32+i);if(!cells[i])return -1;}
-    const int detail_y=app->height-230;
-    AppStyle(Label(pad,detail_y,width,112,""),30,XZ_APP_ALIGN_LEFT,1,0);
-    selected_date=Label(pad+18,detail_y+14,width-36,46,""); AppStyle(selected_date,36,XZ_APP_ALIGN_CENTER,0,0);
-    selected_info=Label(pad+18,detail_y+66,width-36,34,""); AppStyle(selected_info,25,XZ_APP_ALIGN_CENTER,0,0);
-    hint=Label(pad,app->height-76,width-220,64,""); AppStyle(hint,25,XZ_APP_ALIGN_LEFT,0,0);
-    void* today=Button(app->width-pad-200,app->height-82,200,60,zh?"回到今天":"Today",Click,4); AppStyle(today,30,XZ_APP_ALIGN_CENTER,2,0);
-    if(!heading || !month_info || !selected_date || !selected_info || !hint || !today)return -1;
+    for(int i=0;i<7;++i) AppStyle(Label(pad+i*(cw+gap),236,cw,28,zh?days_cn[i]:days_en[i]),25,XZ_APP_ALIGN_CENTER,0,0);
+    const int detail_h=92,hint_h=44;
+    const int detail_y=app->height-hint_h-gap-detail_h-gap;
+    const int cell_top=270;
+    const int ch=(detail_y-gap-cell_top-gap*5)/6;
+    for(int i=0;i<42;++i) {cells[i]=Button(pad+i%7*(cw+gap),cell_top+i/7*(ch+gap),cw,ch,"",Click,32+i);if(!cells[i])return -1;}
+    AppStyle(Label(pad,detail_y,width,detail_h,""),25,XZ_APP_ALIGN_LEFT,1,0);
+    selected_date=Label(pad+12,detail_y+8,width-24,40,""); AppStyle(selected_date,30,XZ_APP_ALIGN_CENTER,0,0);
+    selected_info=Label(pad+12,detail_y+52,width-24,30,""); AppStyle(selected_info,25,XZ_APP_ALIGN_CENTER,0,0);
+    const int today_w=zh?132:108;
+    hint=Label(pad,app->height-hint_h-4,width-today_w-gap,hint_h,""); AppStyle(hint,25,XZ_APP_ALIGN_LEFT,0,0);
+    void* today=Button(app->width-pad-today_w,app->height-hint_h-6,today_w,hint_h,zh?"回到今天":"Today",Click,4); AppStyle(today,25,XZ_APP_ALIGN_CENTER,2,0);
+    if(!heading || !month_info || !selected_date || !selected_info || !hint || !today || ch<32)return -1;
     Refresh();return 0;
 }

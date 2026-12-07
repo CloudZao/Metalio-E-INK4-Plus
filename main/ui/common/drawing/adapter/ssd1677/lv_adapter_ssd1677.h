@@ -37,7 +37,7 @@ class LvAdapterSsd1677 : public Display {
 public:
     /** @brief 绑定面板、触摸及屏幕尺寸，初始化显示刷新和输入处理。 */
     LvAdapterSsd1677(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t panel_io,
-                     esp_lcd_touch_handle_t touch_handle, int width, int height);
+                     esp_lcd_touch_handle_t touch_handle, int width, int height, bool cellular_hardware);
 
     /** @brief 停止触摸采集和通知定时器，排空刷新并释放适配器缓存。 */
     ~LvAdapterSsd1677() override;
@@ -207,6 +207,7 @@ private:
 
     std::atomic<bool> system_ready_pending_{false};  // 板级初始化完成通知
     std::atomic<bool> system_ready_{false};          // UI上下文持有
+    const bool cellular_hardware_; // 首次建屏输入，不查询构造中的板级单例
     static LvAdapterSsd1677* instance_;
 };
 

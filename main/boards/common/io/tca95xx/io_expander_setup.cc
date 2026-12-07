@@ -32,7 +32,7 @@ bool IoExpanderSetup_Init(i2c_master_bus_handle_t* bus) {
     // 对齐 power_hw 影子态（仅 IO 上电时 known=false，is_on 会误报 0）
     power_hw_main_rail_set(true);
     ESP_ERROR_CHECK(io.setLevel(IOExpander::Pin::SCREEN_SOCKET_PWR, true));
-    // 功放路由给 ESP32；PA 由 PowerPolicy 按 Speaking/通话 按需开，不在开机强开
+    // 默认使用蓝牙音频通路；功放由 PowerPolicy 按需开启。
     ESP_ERROR_CHECK(io.setLevel(IOExpander::Pin::PA_SWITCH, false));
     ESP_ERROR_CHECK(io.setLevel(IOExpander::Pin::PA, false));
     ESP_ERROR_CHECK(io.setLevel(IOExpander::Pin::PWR_KEY_PULSE, true));

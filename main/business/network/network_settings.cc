@@ -29,6 +29,7 @@ static std::weak_ptr<NetworkSettingsResult> s_request;
 static std::atomic<int> s_sim_slot{0};
 static std::atomic<NetworkWifiSwitchState> s_wifi_state{NetworkWifiSwitchState::kIdle};
 static std::atomic<bool> s_modem_busy{false};
+static std::atomic<NetworkWifiSwitchState> s_cell_state{NetworkWifiSwitchState::kIdle};
 
 NetworkModemSession::NetworkModemSession() : acquired_(!s_modem_busy.exchange(true, std::memory_order_acq_rel)) {}
 
@@ -42,6 +43,56 @@ static Nt26Board* SimBoard() {
     auto& board = Board::GetInstance();
     auto* dual = dynamic_cast<DualNetworkBoard*>(&board);
     return dynamic_cast<Nt26Board*>(dual ? &dual->GetCurrentBoard() : &board);
+}
+
+bool NetworkSettingsSupportsCellular() {
+    auto* dual = dynamic_cast<DualNetworkBoard*>(&Board::GetInstance());
+    return dual ? dual->HasCellularHardware() : SimBoard() != nullptr;
+}
+
+bool NetworkCellularIsEnabled() {
+    auto* board = SimBoard();
+    return board && board->IsUserEnabled();
+}
+
+NetworkWifiSwitchState NetworkCellularGetSwitchState() {
+    return s_cell_state.load();
+}
+
+void NetworkCellularToggle() try {
+    auto* board = SimBoard();
+    if (!board || s_cell_state.exchange(NetworkWifiSwitchState::kSwitching) == NetworkWifiSwitchState::kSwitching) {
+        return;
+    }
+    const bool enabled = !board->IsUserEnabled();
+    if (TaskExecutor::Schedule([board, enabled] {
+        esp_err_t error = ESP_ERR_INVALID_STATE;
+        {
+            PowerNeedHold hold(PowerNeed::StandbyInhibit);
+            NetworkModemSession session;
+            if (session) {
+                try {
+                    error = board->SetUserEnabled(enabled);
+                } catch (const std::bad_alloc&) {
+                    error = ESP_ERR_NO_MEM;
+                }
+                if (board->IsUserEnabled()) {
+                    board->RecoverAfterPowerOnAsync();
+                }
+            }
+        }
+        s_cell_state.store(error == ESP_OK ? NetworkWifiSwitchState::kIdle : NetworkWifiSwitchState::kFailed);
+        if (error != ESP_OK) {
+            ESP_LOGW(TAG, "operation=cell_switch result=failed code=%d", int(error));
+        }
+    }, TaskDomain::Network)) {
+        return;
+    }
+    s_cell_state.store(NetworkWifiSwitchState::kFailed);
+    ESP_LOGE(TAG, "operation=cell_switch stage=submit result=failed");
+} catch (const std::bad_alloc&) {
+    s_cell_state.store(NetworkWifiSwitchState::kFailed);
+    ESP_LOGE(TAG, "operation=cell_switch result=no_memory");
 }
 
 static bool SaveSimSlot(int slot) {
@@ -93,28 +144,75 @@ static void QuerySim(NetworkSettingsResult& result) {
     const int saved = settings.GetInt("sim_slot", 0);
     s_sim_slot.store(saved == 1 ? 1 : 0, std::memory_order_release);
     auto* board = SimBoard();
+    if (board && !board->IsUserEnabled()) {
+        result.ok = true;
+        return;
+    }
     if (!board) {
         result.ok = true;
         return;
     }
     result.progress.store(NetworkSettingsProgress::Query, std::memory_order_release);
-    std::string response;
-    const auto error = board->SendAtCommand("AT+ECSIMCFG?", response, 5000, true);
-    const int slot = error == ESP_OK && response.find("OK") != std::string::npos ? ParseSimSlot(response) : -1;
-    if (slot < 0) {
-        ESP_LOGW(TAG, "operation=query_sim result=failed error=%d", int(error));
-        std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_NET_CUR_DASH);
-        return;
+    constexpr int kMaxAttempts = 3;
+    constexpr int64_t kQueryBudgetUs = 30000000;
+    const int64_t deadline = esp_timer_get_time() + kQueryBudgetUs;
+    esp_err_t error = ESP_ERR_TIMEOUT;
+    int attempts = 0;
+    while (attempts < kMaxAttempts && esp_timer_get_time() < deadline) {
+        if (!board->IsUserEnabled()) {
+            result.ok = true;
+            return;
+        }
+        if (!board->IsModemReady()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        int slot = -1;
+        {
+            NetworkModemSession modem;
+            if (!modem) {
+                vTaskDelay(pdMS_TO_TICKS(100));
+                continue;
+            }
+            std::string response;
+            const auto remaining_ms = (deadline - esp_timer_get_time()) / 1000;
+            if (remaining_ms <= 0) {
+                break;
+            }
+            ++attempts;
+            error = board->SendAtCommand("AT+ECSIMCFG?", response,
+                                         static_cast<uint32_t>(std::min<int64_t>(5000, remaining_ms)));
+            if (error == ESP_OK) {
+                slot = response.find("OK") != std::string::npos ? ParseSimSlot(response) : -1;
+                if (slot < 0) {
+                    error = ESP_ERR_INVALID_RESPONSE;
+                }
+            }
+        }
+        if (slot >= 0) {
+            s_sim_slot.store(slot, std::memory_order_release);
+            result.ok = slot == saved || SaveSimSlot(slot);
+            if (!result.ok) {
+                ESP_LOGE(TAG, "operation=query_sim stage=save result=failed");
+                std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+            }
+            return;
+        }
+        ESP_LOGD(TAG, "operation=query_sim attempt=%d/%d code=%d", attempts, kMaxAttempts, int(error));
+        if (attempts < kMaxAttempts) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
     }
-    s_sim_slot.store(slot, std::memory_order_release);
-    result.ok = slot == saved || SaveSimSlot(slot);
-    if (!result.ok) {
-        std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
-    }
+    ESP_LOGW(TAG, "operation=query_sim result=exhausted attempts=%d code=%d", attempts, int(error));
+    std::snprintf(result.error, sizeof(result.error), "%s", LangString_SIM_QUERY_FAILED);
 }
 
 static void SwitchSim(NetworkSettingsResult& result) {
     auto* board = SimBoard();
+    if (board && !board->IsUserEnabled()) {
+        std::snprintf(result.error, sizeof(result.error), "%s", LangString_CELLULAR_DISABLED);
+        return;
+    }
     if (!board) {
         std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_NET_NO_4G);
         return;
@@ -170,18 +268,20 @@ static NetworkSettingsRequest SubmitNetworkSettings(NetworkSettingsOperation ope
         {
             PowerNeedHold hold(PowerNeed::StandbyInhibit);
             try {
-                NetworkModemSession modem;
-                if (!modem) {
-                    std::snprintf(result->error, sizeof(result->error), "%s", LangString_SETTINGS_TEST_CELL_WAIT_RESOURCE);
-                } else if (result->operation == NetworkSettingsOperation::QuerySim) {
+                if (result->operation == NetworkSettingsOperation::QuerySim) {
                     QuerySim(*result);
-                } else if (result->operation == NetworkSettingsOperation::SwitchSim) {
-                    SwitchSim(*result);
                 } else {
-                    auto* board = dynamic_cast<DualNetworkBoard*>(&Board::GetInstance());
-                    result->ok = board && board->SwitchToNetworkType(result->target_type);
-                    if (!result->ok) {
-                        std::snprintf(result->error, sizeof(result->error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+                    NetworkModemSession modem;
+                    if (!modem) {
+                        std::snprintf(result->error, sizeof(result->error), "%s", LangString_SETTINGS_TEST_CELL_WAIT_RESOURCE);
+                    } else if (result->operation == NetworkSettingsOperation::SwitchSim) {
+                        SwitchSim(*result);
+                    } else {
+                        auto* board = dynamic_cast<DualNetworkBoard*>(&Board::GetInstance());
+                        result->ok = board && board->SwitchToNetworkType(result->target_type);
+                        if (!result->ok) {
+                            std::snprintf(result->error, sizeof(result->error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+                        }
                     }
                 }
             } catch (const std::bad_alloc&) {
@@ -189,7 +289,7 @@ static NetworkSettingsRequest SubmitNetworkSettings(NetworkSettingsOperation ope
                 ESP_LOGE(TAG, "operation=settings stage=execute result=no_memory");
             }
         }
-        if (!result->ok) {
+        if (!result->ok && result->operation != NetworkSettingsOperation::QuerySim) {
             ESP_LOGW(TAG, "operation=settings kind=%u result=failed", unsigned(result->operation));
         }
         result->completed.store(true, std::memory_order_release);
@@ -239,14 +339,14 @@ NetworkSettingsRequest NetworkSettingsCurrent() {
     return result && !result->completed.load(std::memory_order_acquire) ? result : NetworkSettingsRequest{};
 }
 
-std::shared_ptr<const NetworkSignalResult> NetworkSettingsSampleSignal() try {
+std::shared_ptr<const NetworkSignalResult> NetworkSettingsSampleSignal(bool cellular_only) try {
     auto result = std::make_shared<NetworkSignalResult>();
-    if (!TaskExecutor::Schedule([result] {
+    if (!TaskExecutor::Schedule([result, cellular_only] {
         {
             PowerNeedHold hold(PowerNeed::StandbyInhibit);
             try {
                 auto* board = SimBoard();
-                if (board) {
+                if (board && board->IsUserEnabled()) {
                     NetworkModemSession modem;
                     if (modem) {
                         const auto iccid = board->GetIccid();
@@ -257,6 +357,8 @@ std::shared_ptr<const NetworkSignalResult> NetworkSettingsSampleSignal() try {
                     } else {
                         result->kind = NetworkSignalKind::CellUnavailable;
                     }
+                } else if (board || cellular_only) {
+                    result->kind = NetworkSignalKind::CellUnavailable;
                 } else if (dynamic_cast<WifiBoard*>(&Board::GetInstance()) ||
                            dynamic_cast<DualNetworkBoard*>(&Board::GetInstance())) {
                     auto& wifi = WifiStation::GetInstance();
@@ -307,6 +409,9 @@ void NetworkWifiToggle() try {
                     vTaskDelay(pdMS_TO_TICKS(20));
                 }
                 error = WifiSetupIsClosed() ? WifiStation::GetInstance().SetUserEnabled(enabled) : ESP_ERR_TIMEOUT;
+                if (WifiStation::GetInstance().IsUserEnabled() == enabled) {
+                    SettingsNotifyCommitted("wifi", "user_enabled");
+                }
                 if (error == ESP_OK && !enabled) {
                     ApTransferStop(false);
                 }

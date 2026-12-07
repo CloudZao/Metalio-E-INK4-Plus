@@ -24,11 +24,21 @@ Baiwen accepts voice and displays paginated replies; cloud checklists can be vie
 
 WorkBuddy requires service support and the computer assistant online. Domestic variants expose it; International home screens omit it. See [WorkBuddy](../main/business/workbuddy/README.en.md) for binding, operations and limits.
 
+## 4G calls
+
+Domestic 397 and 470 devices show Phone after cellular hardware is confirmed. Phone provides a dialpad, contacts and outgoing call history. Select 4G, enable cellular service and select the external SIM in Settings before calling. The SIM and carrier must support voice service. The built-in SIM and International variants do not provide calls.
+
+Start a call from the dialpad, contacts or call history. Hold 0 to enter a leading +. Tap End to hang up; leaving Phone or pressing the power key for standby also requests hangup. Incoming calls cannot be answered in this version.
+
+If audio switching fails, a top notification shows the reason and error code without placing a call. Resolve the issue and retry. Contacts and call history on the SD card contain names and phone numbers; protect this personal data before sharing the card.
+
 ## Wallpaper and transfer
 
 Wallpaper manages standby/shutdown images, with full-screen or transparent choices. See [SD storage](sd-storage.md) for resource locations and deletion effects.
 
-Transfer includes cloud push, AP, same-network Wi-Fi and USB. Cloud push requires a backend; follow on-device connection instructions for local services. See [file transfer](ap-file-transfer.md) for local operation and limits. Stop device file activity before USB export, safely eject on the computer, then disable the virtual disk. Do not edit files concurrently from both sides.
+Transfer includes APP Push, AP, same-network Wi-Fi and USB, with APP Push selected each time the page opens. APP Push requires a backend; follow on-device connection instructions for local services. See [file transfer](ap-file-transfer.md) for local operation and limits. Stop device file activity before USB export, safely eject on the computer, then disable the virtual disk. Do not edit files concurrently from both sides.
+
+APP Push downloads the fetched list in order, showing six items per page with book, wallpaper and font icons without preloading remote covers. Each row shows its waiting state or download percentage. Tap Waiting to remove a queued item, or the percentage to cancel the current download; tap Download to queue a cancelled or failed item again. Wait for verification, file commit and synchronization to finish. Downloaded rows remain in the current list; tap Sync pending to retry their acknowledgement. Refresh stops the old queue, shows Refreshing in the list area, then automatically downloads the newly fetched list. Leaving the page or switching transfer methods stops the queue. Existing filenames require a keep-both, replace or skip choice.
 
 ## Settings and connectivity
 

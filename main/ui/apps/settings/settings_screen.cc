@@ -7,13 +7,16 @@
 #include "ui/common/drawing/font/font_awesome.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "boards/common/display/frontlight.h"
+#include "boards/common/board/board.h"
 #include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/storage/sd_log_writer.h"
 #include "business/bluetooth/bluetooth_control.h"
+#include "business/network/network_settings.h"
 #include "ui/home/home_screen.h"
 #include "infra/storage/sd_paths.h"
 #include "assets/lang_screen.h"
 #include "assets/lang_bluetooth.h"
+#include "assets/lang_cellular.h"
 #include "assets/lang_pixel.h"
 #include "ui/apps/settings/settings_font_tab.h"
 #include "ui/apps/settings/settings_test/settings_test_tab.h"
@@ -48,7 +51,7 @@ enum class SettingsTab : int {
     kWifi = 16,  // Wi-Fi 开关及网络列表
     kFont = 14,
     kScreen = 15,
-    kNetwork = 0,
+    kCellular = 0,
     kTheme = 1,
     kLanguage = 2,
     kHaptic = 3,
@@ -71,6 +74,7 @@ struct SettingsTabEntry {
 };
 
 static void BuildWifiPage(lv_obj_t* page);
+static lv_obj_t* CreateCellularSettings();
 
 static const char* s_keys_tab_name = nullptr;
 static const char* s_font_tab_name = nullptr;
@@ -79,7 +83,7 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kWifi, &LangString_COMMON_WIFI, BuildWifiPage, SettingsNetworkTab_Reset},
     {SettingsTab::kFont, &s_font_tab_name, SettingsFontTab_Build, SettingsFontTab_Reset},
     {SettingsTab::kScreen, &s_screen_tab_name, SettingsDisplayTab_Build, SettingsFrontlightTab_Reset},
-    {SettingsTab::kNetwork, &LangString_SETTINGS_TAB_NETWORK, SettingsNetworkTab_Build, SettingsNetworkTab_Reset},
+    {SettingsTab::kCellular, &LangString_CELLULAR_NETWORK, SettingsNetworkTab_BuildCellular, SettingsNetworkTab_Reset},
     {SettingsTab::kTheme, &LangString_SETTINGS_TAB_THEME, SettingsThemeTab_Build, SettingsThemeTab_Reset},
     {SettingsTab::kLanguage, &LangString_SETTINGS_TAB_LANGUAGE, SettingsLanguageTab_Build, SettingsLanguageTab_Reset},
     {SettingsTab::kHaptic, &LangString_SETTINGS_TAB_HAPTIC, SettingsHapticTab_Build, SettingsHapticTab_Reset},
@@ -100,7 +104,6 @@ struct SettingsShellUi {
     lv_obj_t* wifi_controls = nullptr;  // 仅在 Wi-Fi 列表显示的开关与连接方式
     lv_obj_t* wifi_hint = nullptr;  // 无线网络不可用时的说明
     bool wifi_shown = false;  // Wi-Fi 扫描面板是否已接入
-    bool return_to_wifi = false;  // 网络设置子页的返回目标
     lv_obj_t* title = nullptr;  // 当前页面的居中标题
     lv_obj_t* back = nullptr;  // 子页返回按钮
     lv_coord_t home_offset = 0;  // 返回设置首页时恢复的位置
@@ -149,9 +152,6 @@ static void BuildWifiPage(lv_obj_t* page) {
     auto* controls = SettingsCreateListGroup(page);
     s_ui.wifi_controls = controls;
     SettingsNetworkTab_BuildWifi(controls);
-    const bool wifi = std::strcmp(SettingsNetworkTab_CurrentName(), LangString_COMMON_WIFI) == 0;
-    SettingsCreateListRow(controls, LangString_SETTINGS_TAB_NETWORK,
-                          wifi ? LangString_COMMON_WIFI : LangString_COMMON_CELLULAR_4G, [](lv_event_t*) { SettingsScreen::OpenNetworkMode(); });
     s_ui.wifi_shown = false;
     s_ui.wifi_hint = lv_label_create(page);
     lv_label_set_text(s_ui.wifi_hint, "");
@@ -173,6 +173,9 @@ static int TabIndexOf(SettingsTab id) {
 }
 
 static ScreenFactory FactoryForTab(SettingsTab id) {
+    if (id == SettingsTab::kCellular) {
+        return CreateCellularSettings;
+    }
     if (id == SettingsTab::kWifi) {
         return SettingsScreen::CreateNetwork;
     }
@@ -271,6 +274,7 @@ static const char* TabIcon(SettingsTab id) {
     switch (id) {
         case SettingsTab::kWifi: return FONT_AWESOME_WIFI;
         case SettingsTab::kBluetooth: return FONT_AWESOME_BLUETOOTH;
+        case SettingsTab::kCellular: return FONT_AWESOME_SIGNAL;
         case SettingsTab::kPager: return FONT_AWESOME_GAMEPAD;
         case SettingsTab::kTheme: return FONT_AWESOME_IMAGE;
         case SettingsTab::kFont: return "T";
@@ -333,6 +337,9 @@ static void OnHomeRowClicked(lv_event_t* event) {
 }
 
 static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
+    if (id == SettingsTab::kCellular && !NetworkSettingsSupportsCellular()) {
+        return;
+    }
     if (id == SettingsTab::kFrontlight && !BOARD_HAS_FRONTLIGHT) {
         return;
     }
@@ -345,6 +352,11 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
             std::snprintf(summary, sizeof(summary), "%s", !WifiStation::GetInstance().IsConnected() || ssid.empty() ? LangString_SETTINGS_NOT_CONNECTED : ssid.c_str());
             break;
         }
+        case SettingsTab::kCellular:
+            std::snprintf(summary, sizeof(summary), "%s",
+                          NetworkCellularIsEnabled() && Board::GetInstance().IsNetworkReady()
+                              ? LangString_QUICK_CONNECTED : LangString_SETTINGS_NOT_CONNECTED);
+            break;
         case SettingsTab::kBluetooth: {
             const auto mode = BluetoothCurrentMode();
             const char* text = mode == BtMode::kMode1 ? LangString_BT_MODE1 :
@@ -412,13 +424,12 @@ static void ShowHome() {
     TearDownActiveTab();
     lv_obj_clean(s_ui.content_page);
     s_ui.active_tab = -1;
-    s_ui.return_to_wifi = false;
     lv_obj_set_style_pad_row(s_ui.content_page, UiSy(8), 0);
     SettingsScreen::SetTitle(LangString_HOME_APP_SETTINGS);
     lv_obj_add_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_CONNECTIONS);
     auto* connections = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {SettingsTab::kWifi, SettingsTab::kBluetooth, SettingsTab::kPager}) {
+    for (auto id : {SettingsTab::kWifi, SettingsTab::kBluetooth, SettingsTab::kCellular, SettingsTab::kPager}) {
         CreateHomeRow(connections, id);
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_DISPLAY);
@@ -466,12 +477,7 @@ static bool HandleSettingsBack() {
         if (SettingsFontTab_Back()) {
             return true;
         }
-        if (s_ui.return_to_wifi) {
-            s_ui.return_to_wifi = false;
-            ShowTab(TabIndexOf(SettingsTab::kWifi));
-        } else {
-            ShowHome();
-        }
+        ShowHome();
         return true;
     }
     return false;
@@ -599,6 +605,11 @@ static lv_obj_t* CreateInternal() {
     return scr;
 }
 
+static lv_obj_t* CreateCellularSettings() {
+    s_pending_tab = SettingsTab::kCellular;
+    return CreateInternal();
+}
+
 lv_obj_t* SettingsScreen::Create() {
     s_pending_tab = SettingsTab::kHome;
     return CreateInternal();
@@ -649,11 +660,6 @@ void SettingsScreen_OnEnterStandby() {
 
 void SettingsScreen_OnResumeFromStandby() {
     SettingsFrontlightTab_Refresh();
-}
-
-void SettingsScreen::OpenNetworkMode() {
-    s_ui.return_to_wifi = true;
-    ShowTab(TabIndexOf(SettingsTab::kNetwork));
 }
 
 void SettingsScreen::SetWifiDetail(const char* title) {

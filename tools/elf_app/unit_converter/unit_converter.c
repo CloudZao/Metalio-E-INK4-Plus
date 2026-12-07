@@ -67,20 +67,20 @@ static void Click(void* context) {
 int app_main(int argc,char** argv) {
     if(!AppInit(argc,argv) || app->struct_size<offsetof(xz_app_api_t,set_enabled)+sizeof(app->set_enabled) || !app->set_enabled)return -1;
     category=from=negative=0;to=1;input[0]='0';input[1]=0;input_len=1;
-    const int pad=24,gap=12,width=app->width-pad*2,w=(width-gap*3)/4,uw=(width-36-8*5)/6;
-    AppStyle(Label(pad,18,width,48,zh?"单位换算":"Unit converter"),30,XZ_APP_ALIGN_LEFT,0,0);
+    const int pad=12,gap=8,width=app->width-pad*2,w=(width-gap*3)/4,uw=(width-24-8*5)/6;
+    AppStyle(Label(pad,6,width,36,zh?"单位换算":"Unit converter"),30,XZ_APP_ALIGN_LEFT,0,0);
     static const char* const cn[]={"长度","质量","温度","面积"};
     static const char* const en[]={"Length","Mass","Temp","Area"};
-    for(int i=0;i<4;++i){tabs[i]=Button(pad+i*(w+gap),80,w,60,zh?cn[i]:en[i],Click,200+i);if(!tabs[i])return -1;}
-    AppStyle(Label(pad,164,width,156,""),30,XZ_APP_ALIGN_LEFT,1,0);
-    AppStyle(Label(pad,340,width,156,""),30,XZ_APP_ALIGN_LEFT,1,0);
-    AppStyle(Label(pad+18,182,128,40,zh?"输入":"Input"),25,XZ_APP_ALIGN_LEFT,0,0);
-    AppStyle(Label(pad+18,358,128,40,zh?"结果":"Result"),25,XZ_APP_ALIGN_LEFT,0,0);
-    input_label=Label(pad+156,180,width-174,60,"");AppStyle(input_label,36,XZ_APP_ALIGN_RIGHT,0,0);
-    result_label=Label(pad+156,356,width-174,60,"");AppStyle(result_label,36,XZ_APP_ALIGN_RIGHT,0,0);
-    for(int i=0;i<6;++i){sources[i]=Button(pad+18+i*(uw+8),248,uw,52,"",Click,300+i);targets[i]=Button(pad+18+i*(uw+8),424,uw,52,"",Click,400+i);if(!sources[i] || !targets[i])return -1;}
-    hint=Label(pad,520,width,66,"");AppStyle(hint,25,XZ_APP_ALIGN_CENTER,0,0);
-    const int top=600,h=(app->height-top-48-gap*3)/4;
+    for(int i=0;i<4;++i){tabs[i]=Button(pad+i*(w+gap),46,w,44,zh?cn[i]:en[i],Click,200+i);if(!tabs[i])return -1;}
+    AppStyle(Label(pad,98,width,118,""),30,XZ_APP_ALIGN_LEFT,1,0);
+    AppStyle(Label(pad,224,width,118,""),30,XZ_APP_ALIGN_LEFT,1,0);
+    AppStyle(Label(pad+12,106,72,32,zh?"输入":"Input"),25,XZ_APP_ALIGN_LEFT,0,0);
+    AppStyle(Label(pad+12,232,72,32,zh?"结果":"Result"),25,XZ_APP_ALIGN_LEFT,0,0);
+    input_label=Label(pad+88,102,width-100,48,"");AppStyle(input_label,30,XZ_APP_ALIGN_RIGHT,0,0);
+    result_label=Label(pad+88,228,width-100,48,"");AppStyle(result_label,30,XZ_APP_ALIGN_RIGHT,0,0);
+    for(int i=0;i<6;++i){sources[i]=Button(pad+12+i*(uw+8),160,uw,48,"",Click,300+i);targets[i]=Button(pad+12+i*(uw+8),286,uw,48,"",Click,400+i);if(!sources[i] || !targets[i])return -1;}
+    hint=Label(pad,348,width,32,"");AppStyle(hint,25,XZ_APP_ALIGN_CENTER,0,0);
+    const int top=388,h=(app->height-top-40-gap*3)/4;
     static const char digits[]={'7','8','9','<','4','5','6','N','1','2','3','C','.','0'};
     for(unsigned i=0;i<14;++i) {
         const char key=digits[i];char symbol[2]={key,0};const char* label=symbol;
@@ -89,7 +89,7 @@ int app_main(int argc,char** argv) {
         if(!button)return -1;AppStyle(button,key=='<'?30:36,XZ_APP_ALIGN_CENTER,i%4==3?2:1,0);
     }
     void* swap=Button(pad+3*(w+gap),top+3*(h+gap),w,h,zh?"交换单位":"Swap",Click,500);AppStyle(swap,30,XZ_APP_ALIGN_CENTER,2,0);
-    AppStyle(Label(pad,app->height-30,width,30,zh?"12 位有效数字":"12-digit precision"),25,XZ_APP_ALIGN_CENTER,0,0);
+    AppStyle(Label(pad,app->height-32,width,28,zh?"12 位有效数字":"12-digit precision"),25,XZ_APP_ALIGN_CENTER,0,0);
     if(!input_label || !result_label || !hint || !swap)return -1;
     Refresh();return 0;
 }

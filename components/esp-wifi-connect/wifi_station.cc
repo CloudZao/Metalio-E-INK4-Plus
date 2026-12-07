@@ -84,6 +84,9 @@ void WifiStation::AddAuth(const std::string &&ssid, const std::string &&password
 
 void WifiStation::Stop() {
     std::lock_guard<std::recursive_mutex> lock(s_lifecycle_mu);
+    if (station_netif_ == nullptr) {
+        return;
+    }
     // Publish unavailable before stopping the radio. A caller may still have
     // observed the old bit, so queries must also handle driver errors below.
     xEventGroupClearBits(event_group_, WIFI_EVENT_CONNECTED);
@@ -137,8 +140,7 @@ esp_err_t WifiStation::SetUserEnabled(bool enabled) {
         if (station_netif_ != nullptr) return ResumeFromLp();
         wifi_mode_t mode = WIFI_MODE_NULL;
         if (esp_wifi_get_mode(&mode) == ESP_OK) return esp_wifi_start();
-        Start();
-        return ESP_OK;
+        return Start();
     }
     if (timer_handle_ != nullptr) esp_timer_stop(timer_handle_);
     scanning_ = false;
@@ -223,16 +225,16 @@ void WifiStation::OnConnected(std::function<void(const std::string& ssid)> on_co
     on_connected_ = on_connected;
 }
 
-void WifiStation::Start() {
+esp_err_t WifiStation::Start() {
     std::lock_guard<std::recursive_mutex> lock(s_lifecycle_mu);
-    if (!IsUserEnabled()) return;
+    if (!IsUserEnabled()) return ESP_ERR_INVALID_STATE;
     if (station_netif_ != nullptr) {
         if (lp_paused_) {
-            ResumeFromLp();
+            return ResumeFromLp();
         } else {
             ESP_LOGW(TAG, "Start skipped (already inited)");
         }
-        return;
+        return ESP_OK;
     }
 
     // Initialize the TCP/IP stack
@@ -245,7 +247,13 @@ void WifiStation::Start() {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     // Keep the IDF default TX/RX aggregation settings.
     cfg.nvs_enable = false;
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    const esp_err_t error = esp_wifi_init(&cfg);
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "operation=start stage=driver_init code=%d", static_cast<int>(error));
+        esp_netif_destroy_default_wifi(station_netif_);
+        station_netif_ = nullptr;
+        return error;
+    }
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT,
                                                         ESP_EVENT_ANY_ID,
@@ -281,6 +289,7 @@ void WifiStation::Start() {
         .skip_unhandled_events = true
     };
     ESP_ERROR_CHECK(esp_timer_create(&timer_args, &timer_handle_));
+    return ESP_OK;
 }
 
 bool WifiStation::WaitForConnected(int timeout_ms) {

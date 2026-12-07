@@ -63,9 +63,8 @@ static void RenderPreparedPage(ReaderPageJob& work) {
                         break;
                     }
                     for (int x = 0; x < image.width; ++x) {
-                        const uint8_t pixel =
+                        image.pixels[y * image.width + x] =
                             ReadingBackgroundPixel(work.background, x, y, image.width, image.height);
-                        image.pixels[y * image.width + x] = result.dark ? 255 - pixel : pixel;
                     }
                 }
             }
@@ -103,8 +102,7 @@ static void RenderPreparedPage(ReaderPageJob& work) {
             if (raster_ok) {
                 result.ink_height = result.raster.height;
             }
-            if (raster_ok && (result.background || result.dark)) {
-                const bool dark = result.dark && work.background != 3;
+            if (raster_ok && result.background) {
                 const int left = work.text_left + (work.width - result.column_width) / 2;
                 for (int y = 0; y < result.raster.height; ++y) {
                     if (cancelled.load(std::memory_order_relaxed)) {
@@ -112,14 +110,13 @@ static void RenderPreparedPage(ReaderPageJob& work) {
                     }
                     for (int x = 0; x < result.raster.width; ++x) {
                         auto& pixel = result.raster.pixels[y * result.raster.width + x];
-                        unsigned background = dark ? 0 : 255;
-                        if (result.background && work.text_top + y < result.background->height && left + x >= 0 &&
+                        unsigned background = 255;
+                        if (work.text_top + y < result.background->height && left + x >= 0 &&
                             left + x < result.background->width) {
                             background = result.background
                                              ->pixels[(work.text_top + y) * result.background->width + left + x];
                         }
-                        pixel = dark ? 255 - ((255 - background) * pixel + 127) / 255
-                                     : (background * pixel + 127) / 255;
+                        pixel = (background * pixel + 127) / 255;
                     }
                 }
             }

@@ -157,41 +157,34 @@ void Network_BuildPasswordPage(lv_obj_t* parent, lv_coord_t top_y) {
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     Network_MakeBtn(row, LangString_NETWORK_CANCEL, kPwdBtnW, kPwdBtnH, Network_OnPwdCancel);
-
-    lv_obj_t* spacer = lv_obj_create(page);
-    Network_Strip(spacer);
-    lv_obj_set_size(spacer, 1, 0);
-    lv_obj_set_flex_grow(spacer, 1);
-
-    // 固定在底部直接显示，避免墨水屏滑动动画连续刷新。
-    Network_State().ui.pwd_keyboard =
-        ScreenKeyboardCreate(page, [](ScreenKeyboardEvent event, const char* text, void*) {
-            switch (event) {
-                case ScreenKeyboardEvent::kInsert:
-                    Network_AppendToPassword(text);
-                    break;
-                case ScreenKeyboardEvent::kBackspace:
-                    Network_BackspacePassword();
-                    break;
-                case ScreenKeyboardEvent::kClear:
-                    Network_ClearPassword();
-                    break;
-                case ScreenKeyboardEvent::kConfirm:
-                    Network_OnPwdConnect(nullptr);
-                    break;
-                case ScreenKeyboardEvent::kLayout:
-                    Network_RefreshPasswordDisplay();
-                    break;
-            }
-        });
-    if (!Network_State().transfer_mode) {
-        ScreenKeyboardReset(Network_State().ui.pwd_keyboard);
-    }
 }
 
 void Network_OpenPasswordPage(const std::string& ssid, wifi_auth_mode_t authmode) {
     if (Network_State().ui.pwd_page == nullptr || Network_State().ui.pwd_ssid_lbl == nullptr) {
         return;
+    }
+    if (Network_State().ui.pwd_keyboard == nullptr) {
+        // 复用公共屏幕底部卡片；生命周期由密码页的打开、关闭和卸载路径管理。
+        Network_State().ui.pwd_keyboard = ScreenKeyboardCreate(
+            lv_obj_get_screen(Network_State().ui.pwd_page), [](ScreenKeyboardEvent event, const char* text, void*) {
+                switch (event) {
+                    case ScreenKeyboardEvent::kInsert:
+                        Network_AppendToPassword(text);
+                        break;
+                    case ScreenKeyboardEvent::kBackspace:
+                        Network_BackspacePassword();
+                        break;
+                    case ScreenKeyboardEvent::kClear:
+                        Network_ClearPassword();
+                        break;
+                    case ScreenKeyboardEvent::kConfirm:
+                        Network_OnPwdConnect(nullptr);
+                        break;
+                }
+            });
+        if (Network_State().ui.pwd_keyboard == nullptr) {
+            return;
+        }
     }
     Network_State().pending_ssid = ssid;
     Network_State().pending_authmode = authmode;
@@ -207,6 +200,7 @@ void Network_OpenPasswordPage(const std::string& ssid, wifi_auth_mode_t authmode
         lv_obj_add_flag(Network_State().ui.list_panel, LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_clear_flag(Network_State().ui.pwd_page, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(Network_State().ui.pwd_keyboard);
     // 先出布局再刷省略，确保按实际分配宽度裁切
     lv_obj_update_layout(Network_State().ui.pwd_page);
     Book_SetFilenameMiddle(Network_State().ui.pwd_ssid_lbl, ssid.c_str());
@@ -218,8 +212,12 @@ void Network_OnPwdConnect(lv_event_t* /*e*/) {
 }
 
 void Network_ClosePasswordPage() {
-    ScreenKeyboardPause(Network_State().ui.pwd_keyboard);
+    if (Network_State().ui.pwd_keyboard != nullptr) {
+        lv_obj_delete(Network_State().ui.pwd_keyboard);
+        Network_State().ui.pwd_keyboard = nullptr;
+    }
     if (Network_State().ui.pwd_page != nullptr) {
+        lv_display_send_event(lv_obj_get_display(Network_State().ui.pwd_page), LV_EVENT_INDEV_RESET, nullptr);
         lv_obj_add_flag(Network_State().ui.pwd_page, LV_OBJ_FLAG_HIDDEN);
     }
     if (Network_State().ui.list_panel != nullptr) {

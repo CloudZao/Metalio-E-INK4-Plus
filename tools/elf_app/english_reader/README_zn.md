@@ -12,11 +12,11 @@
 
 ## 源码与调用逻辑
 
-`build_content.py` 将 `book.txt`、`words.tsv` 转为 `assets.bin` 与 `content.h`；`Show` 按模式组织内容，`Click` 更新章节、页码和答题状态。资源通过宿主 `read_asset` 按需读取。
+`build_content.py` 将 `book.txt`、`words.tsv` 转为 `content.h`；`Show` 按模式组织内容，`Click` 更新章节、页码和答题状态。正文与词汇随 ELF 加载。公共构建入口按目标设置 `XZ_APP_TARGET`：397 每行 28 字符、每页 8 行，470 每行 42 字符、每页 12 行；手动运行生成脚本时默认使用 470 分页。
 
 ## 兼容性与限制
 
-内容区至少 600×1000，需要资源读取尾部接口。原文为 Lewis Carroll 的《Alice’s Adventures in Wonderland》，来自 [Project Gutenberg ebook 11](https://www.gutenberg.org/ebooks/11)。`book.txt` 及阅读附录保留完整许可，分发前核对所在地版权条件。
+内容区至少 480×720。原文为 Lewis Carroll 的《Alice’s Adventures in Wonderland》，来自 [Project Gutenberg ebook 11](https://www.gutenberg.org/ebooks/11)。`book.txt` 及阅读附录保留完整许可，分发前核对所在地版权条件。
 
 [english_reader.c](english_reader.c) · [公共接口与生命周期](../README_zn.md#5-能力接口)
 
@@ -26,6 +26,7 @@
 
 ```powershell
 ./tools/elf_app/build_app.ps1 -Compiler $compiler -AppDirectory ./tools/elf_app/english_reader -Target esp32s31 -OutputDirectory ./tools/elf_app/english_reader/build/470
+./tools/elf_app/build_app.ps1 -Compiler '<ESP32-S3 compiler>' -AppDirectory ./tools/elf_app/english_reader -Target esp32s3 -OutputDirectory ./tools/elf_app/english_reader/build/397
 ```
 
 输出为本应用目录下的 `build/470/english_reader.elf`。环境、安装清单和发布要求见[公共说明](../README_zn.md#8-发布与设备操作)。

@@ -89,8 +89,6 @@ POWER and wake requests remain polled during these waits. SD cleanup and standby
 
 A failed refresh keeps the device awake and is retried before light sleep. See [display documentation](../../../ui/README.md) for cleaning and waveform details. Physical refresh and Flash log writes are mutually excluded. The frame must be parked before the display supply and bus are parked.
 
-After normal refresh power-off, SPV is low and XSTL is switched from LCD DE to a low GPIO output. The LCD DE connection is restored before the next scan.
-
 With light sleep enabled, initial parking sleeps the panel and bus, stops the cellular driver, and removes P5 power after the standby frame completes. Timer wakes retain that state. Standby entry and exit preserve P14 shared power without motor discharge or audio power-off/restoration notifications. Each slice confirms P5 shutdown, retrying failures while checking exit requests. Standby exit restores P5 and the display bus.
 
 ## Entering light sleep: hardware order
@@ -225,6 +223,7 @@ Network grace and standby shutdown options and defaults are configured in the se
 | Network grace | `net_grace_s` | 0 / 30 / 60 / 120 seconds; 0 means never disconnect for inactivity | 30 seconds |
 | Accumulated standby to power-off | `standby_off_s` | 1800 / 3600 / 10800 / 86400 seconds; other values use the default | 1800 seconds |
 
+- Cellular networking uses the same network grace: expiry stops networking and disables the radio while retaining the user switch and shared supply. Network needs or standby exit reconnect through the existing recovery path. Ordinary touch does not reconnect; manual disabling requires manual enabling. The status bar shows the airplane icon while disconnected and uses `UiNetworkBusyText()` for registration feedback.
 - Fixed-frequency control requires `CONFIG_PM_ENABLE`. SDK automatic light sleep remains disabled; the existing standby task controls sleep explicitly. CPU mode uses the separate `cpu_mode` preference. The old idle frequency preference no longer controls the clock; other saved settings are retained.
 - Ordinary Idle network grace and standby timing run in parallel from the last user activity. Provisioning/activation has separate evaluation and considers grace after its inactivity threshold. Soft network holds keep networking available without overriding automatic standby.
 - Never disconnect for inactivity does not prevent standby from stopping networking. Soft holds and wake recovery do not override manual Wi-Fi-off. STA pause stops scanning, reconnection timers, and radio activity while retaining netif/event context.

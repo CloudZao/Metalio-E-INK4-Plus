@@ -92,7 +92,7 @@ private:
 
 public:
     MetalioEInk4Board()
-        : DualNetworkBoard(NT26_TX_PIN, NT26_RX_PIN, NT26_MRDY_PIN, NT26_SRDY_PIN, 0),
+        : DualNetworkBoard(NT26_TX_PIN, NT26_RX_PIN, NT26_MRDY_PIN, NT26_SRDY_PIN),
           boot_button_(BOOT_BUTTON_GPIO, false, kBootLongPressMs),
           power_button_(POWER_BUTTON_GPIO, false, kPowerLongPressMs) {
         PeripheralI2cBus_Create(&i2c_bus_);
@@ -109,6 +109,9 @@ public:
             {IOExpander::Pin::USB_MUX_SEL, IOX_PIN_USB_MUX_SEL},
         });
         const bool io_ok = mapping == ESP_OK && IoExpanderSetup_Init(&i2c_bus_);
+        InitializeBoardStorage();
+        LoadPreferences();
+        InitializeNetwork(io_ok);
         if (mapping != ESP_OK) {
             ESP_LOGE(TAG, "operation=init stage=io_mapping code=%d", static_cast<int>(mapping));
         }
@@ -129,14 +132,13 @@ public:
         Accelerometer_Init(PeripheralI2cBus_PowerBus(), nullptr);
         InitializeBoardRtc(PeripheralI2cBus_PowerBus());
         ChargerControl_Init(PeripheralI2cBus_PowerBus(), "charge", "ichg_ma");
-        BluetoothAudio_Init({UART_NUM_2, false, power_hw_pa_set}, nullptr);
-        InitializeBoardStorage();
+        BluetoothAudio_Init({UART_NUM_2, false, power_hw_pa_set, nullptr, "METALIO-E-INK4"}, nullptr);
         EpdPanel_Init(&panel_io_, &panel_);
         touch_ = nullptr;
         const bool touch_ok = (touch_input_init(i2c_bus_, &touch_) == ESP_OK);
         // 显示创建和资源映射前，安装固件附带的资源镜像。
         ResourcesUpgradeApply();
-        display_ = DisplaySetup_Create(panel_, panel_io_, touch_);
+        display_ = DisplaySetup_Create(panel_, panel_io_, touch_, HasCellularHardware());
         if (!touch_ok) {
             ESP_LOGW(TAG, "Touch missing; TouchMissingScreen should be showing");
         }
@@ -177,6 +179,11 @@ public:
 
     virtual void SetVibration(bool on) override {
         Vibration_Set(on);
+    }
+
+    /** @brief 切换本板的蜂窝通话与蓝牙音频通路。 */
+    esp_err_t SetCellularVoiceRoute(bool cellular) override {
+        return power_hw_cellular_voice_route_set(cellular);
     }
 
     virtual esp_err_t TouchEnterSleep() override {

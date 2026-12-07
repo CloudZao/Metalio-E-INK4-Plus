@@ -2,8 +2,8 @@
 
 #include "lvgl.h"
 
-/** @brief 创建网络设置页，按当前 WiFi 或蜂窝网络显示对应配置。 */
-void SettingsNetworkTab_Build(lv_obj_t* page);
+/** @brief 创建蜂窝网络开关、SIM 卡选择及网络信息页面。 */
+void SettingsNetworkTab_BuildCellular(lv_obj_t* page);
 
 /** @brief 构建 Wi-Fi 开关行并订阅现有网络开关状态。 */
 void SettingsNetworkTab_BuildWifi(lv_obj_t* page);

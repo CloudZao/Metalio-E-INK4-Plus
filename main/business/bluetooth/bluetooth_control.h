@@ -17,6 +17,7 @@ struct BtDevice {
 struct BluetoothControlSnapshot {
     uint32_t revision = 0;
     uint32_t devices_revision = 0;
+    uint32_t status_revision = 0; // 仅状态提示发生更新时递增
     char status[128] = {};
     char name[64] = {};
     std::vector<BtDevice> devices;
@@ -34,7 +35,7 @@ BtMode BluetoothCurrentMode();
 /** @brief 查询设备连接状态。 */
 ConnState BluetoothConnectionState();
 
-/** @brief 查询是否有模式、改名或复位操作尚未收尾。 */
+/** @brief 查询是否有模式切换或复位操作尚未收尾。 */
 bool BluetoothCommandsBusy();
 
 /** @brief 请求切换模块模式，投递失败保留原模式并归还忙碌状态。 */
@@ -42,12 +43,6 @@ bool Bluetooth_send_mode_command(BtMode mode);
 
 /** @brief 查询模块名称，串口事务繁忙时返回false。 */
 bool Bluetooth_query_name();
-
-/** @brief 校验经典蓝牙名称长度和控制字符。 */
-bool Bluetooth_is_valid_name(const char* name);
-
-/** @brief 提交名称修改及模式恢复，离页后继续完成操作。 */
-bool Bluetooth_rename(const char* name);
 
 /** @brief 发送界面预设的HID指令，释放按键时允许越过模式忙标记。 */
 bool Bluetooth_send_hid_shortcut(const char* shortcut);

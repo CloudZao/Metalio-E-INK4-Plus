@@ -30,9 +30,9 @@ SemaphoreHandle_t power_policy_mu = nullptr;
 uint8_t power_policy_need_ref[static_cast<int>(PowerNeed::kCount)] = {};
 DeviceState power_policy_device_state = kDeviceStateUnknown;
 PowerPolicyMode power_policy_mode = PowerPolicyMode::Full;
-bool power_policy_wifi_stopped_by_policy = false;
-bool power_policy_wifi_stop_pending = false;
-bool power_policy_wifi_start_pending = false;
+bool power_policy_network_stopped_by_policy = false;
+bool power_policy_network_stop_pending = false;
+bool power_policy_network_start_pending = false;
 bool power_policy_main_rail_off_by_policy = false;
 bool power_policy_main_rail_off_pending = false;
 bool power_policy_main_rail_on_pending = false;
@@ -252,9 +252,9 @@ static PowerPolicyMode EvaluateLocked() {
     if (power_policy_net_grace_sec == 0) {
         return PowerPolicyMode::NetActive;
     }
-    // 策略已 pause WiFi 且无占网：维持 AppIdle（回首页、触摸唤醒、退出待机等）
+    // 策略已暂停网络且无占网：维持 AppIdle（回首页、触摸唤醒、退出待机等）
     // 需网页靠 UiKeepNet / 各页 OnResumeFromStandby 内 EnsureNetworkReady 自行拉网
-    if (power_policy_wifi_stopped_by_policy && !NeedsSoftKeepNetLocked() && !NeedsHardNetActiveLocked()) {
+    if (power_policy_network_stopped_by_policy && !NeedsSoftKeepNetLocked() && !NeedsHardNetActiveLocked()) {
         return PowerPolicyMode::AppIdle;
     }
     if (ParallelNetGraceHoldsLocked()) {
@@ -409,7 +409,7 @@ static void UpdateCpuSceneLocked() {
     const bool held = power_policy_mode == PowerPolicyMode::Full || power_policy_mode == PowerPolicyMode::NetActive ||
                       NeedHeld(PowerNeed::LocalPlayback) ||
                       DeviceWantsPerf(power_policy_device_state) || s_hw_flushing ||
-                      power_policy_wifi_stop_pending || power_policy_wifi_start_pending ||
+                      power_policy_network_stop_pending || power_policy_network_start_pending ||
                       power_policy_main_rail_on_pending || power_policy_main_rail_off_pending;
     PowerPolicyCpuSetPolicyScene(held);
 }
@@ -426,20 +426,20 @@ void PowerPolicyFlushHardwareOutsideLock() {
         enum class Action {
             None,       // 无待执行操作
             RailOn,     // 恢复共享电源
-            WifiStop,   // 暂停 WiFi
-            WifiStart,  // 恢复 WiFi
+            NetworkStop,   // 暂停当前网络
+            NetworkStart,  // 恢复当前网络
             RailOff,    // 关闭共享电源
         };
         Action action = Action::None;
         if (power_policy_main_rail_on_pending) {
             power_policy_main_rail_on_pending = false;
             action = Action::RailOn;
-        } else if (power_policy_wifi_stop_pending) {
-            power_policy_wifi_stop_pending = false;
-            action = Action::WifiStop;
-        } else if (power_policy_wifi_start_pending) {
-            power_policy_wifi_start_pending = false;
-            action = Action::WifiStart;
+        } else if (power_policy_network_stop_pending) {
+            power_policy_network_stop_pending = false;
+            action = Action::NetworkStop;
+        } else if (power_policy_network_start_pending) {
+            power_policy_network_start_pending = false;
+            action = Action::NetworkStart;
         } else if (power_policy_main_rail_off_pending) {
             power_policy_main_rail_off_pending = false;
             action = Action::RailOff;
@@ -457,10 +457,10 @@ void PowerPolicyFlushHardwareOutsideLock() {
             case Action::RailOn:
                 result = power_hw_main_rail_set(true);
                 break;
-            case Action::WifiStop:
+            case Action::NetworkStop:
                 result = PowerLifecyclePauseNetwork();
                 break;
-            case Action::WifiStart:
+            case Action::NetworkStart:
                 result = PowerLifecycleResumeNetwork();
                 break;
             case Action::RailOff:
@@ -478,11 +478,11 @@ void PowerPolicyFlushHardwareOutsideLock() {
             if (action == Action::RailOff && power_policy_main_rail_off_by_policy) {
                 power_policy_main_rail_off_pending = true;
             }
-            if (action == Action::WifiStop && power_policy_wifi_stopped_by_policy) {
-                power_policy_wifi_stop_pending = true;
+            if (action == Action::NetworkStop && power_policy_network_stopped_by_policy) {
+                power_policy_network_stop_pending = true;
             }
-            if (action == Action::WifiStart && !power_policy_wifi_stopped_by_policy) {
-                power_policy_wifi_start_pending = true;
+            if (action == Action::NetworkStart && !power_policy_network_stopped_by_policy) {
+                power_policy_network_start_pending = true;
             }
             s_hw_flushing = false;
             UpdateCpuSceneLocked();
@@ -513,7 +513,7 @@ bool PowerPolicy::HasPendingHardwareWork() const {
         return false;
     }
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
-    const bool pending = s_hw_flushing || power_policy_wifi_start_pending || power_policy_wifi_stop_pending ||
+    const bool pending = s_hw_flushing || power_policy_network_start_pending || power_policy_network_stop_pending ||
                          power_policy_main_rail_on_pending || power_policy_main_rail_off_pending;
     xSemaphoreGive(power_policy_mu);
     return pending;
@@ -566,20 +566,19 @@ void PowerPolicyApplyLocked(PowerPolicyMode next) {
     const bool want_main_rail_off =
         (next == PowerPolicyMode::AppIdle) || (next == PowerPolicyMode::StandbyUi && StandbyPresentation::IsActive());
 
-    if (IsWifiBoard()) {
-        const bool want_wifi_off = !WifiStation::GetInstance().IsUserEnabled() || next == PowerPolicyMode::AppIdle ||
-                                   (next == PowerPolicyMode::StandbyUi && StandbyPresentation::IsActive());
-        if (want_wifi_off) {
-            if (!power_policy_wifi_stopped_by_policy) {
-                power_policy_wifi_stopped_by_policy = true;
-                power_policy_wifi_start_pending = false;
-                power_policy_wifi_stop_pending = true;
-            }
-        } else if (power_policy_wifi_stopped_by_policy && next != PowerPolicyMode::StandbyUi) {
-            power_policy_wifi_stopped_by_policy = false;
-            power_policy_wifi_stop_pending = false;
-            power_policy_wifi_start_pending = true;
+    const bool want_network_off = (IsWifiBoard() && !WifiStation::GetInstance().IsUserEnabled()) ||
+                                  next == PowerPolicyMode::AppIdle ||
+                                  (next == PowerPolicyMode::StandbyUi && StandbyPresentation::IsActive());
+    if (want_network_off) {
+        if (!power_policy_network_stopped_by_policy) {
+            power_policy_network_stopped_by_policy = true;
+            power_policy_network_start_pending = false;
+            power_policy_network_stop_pending = true;
         }
+    } else if (power_policy_network_stopped_by_policy && next != PowerPolicyMode::StandbyUi) {
+        power_policy_network_stopped_by_policy = false;
+        power_policy_network_stop_pending = false;
+        power_policy_network_start_pending = true;
     }
 
     if (next == prev) {
@@ -633,7 +632,7 @@ void PowerPolicyApplyLocked(PowerPolicyMode next) {
         power_hw_pa_set(want_pa);
     }
 
-    // MAIN_PWR 与保网掉电同生命周期（含 4G 板 AppIdle，不依赖 WiFi pause）
+    // MAIN_PWR 与保网掉电同生命周期（含蜂窝网络 AppIdle）
     PowerPolicyQueueMainRailForModeLocked(want_main_rail_off);
 }
 
@@ -722,10 +721,10 @@ void PowerPolicy::Release(PowerNeed need) {
         (inhibit_before && !NeedHeld(PowerNeed::StandbyInhibit))) {
         power_policy_last_user_activity_us = esp_timer_get_time();
     }
-    // 等网任务可能在待机请求后才完成 Resume；最后归还前校正实际 STA 状态。
-    if (need == PowerNeed::ForegroundNetwork && StandbyPresentation::IsActive() && IsWifiBoard() &&
-        !WifiStation::GetInstance().IsLpPaused()) {
-        power_policy_wifi_stopped_by_policy = false;
+    // 等网任务可能在待机请求后才完成恢复；归还需求时重新校正暂停状态。
+    if (need == PowerNeed::ForegroundNetwork && StandbyPresentation::IsActive() &&
+        (!IsWifiBoard() || !WifiStation::GetInstance().IsLpPaused())) {
+        power_policy_network_stopped_by_policy = false;
     }
     PowerPolicyReevaluateLocked();
     xSemaphoreGive(power_policy_mu);

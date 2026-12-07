@@ -14,20 +14,14 @@
 
 static constexpr uint32_t kSignalPollMs = 2000;  // 采样周期；4G 查询需占用 AT 通道
 static constexpr size_t kSignalTextMax = 48;
-static constexpr size_t kIccidTextMax = 32;  // ICCID 号码及占位文本的显示缓冲
 
 static lv_obj_t* s_signal_value = nullptr;
 static lv_obj_t* s_iccid_value = nullptr;
 static bool s_grouped = false; // 设置页使用分组信息行，自动测试保留测试行样式
+static bool s_cellular = false; // 当前页面展示蜂窝信号
 static UiPageLifecycle s_page;
 static std::shared_ptr<const NetworkSignalResult> s_request;
 static uint32_t s_last_sample_ms = 0;
-static char s_last_signal_text[kSignalTextMax] = {};
-static char s_last_iccid_text[kIccidTextMax] = {};
-
-static bool IsCellularMode() {
-    return NetworkSettingsSupportsSim();
-}
 
 static void InvalidateSignalSession() {
     s_page.Unbind();
@@ -35,18 +29,17 @@ static void InvalidateSignalSession() {
     s_signal_value = nullptr;
     s_iccid_value = nullptr;
     s_grouped = false;
-    s_last_signal_text[0] = '\0';
-    s_last_iccid_text[0] = '\0';
-}
-
-static void KickSignalSample() {
-    if (!s_request) {
-        s_request = NetworkSettingsSampleSignal();
-        s_last_sample_ms = lv_tick_get();
-    }
+    s_cellular = false;
 }
 
 static void PollNetworkSignal() {
+    if (s_cellular && !NetworkCellularIsEnabled()) {
+        s_request.reset();
+        if (std::strcmp(lv_label_get_text(s_signal_value), "--") != 0) {
+            lv_label_set_text(s_signal_value, "--");
+        }
+        return;
+    }
     if (s_request && s_request->completed.load(std::memory_order_acquire)) {
         auto result = std::move(s_request);
         char text[kSignalTextMax];
@@ -85,20 +78,19 @@ static void PollNetworkSignal() {
             }
         }
         std::snprintf(text, sizeof(text), format, result->strength);
-        if (std::strcmp(s_last_signal_text, text) != 0) {
+        if (std::strcmp(lv_label_get_text(s_signal_value), text) != 0) {
             lv_label_set_text(s_signal_value, text);
-            std::snprintf(s_last_signal_text, sizeof(s_last_signal_text), "%s", text);
         }
         if (s_iccid_value) {
             const char* iccid = result->iccid[0] ? result->iccid : LangString_SETTINGS_TEST_SIGNAL_ICCID_UNKNOWN;
-            if (std::strcmp(s_last_iccid_text, iccid) != 0) {
+            if (std::strcmp(lv_label_get_text(s_iccid_value), iccid) != 0) {
                 lv_label_set_text(s_iccid_value, iccid);
-                std::snprintf(s_last_iccid_text, sizeof(s_last_iccid_text), "%s", iccid);
             }
         }
     }
     if (!s_request && lv_tick_get() - s_last_sample_ms >= kSignalPollMs) {
-        KickSignalSample();
+        s_request = NetworkSettingsSampleSignal(s_cellular);
+        s_last_sample_ms = lv_tick_get();
     }
 }
 
@@ -146,18 +138,18 @@ static lv_obj_t* CreateInfoRow(lv_obj_t* page, const char* title_text, const cha
     return value;
 }
 
-void SettingsNetworkSignal_Build(lv_obj_t* parent, bool grouped) {
+void SettingsNetworkSignal_Build(lv_obj_t* parent, bool grouped, bool cellular_only) {
     InvalidateSignalSession();
     s_grouped = grouped;
-    const bool cellular = IsCellularMode();
+    s_cellular = cellular_only || NetworkSettingsSupportsSim();
     const char* title = LangString_SETTINGS_TEST_SIGNAL_TITLE;
     if (grouped) {
-        title = cellular ? (LangString_SETTINGS_4G_SIGNAL)
+        title = s_cellular ? (LangString_SETTINGS_4G_SIGNAL)
                          : (LangString_SETTINGS_WI_FI_SIGNAL);
     }
     auto* rows = grouped ? SettingsCreateListGroup(parent) : parent;
-    s_signal_value = CreateInfoRow(rows, title, LangString_SETTINGS_TEST_SIGNAL_READING);
-    if (cellular) {
+    s_signal_value = CreateInfoRow(rows, title, s_cellular ? "--" : LangString_SETTINGS_TEST_SIGNAL_READING);
+    if (s_cellular) {
         s_iccid_value = CreateInfoRow(rows, grouped ? "ICCID" : LangString_SETTINGS_TEST_SIGNAL_ICCID_TITLE,
                                       LangString_SETTINGS_TEST_SIGNAL_ICCID_UNKNOWN);
     }
@@ -170,5 +162,6 @@ void SettingsNetworkSignal_Build(lv_obj_t* parent, bool grouped) {
         },
         LV_EVENT_DELETE, nullptr);
     s_page.Bind(parent, {PollNetworkSignal, nullptr, InvalidateSignalSession, 100}, true);
-    KickSignalSample();
+    s_last_sample_ms = lv_tick_get() - kSignalPollMs;
+    PollNetworkSignal();
 }

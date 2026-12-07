@@ -17,6 +17,7 @@
 #include "boards/common/storage/SdCardManager.hpp"
 #include "business/conversation/activation_polling.h"
 #include "business/app_store/app_network.h"
+#include "business/app_store/app_files.h"
 #include "sysmgmt/audio/audio_runtime.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/ota/firmware_image.h"
@@ -436,14 +437,14 @@ bool FirmwareUpdate::PrepareExecution() {
         ESP_LOGW(TAG, "operation=prepare_upgrade result=lifecycle_changed");
         return false;
     }
-    // 先关闭 ELF 网络准入，再等待前台取消及连接收尾；60 秒连接期限外另留 5 秒收尾。
-    if (AppNetworkBusy()) {
-        ESP_LOGI(TAG, "operation=prepare_upgrade stage=app_network result=draining");
+    // 先关闭 ELF 文件和网络准入，再等待前台取消及后台事务收尾。
+    if (AppNetworkBusy() || AppFilesBusy()) {
+        ESP_LOGI(TAG, "operation=prepare_upgrade stage=app_io result=draining");
     }
-    const auto network_deadline = esp_timer_get_time() + 65000000;
-    while (AppNetworkBusy()) {
-        if (esp_timer_get_time() >= network_deadline) {
-            ESP_LOGW(TAG, "operation=prepare_upgrade stage=app_network result=busy");
+    const auto app_deadline = esp_timer_get_time() + 65000000;
+    while (AppNetworkBusy() || AppFilesBusy()) {
+        if (esp_timer_get_time() >= app_deadline) {
+            ESP_LOGW(TAG, "operation=prepare_upgrade stage=app_io result=busy");
             return false;
         }
         vTaskDelay(pdMS_TO_TICKS(20));

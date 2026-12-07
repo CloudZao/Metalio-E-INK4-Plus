@@ -6,7 +6,6 @@
 #include <string>
 #include <cJSON.h>
 #include <esp_log.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include "infra/storage/file_write.h"
 #include "business/cloud/wallpaper_cloud_library.h"
@@ -16,9 +15,6 @@
 #include "boards/common/storage/SdCardManager.hpp"
 #include "infra/storage/sd_data_layout.h"
 #include "infra/storage/sd_paths.h"
-#include "business/cloud/push_resources_library.h"
-#include "infra/image/image_decode.h"
-#include "business/wallpaper/image_file_write.h"
 #include "infra/network/http/http_download_file.h"
 
 static constexpr const char* TAG = "WpCloud";
@@ -86,15 +82,6 @@ std::string CloudWallpaperTask::LocalPath() const {
     }
     path.append(file);
     return path;
-}
-
-bool CloudWallpaperTask::IsDownloaded() const {
-    struct stat st{};
-    const std::string path = LocalPath();
-    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
-        return false;
-    }
-    return st.st_size > 0;
 }
 
 std::string FormatWallpaperItemTitle(const std::string& image_name, const std::string& original_filename) {
@@ -249,24 +236,5 @@ bool DownloadCloudWallpaper(const CloudWallpaperTask& task, std::string& err_out
     WriteWallpaperMeta(final_path.c_str(), task.image_name, task.original_filename);
 
     ESP_LOGI(TAG, "operation=save_wallpaper result=success");
-    return true;
-}
-
-bool DeleteCloudWallpaperLocal(const CloudWallpaperTask& task, std::string& err_out) {
-    err_out.clear();
-    const std::string path = task.LocalPath();
-    const std::string wallpaper_prefix = std::string(SD_PATH_WALLPAPER) + "/";
-    if (path.rfind(wallpaper_prefix, 0) != 0) {
-        err_out = LangString_CLOUD_PATH_INVALID;
-        return false;
-    }
-    if (!task.IsDownloaded()) {
-        err_out = LangString_CLOUD_NO_LOCAL_FILE;
-        return false;
-    }
-    if (!WallpaperDeleteWallpaperFile(path.c_str())) {
-        err_out = LangString_CLOUD_DELETE_FAIL;
-        return false;
-    }
     return true;
 }

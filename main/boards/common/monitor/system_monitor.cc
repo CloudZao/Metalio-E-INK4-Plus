@@ -90,9 +90,8 @@ void SystemMonitor_Start() {
                 }
                 ESP_LOGI(
                     kMonitorTag,
-                    "@@@RAM   | 剩余: %6u KB | 历史最小: %6u KB | 最大连续: %6u KB | 安全余量: %u KB | 历史余量: %s",
-                    free_kb, min_free_kb, largest_kb, static_cast<unsigned>(kFirmwareInternalFloorBytes / 1024),
-                    min_free_kb >= kFirmwareInternalFloorBytes / 1024 ? "达标" : "曾低于阈值");
+                    "@@@RAM   | 剩余: %6u KB | 历史最小: %6u KB | 最大连续: %6u KB",
+                    free_kb, min_free_kb, largest_kb);
                 ESP_LOGI(kMonitorTag, "@@@DMA   | 剩余: %6u KB | 历史最小: %6u KB | 最大连续: %6u KB", dma_free_kb,
                          dma_min_kb, dma_largest_kb);
 

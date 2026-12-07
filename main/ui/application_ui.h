@@ -11,6 +11,7 @@ enum class UiAppId : uint8_t {
     Settings, // 设置
     WorkBuddy, // WorkBuddy
     Store, // 应用商店
+    Phone, // 电话
 };
 
 struct UiAppInfo {
@@ -30,5 +31,5 @@ bool UiOpenApp(UiAppId id);
 /** @brief 在首次建屏前绑定各应用与公共导航的协作入口。 */
 void UiInitializeApplications();
 
-/** @brief 在首次建屏前恢复首页偏好，不创建显示对象。 */
+/** @brief SD 配置导入后、首次建屏前恢复应用偏好及输入配置。 */
 void UiLoadApplicationPreferences();

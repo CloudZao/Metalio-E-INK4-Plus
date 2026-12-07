@@ -7,6 +7,7 @@
 #include <freertos/task.h>
 #include <wifi_station.h>
 #include "business/app_store/app_network.h"
+#include "business/app_store/app_files.h"
 #include "infra/tasks/task_create.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "business/network/wifi_setup.h"
@@ -77,10 +78,10 @@ static void NotifyNetworkChanged() {
 static void PowerOffTask(void*) {
     TtfConvertCancel();
     const int64_t font_deadline = esp_timer_get_time() + 30000000;
-    while ((TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy()) && esp_timer_get_time() < font_deadline) {
+    while ((TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy()) && esp_timer_get_time() < font_deadline) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    esp_err_t result = (TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy()) ? ESP_ERR_TIMEOUT : power_hw_prepare_power_off();
+    esp_err_t result = (TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy()) ? ESP_ERR_TIMEOUT : power_hw_prepare_power_off();
     if (result == ESP_OK) {
         power_hw_pa_set(false);
         const auto sd = power_hw_sd_restore();
@@ -167,8 +168,10 @@ esp_err_t PowerLifecyclePauseNetwork() {
         WifiSetupCloseCurrent(false);
         return ESP_ERR_INVALID_STATE;
     }
-    if (CellularBoard()) {
-        return ESP_OK;
+    if (auto* cell = CellularBoard()) {
+        const auto result = cell->PauseNetwork();
+        NotifyNetworkChanged();
+        return result;
     }
     const auto result = WifiRadio::GetInstance().PauseForSleep(PowerLifecycleIsStandby());
     NotifyNetworkChanged();
@@ -292,6 +295,9 @@ bool PowerLifecycleIsPoweringOff() {
 }
 
 const char* PowerLifecyclePendingStandbyWork() {
+    if (AppFilesBusy()) {
+        return "app_files";
+    }
     if (AppNetworkBusy()) {
         return "app_network";
     }

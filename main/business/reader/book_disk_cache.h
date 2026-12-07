@@ -26,7 +26,7 @@ public:
 
     /** @brief 扩展逻辑记录范围；只分配一个 PSRAM 窗口。 */
     bool Reserve(const std::string& path, size_t count) {
-        if (read_only_) {
+        if (read_only_ || finished_) {
             return false;
         }
         if (path.empty()) {
@@ -118,13 +118,22 @@ public:
         return cache_ ? cache_[index % kItems] : empty_;
     }
 
-    /** @brief 借用索引记录，非只读窗口同时标记为待保存；结果有效性由 Good 判断 */
+    /** @brief 借用索引记录，写入阶段同时标记为待保存；结果有效性由 Good 判断 */
     T& operator[](size_t index) {
         Load(index);
-        if (!read_only_) {
+        if (!read_only_ && !finished_) {
             dirty_ = true;
         }
         return cache_ ? cache_[index % kItems] : empty_;
+    }
+
+    /** @brief 落盘并关闭写句柄，转为只读访问，保留文件删除权。 */
+    bool Finish() {
+        if (!Detach()) {
+            return false;
+        }
+        finished_ = true;
+        return true;
     }
 
     /** @brief 将脏窗口同步到 SD。 */
@@ -173,6 +182,7 @@ public:
         error_ = BookReadError::kNone;
         offset_ = 0;
         read_only_ = false;
+        finished_ = false;
     }
 
     /** @brief 交换索引所有权。 */
@@ -189,6 +199,7 @@ public:
         swap(error_, other.error_);
         swap(offset_, other.offset_);
         swap(read_only_, other.read_only_);
+        swap(finished_, other.finished_);
     }
 
 private:
@@ -198,7 +209,7 @@ private:
 
     bool EnsureFile() const {
         if (!fp_ && !path_.empty()) {
-            fp_ = std::fopen(path_.c_str(), read_only_ ? "rb" : "r+b");
+            fp_ = std::fopen(path_.c_str(), read_only_ || finished_ ? "rb" : "r+b");
         }
         return fp_ != nullptr;
     }
@@ -217,7 +228,7 @@ private:
             return;
         }
         std::fill_n(cache_, kItems, T{});
-        const size_t items = read_only_ ? std::min(kItems, count_ - base) : kItems;
+        const size_t items = read_only_ || finished_ ? std::min(kItems, count_ - base) : kItems;
         if (base < written_ && (std::fseek(fp_, static_cast<long>(offset_ + base * sizeof(T)), SEEK_SET) != 0 ||
                                 std::fread(cache_, sizeof(T), items, fp_) != items)) {
             good_ = false;
@@ -236,6 +247,7 @@ private:
     BookReadError error_ = BookReadError::kNone;  // 缓存分配或文件错误
     size_t offset_ = 0;                           // 已有索引区段的文件偏移
     bool read_only_ = false;                      // 永久索引不写回、不随会话删除
+    bool finished_ = false;                      // 写入结束，后续只读访问
     mutable T empty_{};                           // 失败访问的安全占位
 };
 
@@ -323,6 +335,7 @@ private:
     size_t count_ = 0;                                    // 当前章页数
     bool count_only_ = false;                             // 后台仅计页时不写正文
     bool read_only_ = false;                              // 借用工作文件，不随游标销毁删除
+    bool finished_ = false;                              // 分页完成，后续只读访问
     mutable bool good_ = true;                            // 分页缓存 I/O 状态
     mutable BookReadError error_ = BookReadError::kNone;  // 页面物化失败原因
     mutable Page cache_[2];                               // 当前页和相邻页，避免书签扫描使当前指针失效

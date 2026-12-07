@@ -25,6 +25,7 @@ struct SettingsFrontlightTabSettingsFrontlightUi {
     lv_obj_t* brightness_slider = nullptr;  // 亮度滑条
     lv_obj_t* brightness_label = nullptr;   // 目标亮度
     lv_obj_t* profiles[3] = {};             // 刷新模式选项
+    lv_obj_t* full_refresh_counts[kEpdFullRefreshOptionCount] = {};  // 周期全刷次数选项
     lv_obj_t* page_effects[2] = {};          // 普通应用切页效果
     lv_obj_t* refresh_hint = nullptr;       // 刷新模式说明
     lv_obj_t* depth_value = nullptr;        // 校准值，与标题同一行显示
@@ -131,6 +132,12 @@ static void RefreshOptions() {
                                LangString_SETTINGS_SCREEN_REFRESH_FAST_HINT};
         lv_label_set_text(s_ui.refresh_hint, hints[static_cast<int>(profile)]);
     }
+    const int count = EpdGetFullRefreshCount();
+    for (int i = 0; i < kEpdFullRefreshOptionCount; ++i) {
+        if (s_ui.full_refresh_counts[i]) {
+            SettingsSetListRowCurrent(s_ui.full_refresh_counts[i], count == kEpdFullRefreshOptions[i]);
+        }
+    }
     #if CONFIG_DISPLAY_BACKEND_EPDIY
     const auto page_effect = EpdGetScreenEffect();
     for (int i = 0; i < 2; ++i) {
@@ -159,6 +166,14 @@ static void OnProfileClicked(lv_event_t* e) {
     if (!EpdSetRefreshProfile(profile)) {
         ESP_LOGW("SettingsScreen", "operation=refresh_profile result=unavailable requested=%d",
                  static_cast<int>(profile));
+    }
+    RefreshOptions();
+}
+
+static void OnFullRefreshCountClicked(lv_event_t* event) {
+    const int count = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    if (!EpdSetFullRefreshCount(count)) {
+        ESP_LOGE(TAG, "full refresh count change failed count=%d", count);
     }
     RefreshOptions();
 }
@@ -299,6 +314,22 @@ void SettingsDisplayTab_Build(lv_obj_t* page) {
     lv_obj_set_style_text_font(s_ui.refresh_hint, UiFont(UiFontRole::Caption), 0);
     lv_obj_set_style_text_color(s_ui.refresh_hint, UiColorForeground(), 0);
     lv_obj_clear_flag(s_ui.refresh_hint, LV_OBJ_FLAG_CLICKABLE);
+    auto* full_refresh = SettingsCreateSection(page, LangString_SETTINGS_SCREEN_FULL_REFRESH_COUNT);
+    auto* full_refresh_group = SettingsCreateListGroup(full_refresh);
+    for (int i = 0; i < kEpdFullRefreshOptionCount; ++i) {
+        const int count = kEpdFullRefreshOptions[i];
+        char label[16];
+        std::snprintf(label, sizeof(label), "%d", count);
+        s_ui.full_refresh_counts[i] = SettingsCreateListRow(full_refresh_group, label, "",
+                                                          OnFullRefreshCountClicked, count, false);
+    }
+    auto* full_refresh_hint = lv_label_create(full_refresh);
+    lv_label_set_text(full_refresh_hint, LangString_SETTINGS_SCREEN_FULL_REFRESH_HINT);
+    lv_obj_set_width(full_refresh_hint, lv_pct(100));
+    lv_label_set_long_mode(full_refresh_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(full_refresh_hint, UiFont(UiFontRole::Caption), 0);
+    lv_obj_set_style_text_color(full_refresh_hint, UiColorForeground(), 0);
+    lv_obj_clear_flag(full_refresh_hint, LV_OBJ_FLAG_CLICKABLE);
     #if CONFIG_DISPLAY_BACKEND_EPDIY
     auto* page_effect = SettingsCreateSection(page, LangString_SETTINGS_SCREEN_PAGE_EFFECT);
     auto* page_effect_group = SettingsCreateListGroup(page_effect);

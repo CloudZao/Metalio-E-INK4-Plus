@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -42,6 +43,8 @@ static bool s_expect_mode = false;                    // 已发送模式命令�
 static bool s_mode_ack = false;                       // 已收到模式1成功应答
 static bool s_command_error = false;                  // 本次配置收到失败应答
 static char s_bt_version[64] = {};                    // 最近收到的有效版本，由应答互斥锁保护
+static bool s_name_received = false;                  // 已收到名称查询应答
+static bool s_name_matches = false;                   // 模块名称与板级设备名称一致
 
 static void OnUartData(const std::vector<uint8_t>& data) {
     if (s_config.on_uart_data) {
@@ -59,6 +62,16 @@ static void OnUartData(const std::vector<uint8_t>& data) {
                 size_t reply_length = strlen(reply);
                 while (reply_length > 0 && reply[reply_length - 1] == ' ') {
                     --reply_length;
+                }
+                constexpr const char* name_prefix = "AT+LOCAL_NAME=";
+                const size_t name_prefix_length = strlen(name_prefix);
+                if (s_config.device_name && reply_length >= name_prefix_length &&
+                    strncmp(reply, name_prefix, name_prefix_length) == 0 &&
+                    strncmp(reply + name_prefix_length, "AT+SLBN=", 8) != 0) {
+                    s_name_received = true;
+                    s_name_matches = reply_length - name_prefix_length == strlen(s_config.device_name) &&
+                        strncmp(reply + name_prefix_length, s_config.device_name,
+                                reply_length - name_prefix_length) == 0;
                 }
                 constexpr const char* version_prefix = "AT+GVER=";
                 const size_t prefix_length = strlen(version_prefix);
@@ -96,6 +109,100 @@ static void OnUartData(const std::vector<uint8_t>& data) {
 
 static bool PowerUnchanged(unsigned epoch) {
     return s_powered.load() && s_power_epoch.load() == epoch;
+}
+
+static bool VersionSupportsDeviceName(const char* version) {
+    if (*version++ != 'V') {
+        return false;
+    }
+    unsigned parts[2]{};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (*version < '0' || *version > '9') {
+            return false;
+        }
+        while (*version >= '0' && *version <= '9') {
+            if (parts[i] > 6553 || (parts[i] == 6553 && *version > '5')) {
+                return false;
+            }
+            parts[i] = parts[i] * 10 + unsigned(*version++ - '0');
+        }
+        if (i == 0 && *version++ != '.') {
+            return false;
+        }
+    }
+    if (*version != '\0') {
+        return false;
+    }
+    return parts[0] > 1 || (parts[0] == 1 && parts[1] > 3);
+}
+
+static bool QueryIdentity(unsigned epoch, bool name) {
+    {
+        std::lock_guard<std::mutex> lock(s_reply_mutex);
+        if (name) {
+            s_name_received = false;
+        } else {
+            s_bt_version[0] = '\0';
+        }
+    }
+    if (!PowerUnchanged(epoch) ||
+        !SimpleUart::getInstance().sendString(name ? "AT+GLBN=1\r\n" : "AT+GVER=1\r\n")) {
+        ESP_LOGW(TAG, "Identity query send failed stage=%s", name ? "name" : "version");
+        return false;
+    }
+    const int64_t deadline = esp_timer_get_time() + kAckTimeoutMs * 1000;
+    while (PowerUnchanged(epoch) && esp_timer_get_time() < deadline) {
+        {
+            std::lock_guard<std::mutex> lock(s_reply_mutex);
+            if (name ? s_name_received : s_bt_version[0] != '\0') {
+                return true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    ESP_LOGW(TAG, "Identity query incomplete stage=%s", name ? "name" : "version");
+    return false;
+}
+
+static void ConfigureDeviceName(unsigned epoch) {
+    if (!s_config.device_name) {
+        return;
+    }
+    auto& uart = SimpleUart::getInstance();
+    std::lock_guard<std::recursive_timed_mutex> transaction(uart.commandMutex());
+    if (!QueryIdentity(epoch, false)) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_reply_mutex);
+        if (!VersionSupportsDeviceName(s_bt_version)) {
+            return;
+        }
+    }
+    if (!QueryIdentity(epoch, true)) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_reply_mutex);
+        if (s_name_matches) {
+            return;
+        }
+    }
+    // 设置名称会重启模块，必须在音频模式初始化之前完成。
+    const std::string command = std::string("AT+SLBN=") + s_config.device_name + "\r\n";
+    if (!PowerUnchanged(epoch) || !uart.sendString(command)) {
+        ESP_LOGW(TAG, "Device name configuration send failed");
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(700));
+    if (QueryIdentity(epoch, true)) {
+        std::lock_guard<std::mutex> lock(s_reply_mutex);
+        if (s_name_matches) {
+            ESP_LOGI(TAG, "Device name configured");
+        } else {
+            ESP_LOGW(TAG, "Device name verification mismatch");
+        }
+    }
 }
 
 static bool ApplyMode(unsigned epoch) {
@@ -190,6 +297,9 @@ static void ModeWorker(void*) {
                 const int64_t settle = kBootSettleUs - (esp_timer_get_time() - s_power_restored_us.load());
                 if (settle > 0) {
                     vTaskDelay(pdMS_TO_TICKS((settle + 999) / 1000));
+                }
+                if (attempt == 0) {
+                    ConfigureDeviceName(epoch);
                 }
                 if (ApplyMode(epoch)) {
                     success = true;

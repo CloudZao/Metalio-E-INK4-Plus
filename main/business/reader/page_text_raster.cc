@@ -27,7 +27,7 @@ static uint8_t* GlyphScratch() {
         if (s == nullptr) {
             std::lock_guard<std::mutex> lock(firmware_internal_budget_mutex);
             if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >=
-                kFirmwareInternalFloorBytes + size_t(kGlyphScratch) * kGlyphScratch) {
+                size_t(kGlyphScratch) * kGlyphScratch) {
                 s = static_cast<uint8_t*>(
                     heap_caps_malloc(size_t(kGlyphScratch) * kGlyphScratch, MALLOC_CAP_8BIT));
             }

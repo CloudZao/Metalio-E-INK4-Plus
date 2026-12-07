@@ -72,7 +72,7 @@ static ScreenScrollbarState* RegisterScrollbar(lv_obj_t* viewport, bool custom) 
         existing->custom = existing->custom || custom;
         return existing;
     }
-    // 项目的 LVGL 分配器使用 PSRAM，不挤占内部 RAM 安全余量。
+    // 项目的 LVGL 分配器使用 PSRAM，不占用内部 RAM。
     auto* state = static_cast<ScreenScrollbarState*>(lv_malloc(sizeof(ScreenScrollbarState)));
     if (!state) {
         if (!s_allocation_warned) {
