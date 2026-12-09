@@ -16,6 +16,7 @@
 #include "infra/storage/sd_paths.h"
 #include "config.h"
 #include "font_bitmap_expand.h"
+#include "font_ipa_fallback.h"
 #include "font_loader.h"
 #include "ui/common/drawing/ui_profile.h"
 
@@ -123,7 +124,8 @@ static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* 
 static bool LookupGlyph(const lv_font_t* font, uint32_t letter, GlyphInfo* glyph, GlyphData* sd) {
     auto* f = static_cast<const FontpackLvglFontpackLvFont*>(font->dsc);
     if (font != &f->sd) {
-        return get_glyph(letter, f->size, f->bpp, glyph);
+        return get_glyph(letter, f->size, f->bpp, glyph) ||
+               FontIpaFallbackGetGlyph(letter, f->size, f->bpp, glyph);
     }
     if (!GetSdGlyph(letter, f->size, f->bpp, sd)) {
         return false;
@@ -210,7 +212,9 @@ static const void* GetGlyphBitmapCb(lv_font_glyph_dsc_t* g_dsc, lv_draw_buf_t* d
             return nullptr;
         }
         GlyphInfo mapped{};
-        if (!get_glyph(g_dsc->gid.index, f->size, f->bpp, &mapped) || !GlyphMatchesDescriptor(mapped, *g_dsc, 0)) {
+        if ((!get_glyph(g_dsc->gid.index, f->size, f->bpp, &mapped) &&
+             !FontIpaFallbackGetGlyph(g_dsc->gid.index, f->size, f->bpp, &mapped)) ||
+            !GlyphMatchesDescriptor(mapped, *g_dsc, 0)) {
             return nullptr;
         }
         return mapped.bitmap;

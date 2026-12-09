@@ -433,6 +433,7 @@ idf_component_register(
         "ui/common/drawing/rendering/epd_content_policy.cc"
 
         "ui/common/drawing/font/font_loader.c"
+        "ui/common/drawing/font/font_ipa_fallback.cc"
         "ui/common/drawing/font/fontpack_lvgl.cc"
         "ui/common/drawing/font/ui_fonts.cc"
         "ui/common/drawing/font/epdfont.cc"
