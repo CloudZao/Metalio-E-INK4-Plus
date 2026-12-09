@@ -208,6 +208,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_TEXT_ALIGN_LEFT, "左对齐", "Left") \
     X(BOOK_TEXT_ALIGN_JUSTIFY, "两端对齐", "Justified") \
     X(BOOK_INLINE_IMAGES, "页内插图", "Illustrations") \
+    X(BOOK_HYPHENATION, "自动断词", "Hyphenation") \
     X(BOOK_ILLUSTRATION, "[插图]", "[Illustration]") \
     X(BOOK_TEXT_DIRECTION, "文字方向", "Text direction")                                                                                                                                   \
     X(BOOK_TEXT_LEFT_TO_RIGHT, "从左往右", "Left to right")                                                                                                                                \

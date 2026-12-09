@@ -21,8 +21,9 @@ static constexpr size_t kReaderEnglishSuffixLimit = 2; // 允许连字符拆分�
 template <typename GlyphWidth>
 static ReaderEnglishBreak ReaderPlanEnglishBreak(std::string_view word, int available,
                                                 size_t source_capacity, bool empty_line,
-                                                const GlyphWidth& glyph_width) {
-    const int hyphen_width = glyph_width('-');
+                                                const GlyphWidth& glyph_width,
+                                                bool allow_hyphenation = true) {
+    const int hyphen_width = allow_hyphenation ? glyph_width('-') : 0;
     size_t prefix = 0, prefix_letters = 0, letters = 0, plain_prefix = 0;
     int width = 0;
     for (size_t i = 0; i < word.size(); ++i) {
@@ -33,7 +34,7 @@ static ReaderEnglishBreak ReaderPlanEnglishBreak(std::string_view word, int avai
         if (width <= available && i + 1 <= source_capacity) {
             plain_prefix = i + 1;
         }
-        if (width + hyphen_width <= available && i + 2 <= source_capacity &&
+        if (allow_hyphenation && width + hyphen_width <= available && i + 2 <= source_capacity &&
             ReaderEnglishLetter(static_cast<unsigned char>(word[i])) && i + 1 < word.size() &&
             ReaderEnglishLetter(static_cast<unsigned char>(word[i + 1]))) {
             prefix = i + 1;
@@ -41,7 +42,7 @@ static ReaderEnglishBreak ReaderPlanEnglishBreak(std::string_view word, int avai
         }
         // 超过行宽后不再测量后缀字形；只需判断剩余字母是否超过整词换行阈值。
         if (width > available || i + 1 > source_capacity) {
-            if (!empty_line) {
+            if (allow_hyphenation && !empty_line) {
                 for (size_t j = i + 1; j < word.size() && letters - prefix_letters <= kReaderEnglishSuffixLimit; ++j) {
                     if (ReaderEnglishLetter(static_cast<unsigned char>(word[j]))) {
                         ++letters;
