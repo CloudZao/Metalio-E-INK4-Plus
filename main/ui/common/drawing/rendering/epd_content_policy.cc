@@ -184,8 +184,7 @@ static void Blend(lv_draw_task_t* task, const lv_draw_sw_blend_dsc_t* dsc) {
     const bool binary = layer->color_format == LV_COLOR_FORMAT_I1;
     const auto* base = static_cast<const lv_draw_dsc_base_t*>(task->draw_dsc);
     const auto role = ContentRole(base->obj);
-    const bool themed = role == EpdContentRole::UiMonochrome || role == EpdContentRole::UiAntialias ||
-                        role == EpdContentRole::Shelf;
+    const bool themed = role == EpdContentRole::UiMonochrome || role == EpdContentRole::UiAntialias;
     const bool invert = task->type == LV_DRAW_TASK_TYPE_IMAGE && themed && UiThemeIsDark();
     const bool gray = !binary && (task->type == LV_DRAW_TASK_TYPE_LAYER || GrayRole(role));
     const bool darken = gray && task->type == LV_DRAW_TASK_TYPE_IMAGE && role != EpdContentRole::ReaderAntialias &&

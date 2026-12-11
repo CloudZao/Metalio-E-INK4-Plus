@@ -7,7 +7,6 @@
 #include "business/diagnostics/wifi_diagnostic.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "boards/common/board/dual_network_board.h"
-#include "boards/common/board/nt26_board.h"
 
 // 设置 → 测试 Tab 内部共享类型与状态（仅 settings_test/ 内使用）。
 
@@ -88,9 +87,6 @@ SettingsTestRow SettingsTest_CreateRow(lv_obj_t* parent, const char* title, lv_e
 
 /** @brief 获取当前双网络板实例，类型不匹配时返回空指针。 */
 DualNetworkBoard* SettingsTest_GetDualBoard();
-
-/** @brief 获取当前使用的蜂窝网络板实例，类型不匹配时返回空指针。 */
-Nt26Board* SettingsTest_GetNt26Board();
 
 /** @brief 查询当前板级配置是否使用蜂窝网络。 */
 bool SettingsTest_IsCellNetwork();

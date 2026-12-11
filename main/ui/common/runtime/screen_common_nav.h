@@ -14,9 +14,6 @@ ScreenFactory ScreenCommon_PopBackFactory();
 /** @brief 异步回首页（lv_async 入口） */
 void ScreenCommon_GoHomeAsync(void* user_data);
 
-/** @brief 异步返回上一屏（lv_async 入口） */
-void ScreenCommon_NavigateBackAsync(void* user_data);
-
 /** @brief 取消尚未执行的建屏导航，保留当前页面。 */
 void ScreenCommon_CancelPendingNavigation();
 
@@ -36,6 +33,9 @@ void ScreenOpenNetworkSettings();
 
 /** @brief 替换加载新屏 */
 void ScreenLoadReplace(lv_obj_t* new_scr);
+
+/** @brief 等待显示可绘制后替换当前页面，沿用现有返回栈。 */
+void ScreenNavigateReplace(ScreenFactory create);
 
 /** @brief 导航到工厂创建的新屏；落墨期间延后建屏，可指定来源页面的返回工厂。 */
 void ScreenNavigateTo(lv_obj_t* (*create)(), lv_obj_t* (*return_to)() = nullptr);

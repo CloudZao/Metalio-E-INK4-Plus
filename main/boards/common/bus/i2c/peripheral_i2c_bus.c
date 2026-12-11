@@ -258,65 +258,6 @@ esp_err_t PeripheralI2cBus_DeviceLocked(i2c_port_t port, uint8_t addr, i2c_maste
     return err;
 }
 
-esp_err_t PeripheralI2cBus_ProbeLocked(i2c_port_t port, uint8_t addr, int timeout_ms) {
-    if (port != I2C_NUM_0 || addr > 0x7f) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s_bus == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    return i2c_master_probe(s_bus, addr, timeout_ms);
-}
-
-esp_err_t PeripheralI2cBus_TransmitLocked(i2c_port_t port, uint8_t addr, const uint8_t* data, size_t len,
-                                          int timeout_ms) {
-    i2c_master_dev_handle_t device;
-    esp_err_t err = PeripheralI2cBus_DeviceLocked(port, addr, &device);
-    return err == ESP_OK ? i2c_master_transmit(device, data, len, timeout_ms) : err;
-}
-
-esp_err_t PeripheralI2cBus_ReceiveLocked(i2c_port_t port, uint8_t addr, uint8_t* data, size_t len, int timeout_ms) {
-    i2c_master_dev_handle_t device;
-    esp_err_t err = PeripheralI2cBus_DeviceLocked(port, addr, &device);
-    return err == ESP_OK ? i2c_master_receive(device, data, len, timeout_ms) : err;
-}
-
-esp_err_t PeripheralI2cBus_TransmitReceiveLocked(i2c_port_t port, uint8_t addr, const uint8_t* tx, size_t tx_len,
-                                                 uint8_t* rx, size_t rx_len, int timeout_ms) {
-    i2c_master_dev_handle_t device;
-    esp_err_t err = PeripheralI2cBus_DeviceLocked(port, addr, &device);
-    return err == ESP_OK ? i2c_master_transmit_receive(device, tx, tx_len, rx, rx_len, timeout_ms) : err;
-}
-
-esp_err_t PeripheralI2cBus_WriteRegLocked(i2c_port_t port, uint8_t addr, uint8_t reg, const uint8_t* data, size_t len,
-                                          int timeout_ms) {
-    if (len != 0 && data == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    i2c_master_dev_handle_t device;
-    esp_err_t err = PeripheralI2cBus_DeviceLocked(port, addr, &device);
-    if (err != ESP_OK) {
-        return err;
-    }
-    i2c_master_transmit_multi_buffer_info_t buffers[] = {
-        {.write_buffer = &reg, .buffer_size = 1},
-        {.write_buffer = data, .buffer_size = len},
-    };
-    return i2c_master_multi_buffer_transmit(device, buffers, len ? 2 : 1, timeout_ms);
-}
-
-esp_err_t PeripheralI2cBus_ReadRegStopLocked(i2c_port_t port, uint8_t addr, uint8_t reg, uint8_t* data, size_t len,
-                                             int timeout_ms) {
-    if (data == NULL || len == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    esp_err_t err = PeripheralI2cBus_TransmitLocked(port, addr, &reg, 1, timeout_ms);
-    if (err == ESP_OK) {
-        err = PeripheralI2cBus_ReceiveLocked(port, addr, data, len, timeout_ms);
-    }
-    return err;
-}
-
 const power_i2c_t* PeripheralI2cBus_PowerBus(void) {
     static const power_i2c_t bus = {
         .port = I2C_NUM_0,

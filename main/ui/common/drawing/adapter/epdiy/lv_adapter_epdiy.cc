@@ -48,6 +48,7 @@
 #include "sysmgmt/device_state.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
+#include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/drawing/font/fontpack_lvgl.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -129,10 +130,6 @@ static inline void FbPutNative(uint8_t* fb, int px, int py, uint8_t color, int f
     } else {
         *buf_ptr = static_cast<uint8_t>((*buf_ptr & 0xF0) | gray);
     }
-}
-
-static void epd_commit_update(bool force_full) {
-    EpdSubmit(force_full, s_stream_paint.load(), s_restore_frontlight_after_commit.exchange(false));
 }
 
 static uint32_t lv_tick_cb(void) {
@@ -342,16 +339,16 @@ static void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map)
     }
 
     if (lv_display_flush_is_last(disp)) {
-        const int64_t t0 = esp_timer_get_time();
         const bool force = s_force_full.exchange(false);
-        ESP_LOGD(TAG, "flush last area=%d,%d-%d,%d force=%d defer=%d", area->x1, area->y1, area->x2, area->y2,
-                 force ? 1 : 0, s_defer_standby_commit.load() ? 1 : 0);
         // 待机或关机：只收集完整画面，由定格路径统一提交推白
         if (!s_defer_standby_commit.load(std::memory_order_relaxed)) {
-            epd_commit_update(force);
+            auto* root = lv_display_get_screen_active(disp);
+            const auto sequence = EpdSubmit(force, s_stream_paint.load(),
+                                            s_restore_frontlight_after_commit.exchange(false),
+                                            UiPageLifecycle::HasPendingDetailsFrame(root));
+            UiPageLifecycle::FrameSubmitted(root, sequence);
         }
         StandbyPresentation::NotifyFlushCompleted();
-        ESP_LOGD(TAG, "commit cost=%lldms", (long long)((esp_timer_get_time() - t0) / 1000));
     }
     lv_display_flush_ready(disp);
 }
@@ -656,13 +653,21 @@ bool LvAdapterEpdiy::Init(bool cellular_hardware) {
             if (format == lv_display_get_color_format(display)) {
                 return;
             }
+            const bool local_details = format == LV_COLOR_FORMAT_L8 && UiPageLifecycle::HasPendingDetailsFrame(root);
+            if (local_details) {
+                lv_display_enable_invalidation(display, false);
+            }
             lv_display_set_color_format(display, format);
             lv_display_set_buffers(display, s_draw_buffer, nullptr, s_draw_buffer_bytes,
                                    LV_DISPLAY_RENDER_MODE_PARTIAL);
-            lv_obj_invalidate(root);
-            lv_obj_invalidate(lv_display_get_layer_top(display));
-            lv_obj_invalidate(lv_display_get_layer_sys(display));
-            ESP_LOGI(TAG, "content render format=%s", format == LV_COLOR_FORMAT_I1 ? "I1" : "L8");
+            // 原生帧缓冲保留已绘制的黑白底图，补灰只覆盖 LVGL 已标脏的区域。
+            if (local_details) {
+                lv_display_enable_invalidation(display, true);
+            } else {
+                lv_obj_invalidate(root);
+                lv_obj_invalidate(lv_display_get_layer_top(display));
+                lv_obj_invalidate(lv_display_get_layer_sys(display));
+            }
         },
         LV_EVENT_REFR_START, nullptr);
     lv_display_set_flush_cb(s_disp, flush_cb);

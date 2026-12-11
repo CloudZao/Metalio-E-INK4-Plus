@@ -6,18 +6,12 @@
 #include <esp_log.h>
 #include "ebook_document.h"
 
-#ifndef EBOOK_EMULATOR
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-#endif
 #include <zlib.h>
 
-#ifndef EBOOK_EMULATOR
 #include "assets/lang_config.h"
-#else
-#include "lang_literals.h"
-#endif
 
 static constexpr const char* TAG = "EbookDoc";
 
@@ -231,72 +225,6 @@ bool EbookDocument::PeekPageImages(const char* path) {
     return (flags & kFlagPageImages) != 0;
 }
 
-bool EbookDocument::PeekBookId(const char* path, std::string& out) {
-    out.clear();
-    if (path == nullptr || path[0] == '\0') {
-        return false;
-    }
-    FILE* fp = std::fopen(path, "rb");
-    if (fp == nullptr) {
-        return false;
-    }
-
-    struct FpCloser {
-        FILE* f = nullptr;
-
-        ~FpCloser() {
-            if (f != nullptr) {
-                std::fclose(f);
-            }
-        }
-    } guard{fp};
-
-    if (std::fseek(fp, 0, SEEK_END) != 0) {
-        return false;
-    }
-    const long fs = std::ftell(fp);
-    if (fs <= static_cast<long>(kHeaderSize)) {
-        return false;
-    }
-    const uint64_t file_size = static_cast<uint64_t>(fs);
-
-    uint8_t hdr[kHeaderSize];
-    if (std::fseek(fp, 0, SEEK_SET) != 0 || !ReadExact(fp, hdr, kHeaderSize)) {
-        return false;
-    }
-    if (std::memcmp(hdr, kMagic, 4) != 0 || RdU16(hdr + 4) != kVersion) {
-        return false;
-    }
-    const uint32_t header_crc = RdU32(hdr + 56);
-    const uint32_t computed_crc = static_cast<uint32_t>(crc32(0L, hdr, 56));
-    if (header_crc != computed_crc) {
-        return false;
-    }
-
-    const uint32_t meta_offset = RdU32(hdr + 16);
-    const uint32_t meta_size = RdU32(hdr + 20);
-    if (meta_size == 0 || !RegionWithinFile(meta_offset, meta_size, file_size)) {
-        return false;
-    }
-    if (std::fseek(fp, static_cast<long>(meta_offset), SEEK_SET) != 0) {
-        return false;
-    }
-    const long meta_start = std::ftell(fp);
-    std::string title;
-    std::string author;
-    std::string lang;
-    std::string extra;
-    if (!ReadU16Str(fp, title) || !ReadU16Str(fp, author) || !ReadU16Str(fp, lang) || !ReadU16Str(fp, extra)) {
-        return false;
-    }
-    const long meta_end = std::ftell(fp);
-    if (meta_end < 0 || static_cast<uint64_t>(meta_end - meta_start) > meta_size) {
-        return false;
-    }
-    out = ExtractBookIdFromExtra(extra);
-    return !out.empty();
-}
-
 bool EbookDocument::ReadHeader() {
     uint8_t hdr[kHeaderSize];
     if (std::fseek(fp_, 0, SEEK_SET) != 0 || !ReadExact(fp_, hdr, kHeaderSize)) {
@@ -314,7 +242,6 @@ bool EbookDocument::ReadHeader() {
     }
     flags_ = RdU16(hdr + 6);
     const uint32_t chapter_count = RdU32(hdr + 8);
-    font_px_ = RdU16(hdr + 12);
     chunk_max_ = RdU16(hdr + 14);
     meta_offset_ = RdU32(hdr + 16);
     meta_size_ = RdU32(hdr + 20);
@@ -468,13 +395,6 @@ const std::string& EbookDocument::ChapterTitle(int index) const {
     return chapters_[static_cast<size_t>(index)].title;
 }
 
-uint32_t EbookDocument::ChapterUncompressedTotal(int index) const {
-    if (index < 0 || static_cast<size_t>(index) >= chapters_.size()) {
-        return 0;
-    }
-    return chapters_[static_cast<size_t>(index)].uncompressed_total;
-}
-
 bool EbookDocument::InflateBlock(const uint8_t* comp, size_t comp_len, uint8_t* raw, size_t raw_len) {
     z_stream strm{};
     strm.next_in = const_cast<Bytef*>(comp);
@@ -614,11 +534,9 @@ bool EbookDocument::StreamChapterBlocks(int chapter_index, const ContentBlockSin
             return false;
         }
         cursor = next;
-#ifndef EBOOK_EMULATOR
         if (!image_refs_only || (bi & 63) == 63) {
             vTaskDelay(1);
         }
-#endif
         if (image_refs_only) {
             if (type == kBlockImage) {
                 ContentBlock block;

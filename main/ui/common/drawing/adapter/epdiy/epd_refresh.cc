@@ -46,6 +46,8 @@ enum class EpdRefreshPageDraw { None, Binary, Gray };
 struct EpdRefreshGrayRefresh {
     bool reader_aa = false;
     bool reuse_change_analysis = false;  // 复用物理基准未变化时已有的模式判断
+    bool* deferred_by_navigation = nullptr; // 仅普通补充帧可在更新物理基准前撤回
+    uint32_t navigation_at_dequeue = 0; // 检查已被目标页提交清除的导航请求
 };
 
 static uint8_t *render_fb, *pending_fb, *effect_fb;
@@ -64,7 +66,10 @@ static std::atomic<bool> black_depth_fallback{false};  // 开机读取失败后�
 static std::atomic<int> requested_vcom{0};             // 0 表示尚未取得有效校准值
 static std::atomic<int> applied_vcom{0};
 static bool pending_full, pending_stream, pending_light, pending_reader_aa;
+static bool pending_details; // 由邮箱锁保护，切页提交覆盖旧页的补充内容
 static std::atomic<bool> navigation_pending{false}; // 交接期间保留旧页提交，等待目标页覆盖
+static std::atomic<bool> content_change{false}; // 同屏切换由下一次内容提交完成交接
+static std::atomic<uint32_t> navigation_generation{0}; // 每次提交导航意图递增
 static bool panel_powered = false;  // Worker-owned; retained only across a page animation.
 static bool pending_scroll = false, pending_scroll_settle = false;
 static std::atomic<bool> ui_scrolling{false}, next_scroll_settle{false};
@@ -73,6 +78,7 @@ static int pending_orient = 0;
 static uint32_t submitted;
 static uint32_t drawing_sequence;  // 仅刷新任务写入，用于关联一次提交中的多次绘制
 static std::atomic<uint32_t> completed{0}, updates{0}, errors{0}, coalesced{0}, last_ms{0};
+static int completed_error; // 由邮箱锁保护，与刷新完成序号同时发布
 static std::atomic<int> last_error{0}, last_mode{0}, partials{0}, effect{1}, next_turn{0};
 // Testing an animation must not enable it for ordinary book navigation.
 static std::atomic<int> screen_effect{static_cast<int>(EpdEffect::None)};
@@ -81,7 +87,6 @@ static constexpr unsigned kScreenChange = 1;
 static constexpr unsigned kFullGc = 2;
 static constexpr unsigned kBlackEqualize = 4;
 static std::atomic<unsigned> next_screen_change{0};
-void (*after_submit)() = nullptr;  // 下一次提交后的单次回调
 static unsigned pending_screen_change = 0;
 static int64_t pending_at = 0;
 static std::atomic<bool> busy{false}, test_active{false}, stop_test{false};
@@ -243,9 +248,9 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
                          EpdRefreshGrayRefresh gray = {}) {
     const bool cleanup = full || clean || state_unknown;
     // 未执行中间刷新时沿用 Worker 的分析；动画推进物理基准后重新检查。
-    // 未变化的灰度像素不将黑白更新提升为 GL16。
+    // DU 可从灰阶推至黑白，只有写入中间灰阶才需要 GL16。
     if (!gray.reuse_change_analysis && pattern < 0 && !cleanup && page == EpdRefreshPageDraw::None && mode == MODE_DU &&
-        EpdAnalyzeChanges(hl->back_fb, hl->front_fb, fb_bytes).gray_changed) {
+        EpdAnalyzeChanges(hl->back_fb, hl->front_fb, fb_bytes).writes_gray) {
         mode = MODE_GL16;
     }
     const bool complete_waveform = full || state_unknown || (clean && mode == MODE_GC16);
@@ -301,6 +306,12 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
     } log_storage_guard;
 
     const int64_t start = esp_timer_get_time();
+    const bool navigation_before_draw = navigation_pending.load(std::memory_order_acquire);
+    if (gray.deferred_by_navigation && (navigation_before_draw ||
+        navigation_generation.load(std::memory_order_acquire) != gray.navigation_at_dequeue)) {
+        *gray.deferred_by_navigation = true;
+        return EPD_DRAW_SUCCESS;
+    }
     PowerCpuWorkHold cpu_work(PowerCpuState::Special);
     if (!cpu_work.IsReady()) {
         if (panel_powered) {
@@ -408,7 +419,8 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
     }
     last_error.store(result);
     last_mode.store(mode);
-    last_ms.store((esp_timer_get_time() - start) / 1000);
+    const auto elapsed = esp_timer_get_time() - start;
+    last_ms.store(elapsed / 1000);
     ++updates;
     if (result != EPD_DRAW_SUCCESS) {
         ESP_LOGE(TAG, "refresh failed seq=%u result=0x%x", static_cast<unsigned>(drawing_sequence),
@@ -525,11 +537,14 @@ static void Worker(void*) {
         ulTaskNotifyTake(pdTRUE, wait_ticks);
         wait_ticks = pdMS_TO_TICKS(100);
         bool full = false, stream = false, light = false, frame = false, test = false, screen_change = false;
+        bool details = false;
         bool scrolling = false, scroll_settle = false, reader_aa = false, full_gc = false, equalize_black = false;
         int turn = 0, orient = 0;
         uint32_t sequence = consumed;
+        int frame_error = 0;
         EpdRefreshTestJob job{};
         xSemaphoreTake(mailbox, portMAX_DELAY);
+        const uint32_t navigation_at_dequeue = navigation_generation.load(std::memory_order_acquire);
         if (submitted != consumed && !navigation_pending.load(std::memory_order_acquire)) {
             // 合并切页构建与状态更新，仅等待合并窗口的剩余时间。
             if (pending_screen_change) {
@@ -546,6 +561,8 @@ static void Worker(void*) {
             full = pending_full;
             stream = pending_stream;
             light = pending_light;
+            details = pending_details;
+            pending_details = false;
             turn = pending_turn;
             orient = pending_orient;
             reader_aa = pending_reader_aa;
@@ -646,6 +663,9 @@ static void Worker(void*) {
                 }
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
+            if (frame) {
+                frame_error = ESP_ERR_INVALID_STATE;
+            }
             frame = false;
             partials.store(0);
             test_frames.store(drawn);
@@ -661,8 +681,7 @@ static void Worker(void*) {
             const auto preparation = clean_reveal ? FullRefreshBeforeFrame(hl) : EPD_DRAW_SUCCESS;
             const auto analysis = EpdAnalyzeChanges(hl->back_fb, hl->front_fb, fb_bytes);
             const int changed = analysis.changed;
-            const bool binary_pages = analysis.binary, gray_changed = analysis.gray_changed;
-            const bool gray_page_turn = turn && !analysis.binary;
+            const bool binary_pages = analysis.binary;
             const int partials_before = partials.load();
             // 推白模式先清理再显现；直接模式将开关机及待机目标一次上屏。
             // 小范围状态更新同样累计局刷次数，避免长期刷新却无法触发清屏。
@@ -671,8 +690,8 @@ static void Worker(void*) {
                                               partials.load() >= full_refresh_count.load()));
             const auto page_effect = static_cast<EpdEffect>(
                 screen_change ? screen_effect.load() : (pattern < 0 ? reader_effect.load() : effect.load()));
-            const bool direct_screen = screen_change && page_effect == EpdEffect::None;
-            const bool wipe_screen = screen_change && !direct_screen;
+            const bool gray_page_turn = turn && page_effect != EpdEffect::None && !binary_pages;
+            const bool wipe_screen = screen_change && page_effect == EpdEffect::Wipe;
             const bool wipe_turn = turn && page_effect == EpdEffect::Wipe;
             const int wipe_orient = screen_change || clean_reveal ? orient : EpdWipeOrient(orient, turn);
             bool combined = false;
@@ -698,37 +717,51 @@ static void Worker(void*) {
             }
             // A failed intermediate frame invalidates the physical baseline.
             promote |= state_unknown;
-            // A status/button redraw must not recondition unchanged native gray bars.
-            // Difference DU touches only changed binary UI pixels; the test job owns
-            // explicit GC/GL pattern updates and deep cleaning.
             const bool quality_turn = turn && page_effect == EpdEffect::Page;
+            // 普通差分只按变化像素是否写入灰阶选波形，动画与滚动收尾独立处理。
             int mode = promote ? MODE_GC16
-                               : ((gray_changed || direct_screen || scroll_settle ||
+                               : ((analysis.writes_gray || scroll_settle ||
                                    (!scrolling && (quality_turn || gray_page_turn)))
                                       ? MODE_GL16
                                       : MODE_DU);
             const bool reset_gray =
                 !full_gc && gray_on_panel && (pattern != static_cast<int>(EpdPattern::Gray) || promote || turn);
+            bool deferred = false;
+            const bool can_defer = details && !screen_change && !full && !full_gc && !startup_frame && !light &&
+                                   !turn && !scrolling && !scroll_settle && !equalize_black && !state_unknown &&
+                                   !panel_powered && pattern < 0;
             const auto result = preparation != EPD_DRAW_SUCCESS
                                     ? preparation
                                     : (!combined && (changed || promote || reset_gray || screen_change || turn ||
                                                      scroll_settle || equalize_black)
                                            ? Draw(hl, mode, promote, reset_gray, false, EpdRefreshPageDraw::None,
-                                                  orient, {reader_aa, updates.load() == draws_before})
+                                                  orient, {reader_aa, updates.load() == draws_before,
+                                                           can_defer ? &deferred : nullptr, navigation_at_dequeue})
                                            : EPD_DRAW_SUCCESS);
+            if (deferred) {
+                // 保留序号与目标缓冲供切页提交覆盖；导航若被撤销则仍可处理旧页补充帧。
+                xSemaphoreTake(mailbox, portMAX_DELAY);
+                if (submitted == sequence) {
+                    pending_details = true;
+                }
+                xSemaphoreGive(mailbox);
+                busy.store(false);
+                continue;
+            }
             // 每个实际上屏的目标帧只记录一次，扫描期间不打印或遍历额外像素。
             if (updates.load() != draws_before || result != EPD_DRAW_SUCCESS) {
                 ESP_LOGD(TAG,
                          "route seq=%u merged=%u screen=%d full_gc=%d turn=%d stream=%d scroll=%d settle=%d "
-                         "changed=%d binary=%d gray=%d promote=%d combined=%d equalize=%d partials=%d",
+                         "changed=%d binary=%d writes_gray=%d promote=%d combined=%d equalize=%d partials=%d",
                          (unsigned)sequence, (unsigned)(sequence - consumed - 1), screen_change, full_gc, turn, stream,
-                         scrolling, scroll_settle, changed, binary_pages, gray_changed, promote, combined,
+                         scrolling, scroll_settle, changed, binary_pages, analysis.writes_gray, promote, combined,
                          equalize_black, partials_before);
             }
+            const int actual_mode = updates.load() != draws_before ? last_mode.load() : 0;
             if (result == EPD_DRAW_SUCCESS) {
                 profile_full = false;
                 gray_on_panel = pattern == static_cast<int>(EpdPattern::Gray);
-                if (mode == MODE_GC16 || clean_reveal) {
+                if (actual_mode == MODE_GC16 || clean_reveal) {
                     partials.store(0);
                 } else if (changed > 0 || equalize_black) {
                     ++partials;
@@ -737,9 +770,15 @@ static void Worker(void*) {
                     Frontlight::GetInstance().RestoreBrightness();
                 }
             }
+            frame_error = result;
         }
-        consumed = sequence;
-        completed.store(consumed, std::memory_order_release);
+        if (sequence != consumed) {
+            xSemaphoreTake(mailbox, portMAX_DELAY);
+            completed_error = frame_error;
+            consumed = sequence;
+            completed.store(consumed, std::memory_order_release);
+            xSemaphoreGive(mailbox);
+        }
         busy.store(false);
     }
 }
@@ -750,7 +789,8 @@ bool EpdTryBeginUiRender() {
         ++ui_render_depth;
         return true;
     }
-    if (Display::IsPanelBusy() || panel_requested.load(std::memory_order_acquire)) {
+    const bool panel_busy = Display::IsPanelBusy();
+    if (panel_busy || panel_requested.load(std::memory_order_acquire)) {
         return false;
     }
     unsigned expected = 0;
@@ -763,9 +803,20 @@ bool EpdTryBeginUiRender() {
 }
 
 void EpdSetNavigationPending(bool pending) {
+    content_change.store(false, std::memory_order_release);
     navigation_pending.store(pending, std::memory_order_release);
+    if (pending) {
+        navigation_generation.fetch_add(1, std::memory_order_release);
+    }
     if (!pending && worker) {
         xTaskNotifyGive(worker);
+    }
+}
+
+void EpdRequestContentChange() {
+    if (!navigation_pending.exchange(true, std::memory_order_acq_rel)) {
+        content_change.store(true, std::memory_order_release);
+        navigation_generation.fetch_add(1, std::memory_order_release);
     }
 }
 
@@ -850,7 +901,7 @@ EpdFrameBuffer EpdGetFrameBuffer() {
     return {render_fb, epd_width(), epd_height(), epd_width() / 2, 4};
 }
 
-uint32_t EpdSubmit(bool full, bool stream, bool restore_light) {
+uint32_t EpdSubmit(bool full, bool stream, bool restore_light, bool details) {
     if (!worker) {
         return 0;
     }
@@ -870,8 +921,10 @@ uint32_t EpdSubmit(bool full, bool stream, bool restore_light) {
     }
     const unsigned screen_change = next_screen_change.exchange(false);
     pending_screen_change |= screen_change;
-    // 只有切页目标提交结束交接，旧页状态提交仍留在合并队列。
-    if (screen_change & kScreenChange) {
+    const bool replace_content = content_change.exchange(false, std::memory_order_acq_rel);
+    pending_details = (pending_details || details) && !replace_content && !(pending_screen_change & kScreenChange);
+    // 目标画面提交时结束交接，导航期间的旧页状态仍留在合并队列。
+    if (replace_content || (screen_change & kScreenChange)) {
         navigation_pending.store(false, std::memory_order_release);
     }
     pending_at = esp_timer_get_time();
@@ -883,16 +936,7 @@ uint32_t EpdSubmit(bool full, bool stream, bool restore_light) {
     uint32_t seq = ++submitted;
     xSemaphoreGive(mailbox);
     xTaskNotifyGive(worker);
-    void (*fn)() = after_submit;
-    after_submit = nullptr;
-    if (fn) {
-        fn();
-    }
     return seq;
-}
-
-void EpdAfterNextSubmit(void (*fn)()) {
-    after_submit = fn;
 }
 
 bool EpdWait(uint32_t sequence, uint32_t timeout_ms) {
@@ -915,23 +959,27 @@ bool EpdWait(uint32_t sequence, uint32_t timeout_ms) {
 
 EpdRefreshStats EpdGetStats() {
     uint32_t seq = 0;
+    uint32_t done = 0;
+    int error = 0;
     bool pending = false;
     if (mailbox) {
         xSemaphoreTake(mailbox, portMAX_DELAY);
         seq = submitted;
+        done = completed.load();
+        error = completed_error;
         pending = test_pending;
         xSemaphoreGive(mailbox);
     }
     return {seq,
-            completed.load(),
+            done,
             coalesced.load(),
             updates.load(),
             errors.load(),
             last_ms.load(),
-            last_error.load(),
+            error,
             last_mode.load(),
             partials.load(),
-            busy.load() || pending || seq != completed.load(),
+            busy.load() || pending || seq != done,
             test_active.load(),
             tests_submitted.load(),
             tests_completed.load(),

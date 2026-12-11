@@ -164,7 +164,7 @@ static void ConfirmNetworkSwitch(NetworkType target) {
             }
             s_request = NetworkSettingsSwitchType(target);
             if (!s_request) {
-                ScreenShowToast(LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+                ScreenShowToast(LangString_COMMON_SAVE_FAILED);
             }
             RefreshNetworkOptions();
         }}

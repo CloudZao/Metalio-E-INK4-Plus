@@ -11,8 +11,9 @@ std::shared_ptr<AppAudioPlayer> AppAudioCreate(const AppStoreItem& item);
 /** @brief 查询宿主实际支持的格式、来源与输出参数 */
 int AppAudioGetCaps(xz_app_audio_caps_t* result);
 
-/** @brief 接纳播放请求并在后台读取本地或 URL 音频、解码和输出 */
-int AppAudioPlay(std::shared_ptr<AppAudioPlayer>& player, const xz_app_audio_config_t* config);
+/** @brief 接纳后台播放请求；loop_gap_ms 为本地 MP3 循环间隔，默认连续播放，不改变应用 ABI。 */
+int AppAudioPlay(std::shared_ptr<AppAudioPlayer>& player, const xz_app_audio_config_t* config,
+                 uint32_t loop_gap_ms = 0);
 
 /** @brief 暂停或继续当前播放；暂停归还音频硬件，本地关闭文件，URL 保留连接 */
 int AppAudioPause(const std::shared_ptr<AppAudioPlayer>& player, bool paused);

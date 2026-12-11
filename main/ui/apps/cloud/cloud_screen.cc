@@ -206,7 +206,6 @@ static void InvalidateSession();
 static void RequestStopTransfer();
 static bool Cloud_OnVkKey(const char* key);
 static bool Cloud_OnVkKeyLongPress(const char* key);
-static bool Cloud_OnVkKeyPressUp(const char* key);
 static void Cloud_OnScreenDeleted(lv_event_t* e);
 static void Cloud_RebootAfterStorageError();
 static void RefreshDownloadSummary();
@@ -1798,10 +1797,6 @@ static bool Cloud_OnVkKeyLongPress(const char* key) {
     return VkPageRepeatTryStart(key, CloudPageRepeatStep);
 }
 
-static bool Cloud_OnVkKeyPressUp(const char* key) {
-    return VkPageRepeatOnPressUp(key);
-}
-
 static void Cloud_OnScreenDeleted(lv_event_t* e) {
     auto& st = s_cloud;
     if (lv_event_get_target(e) != st.chrome.screen) {
@@ -1916,7 +1911,7 @@ lv_obj_t* CloudScreen::Create() {
 
     VkKey_AttachScreen(scr, kScreenId,
                        VkKeyScreenDesc{CloudScreen::Create, Cloud_OnVkKey, nullptr, nullptr, nullptr, nullptr,
-                                       Cloud_OnVkKeyLongPress, Cloud_OnVkKeyPressUp, nullptr, nullptr, Cloud_OnPageKey});
+                                       Cloud_OnVkKeyLongPress, nullptr, Cloud_OnPageKey});
     s_page.Bind(scr, {PollCloudPage, [](UiPagePowerEvent event) {
         if (event == UiPagePowerEvent::StopTransfers) {
             CloudScreen::StopTransfer();

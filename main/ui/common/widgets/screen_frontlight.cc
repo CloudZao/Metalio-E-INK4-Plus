@@ -65,6 +65,7 @@ struct ScreenFrontlightPanelUi {
     lv_obj_t* warmth = nullptr;                                                 // 色温滑条
     lv_obj_t* refresh_mode = nullptr;  // 当前刷新模式
     lv_obj_t* refresh_interval = nullptr;  // 当前全刷间隔
+    lv_obj_t* theme_icon = nullptr;  // 当前显示模式图标
     lv_obj_t* theme_mode = nullptr;  // 当前白天或黑夜模式
     lv_timer_t* timer = nullptr;                                                // 网络状态刷新
     ScreenFrontlightWifiState wifi_state = ScreenFrontlightWifiState::Unknown;  // 已绘制的网络状态
@@ -238,8 +239,7 @@ static void RefreshScreenControls() {
     lv_label_set_text(s_ui.refresh_mode, profiles[static_cast<int>(EpdGetRefreshProfile())]);
     lv_label_set_text_fmt(s_ui.refresh_interval, "%d", EpdGetFullRefreshCount());
     lv_label_set_text(s_ui.theme_mode, UiThemeIsDark() ? LangString_QUICK_THEME_NIGHT : LangString_QUICK_THEME_DAY);
-    auto* icon = lv_obj_get_child(lv_obj_get_parent(s_ui.theme_mode), 0);
-    lv_label_set_text(icon, UiThemeIsDark() ? FONT_AWESOME_MOON : FONT_AWESOME_SUN);
+    lv_image_set_src(s_ui.theme_icon, UiThemeIsDark() ? &kQuickThemeNightMask : &kQuickThemeDayMask);
 }
 
 static void CycleScreenSetting(lv_event_t* event) {
@@ -291,8 +291,27 @@ static lv_obj_t* ScreenSetting(lv_obj_t* parent, int x, int y, int width, int he
     lv_obj_set_style_radius(button, height * 2 / 5, 0);
     HapticAttachClick(button);
     lv_obj_add_event_cb(button, CycleScreenSetting, LV_EVENT_CLICKED, reinterpret_cast<void*>(setting));
+    if (setting == 2) {
+        const int padding = UiSx(8);
+        // 与 Wi-Fi 的 30 像素字体图标使用相同的设计尺寸和屏宽缩放。
+        const int icon_size = LV_HOR_RES * 45 / kDesignWidth;
+        s_ui.theme_icon = lv_image_create(button);
+        lv_image_set_src(s_ui.theme_icon, &kQuickThemeDayMask);
+        lv_image_set_scale(s_ui.theme_icon, icon_size * 256 / 32);
+        lv_obj_set_style_image_recolor(s_ui.theme_icon, UiColorBackground(), 0);
+        lv_obj_set_style_image_recolor_opa(s_ui.theme_icon, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(s_ui.theme_icon, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(s_ui.theme_icon, LV_ALIGN_TOP_MID, 0, padding + (icon_size - 32) / 2);
+        auto* value = Label(button, "");
+        lv_obj_set_style_text_font(value, UiFont(UiFontRole::Caption), 0);
+        lv_obj_set_style_text_color(value, UiColorBackground(), 0);
+        lv_obj_set_width(value, width - 2 * padding);
+        lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(value, padding, std::max<int>(height * 3 / 5, padding + icon_size + UiSy(3)));
+        return value;
+    }
     const bool compact = setting != 0;
-    auto* icon = Label(button, setting == 2 ? FONT_AWESOME_MOON : FONT_AWESOME_ARROWS_ROTATE);
+    auto* icon = Label(button, FONT_AWESOME_ARROWS_ROTATE);
     lv_obj_set_style_text_font(icon, &font_awesome_30_1, 0);
     lv_obj_set_style_text_color(icon, UiColorBackground(), 0);
     lv_obj_set_style_transform_scale(icon, LV_HOR_RES * (compact ? 192 : 384) / kDesignWidth, 0);
@@ -304,9 +323,7 @@ static lv_obj_t* ScreenSetting(lv_obj_t* parent, int x, int y, int width, int he
     const auto* status_font = UiFont(UiFontRole::Caption);
     const int title_padding = compact ? UiSx(4) : padding;
     const int title_w = compact ? width - 2 * title_padding : text_w;
-    const char* title_text = setting == 0 ? LangString_SETTINGS_SCREEN_REFRESH_TITLE
-                               : setting == 1 ? LangString_QUICK_FULL_REFRESH
-                                              : LangString_QUICK_DISPLAY;
+    const char* title_text = setting == 0 ? LangString_SETTINGS_SCREEN_REFRESH_TITLE : LangString_QUICK_FULL_REFRESH;
     if (setting == 1 && ScreenMeasureTextWidth(UiFont(), LangString_SETTINGS_SCREEN_FULL_REFRESH_COUNT) <= title_w) {
         title_text = LangString_SETTINGS_SCREEN_FULL_REFRESH_COUNT;
     }

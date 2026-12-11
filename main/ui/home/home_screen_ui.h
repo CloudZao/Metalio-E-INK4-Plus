@@ -26,14 +26,8 @@ bool Home_OnVkKeyLongPress(const char* key);
 /** @brief 填充经典布局应用页 */
 void Home_FillAppsPage();
 
-/** @brief 盖板键抬起停止连翻 */
-bool Home_OnVkKeyPressUp(const char* key);
-
 /** @brief 点击应用格 */
 void Home_OnAppClicked(lv_event_t* e);
-
-/** @brief 持久化卡片样式后台任务 */
-void Home_PersistCardStyleTask(void* arg);
 
 /** @brief 异步启动应用页 */
 void Home_LaunchAppAsync(void* user_data);

@@ -15,6 +15,7 @@
 #include "infra/image/image_process.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
 struct AppRuntimeImage {
     lv_obj_t* object = nullptr; // 仅 UI 线程访问
@@ -407,10 +408,9 @@ void AppImagesPresent(const std::shared_ptr<AppRuntimeImages>& state, void* widg
     }
     ++image->generation;
     image->loading = false;
-    if (!pixels) {
-        return;
+    if (pixels && ReplaceOriginalImage(*image, std::move(pixels)) == XZ_APP_OK) {
+        UiPageLifecycle::MarkDetails(image->object);
     }
-    ReplaceOriginalImage(*image, std::move(pixels));
 }
 
 void AppImagesPoll(const std::shared_ptr<AppRuntimeImages>& state) {
@@ -434,8 +434,8 @@ void AppImagesPoll(const std::shared_ptr<AppRuntimeImages>& state) {
             image->result = image->pending_result;
             pixels = std::move(image->pending);
         }
-        if (pixels) {
-            ReplaceOriginalImage(*image, std::move(pixels));
+        if (pixels && ReplaceOriginalImage(*image, std::move(pixels)) == XZ_APP_OK) {
+            UiPageLifecycle::MarkDetails(image->object);
         }
     }
 }

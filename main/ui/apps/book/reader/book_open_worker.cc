@@ -38,7 +38,6 @@
 #include "ui/apps/book/reader/book_reader_overlay.h"
 #include "business/reader/book_tap_zones.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
-#include "ui/apps/book/shelf/book_detail.h"
 #include "ui/apps/book/shelf/book_home.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
@@ -209,23 +208,17 @@ void OpenBookWorker(void* arg) {
 }
 
 void BackToLibraryAsync(void* /*user_data*/) {
-    // 详情 vk_home / vk_prev → 书架或阅读首页。
-    CancelDetailCoverLoad();
-    // Create / CreateBookshelf 统一收尾正文 session / SD 字库（含 opening 中途离开的 deferred）。
-    // detail_scr / cover 由详情屏 LV_EVENT_DELETE 清理，勿在此 Reset。
-    if (Book_State().shelf.back_root == BookUiState::NavRoot::kShelf) {
-        ScreenLoadReplace(CreateBookshelfScreen());
-    } else {
-        ScreenLoadReplace(BookScreen::Create());
-    }
+    CancelBookDetails();
+    ScreenNavigateReplace(Book_State().shelf.back_root == BookUiState::NavRoot::kShelf
+                              ? CreateBookshelfScreen : BookScreen::Create);
 }
 
-void BackToDetailAsync(void* /*user_data*/) {
+void LeaveReaderToLibraryAsync(void* /*user_data*/) {
     ReleaseReaderSessionForLeave();
     BackToLibraryAsync(nullptr);
 }
 
-void OpenDetailAsync(void* user_data) {
+void OpenShelfBookAsync(void* user_data) {
     CancelListCoverFill();
     CancelShelfDirectory();
     const int index = static_cast<int>(reinterpret_cast<intptr_t>(user_data));
@@ -245,11 +238,11 @@ void OpenDetailAsync(void* user_data) {
 
 void OpenBookshelfAsync(void* /*user_data*/) {
     Book_State().shelf.list_page = 0;
-    ScreenLoadReplace(CreateBookshelfScreen());
+    ScreenNavigateReplace(CreateBookshelfScreen);
 }
 
 void BackToReadingHomeAsync(void* /*user_data*/) {
-    ScreenLoadReplace(BookScreen::Create());
+    ScreenNavigateReplace(BookScreen::Create);
 }
 
 void OnContinueReadingClicked(lv_event_t* e) {
@@ -278,25 +271,6 @@ void OnOpenShelfClicked(lv_event_t* /*e*/) {
         return;
     }
     if (lv_async_call(OpenBookshelfAsync, nullptr) != LV_RESULT_OK) {
-        ESP_LOGW(TAG, "operation=navigate stage=enqueue result=full");
-        ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
-    }
-}
-
-void OnDetailStartClicked(lv_event_t* /*e*/) {
-    auto& st = Book_State();
-    if (ReaderWorkersBusy()) {
-        WarnReaderWorkersBusy("detail continue CTA");
-        return;
-    }
-    if (st.shelf.selected < 0 || st.shelf.selected >= static_cast<int>(st.shelf.books.size())) {
-        ESP_LOGW(TAG, "detail continue CTA bad sel=%d books=%u", st.shelf.selected,
-                 static_cast<unsigned>(st.shelf.books.size()));
-        return;
-    }
-    ESP_LOGI(TAG, "detail continue CTA sel=%d ", st.shelf.selected);
-    if (lv_async_call(StartReadAsync, reinterpret_cast<void*>(static_cast<intptr_t>(st.shelf.selected))) !=
-        LV_RESULT_OK) {
         ESP_LOGW(TAG, "operation=navigate stage=enqueue result=full");
         ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
     }
@@ -438,9 +412,13 @@ void StartReadAsync(void* user_data) {
     }
     st.shelf.selected = index;
     ESP_LOGI(TAG, "start read idx=%d ", index);
-    CancelDetailCoverLoad();
-    // 勿在此 Reset detail_cover：旧详情屏异步删除前仍引用封面缓冲
-    ScreenLoadReplace(CreateReaderScreen(st.shelf.books[static_cast<size_t>(index)]));
+    ScreenNavigateReplace([] {
+        auto& shelf = Book_State().shelf;
+        if (shelf.selected < 0 || shelf.selected >= static_cast<int>(shelf.books.size())) {
+            return BookScreen::Create();
+        }
+        return CreateReaderScreen(shelf.books[static_cast<size_t>(shelf.selected)]);
+    });
 }
 
 void DispatchTapZoneAction(BookTapZoneAction action) {
@@ -466,7 +444,7 @@ void DispatchTapZoneAction(BookTapZoneAction action) {
             break;
         case BookTapZoneAction::kBack:
             // 与 vk_home 同路：勿在 CLICKED 栈里同步拆 session
-            BookLvAsync(BackToDetailAsync);
+            BookLvAsync(LeaveReaderToLibraryAsync);
             break;
         case BookTapZoneAction::kToc:
             OpenReadToc();

@@ -14,9 +14,6 @@ void VkPageRepeatStop(void);
 /** @brief 若 key 是 vk_prev / vk_next 则启动连翻；触边自动停止 */
 bool VkPageRepeatTryStart(const char* key, VkPageRepeatStepFn step);
 
-/** @brief 松手时停止连翻；返回 true 表示已消费 */
-bool VkPageRepeatOnPressUp(const char* key);
-
 /** @brief 当前是否处于连翻中 */
 bool VkPageRepeatIsActive(void);
 

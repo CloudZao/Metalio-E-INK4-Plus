@@ -25,6 +25,7 @@
 #include "business/conversation/chat_cloud.h"
 #include "business/conversation/conversation_photo.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
 
@@ -313,7 +314,9 @@ static void ApplyCapture(void* argument) {
     ClearPending();
     s_pending = std::move(job->photo);
     lv_image_set_src(s_thumbnail, &s_pending->thumbnail.dsc);
+    EpdSetContentRole(s_thumbnail, EpdContentRole::Photo);
     lv_obj_remove_flag(s_tray, LV_OBJ_FLAG_HIDDEN);
+    UiPageLifecycle::MarkDetails(s_thumbnail);
     Assistant_UpdatePhotoAction();
 }
 
@@ -424,7 +427,6 @@ void AssistantPhoto_Create(lv_obj_t* screen) {
     Assistant_DisableScroll(s_tray);
     lv_obj_add_flag(s_tray, LV_OBJ_FLAG_HIDDEN);
     s_thumbnail = lv_image_create(s_tray);
-    EpdSetContentRole(s_thumbnail, EpdContentRole::Photo);
     lv_obj_center(s_thumbnail);
     lv_obj_add_event_cb(s_tray, OpenPreview, LV_EVENT_CLICKED, nullptr);
     auto* remove = Button(s_tray, LV_SYMBOL_CLOSE, UiSx(40), [](lv_event_t*) {
@@ -549,7 +551,9 @@ void AssistantPhoto_QuestionError(const std::string& image_id, bool reupload, bo
             s_pending->uploaded_at = 0;
         }
         lv_image_set_src(s_thumbnail, &s_pending->thumbnail.dsc);
+        EpdSetContentRole(s_thumbnail, EpdContentRole::Photo);
         lv_obj_remove_flag(s_tray, LV_OBJ_FLAG_HIDDEN);
+        UiPageLifecycle::MarkDetails(s_thumbnail);
         Assistant_UpdatePhotoAction();
     }
     ScreenShowToast(disabled ? LangString_ASSISTANT_PHOTO_DISABLED : LangString_ASSISTANT_PHOTO_ANALYSIS_FAILED);

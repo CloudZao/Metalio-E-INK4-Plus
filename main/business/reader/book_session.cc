@@ -10,42 +10,33 @@
 #include <ctime>
 #include <iterator>
 #include <new>
-#ifndef EBOOK_EMULATOR
 #include <deque>
-#endif
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
-#ifndef EBOOK_EMULATOR
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#endif
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include "book_session.h"
 #include "book_library.h"
-#include "book_storage_paths.h"
-#ifndef EBOOK_EMULATOR
 #include "assets/lang_config.h"
 #include "assets/lang_reader.h"
 #include "infra/diagnostics/firmware_memory.h"
 #include "boards/common/storage/sd_access.h"
-#include "infra/storage/sd_data_layout.h"
 #include "book_home_snapshot.h"
 #include "book_progress_cache.h"
-#endif
 #include "infra/image/image_geometry.h"
 #include "infra/image/image_decode.h"
 #include "infra/storage/file_write.h"
+#include "infra/storage/sd_data_layout.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "text_encoding.h"
 #include "text_spacing.h"
 #include "txt_chapter.h"
 #include "vertical_text.h"
 
-#ifdef EBOOK_EMULATOR
-#include "lang_literals.h"
-#endif
 
 static constexpr const char* TAG = "BookSession";
 static constexpr size_t kMaxTxtBytes = static_cast<size_t>(INT32_MAX) - 1;  // 源偏移和 fseek 的表示边界
@@ -386,14 +377,10 @@ struct BookSessionTxtByteStream {
         FreeBuf();
         buf = static_cast<uint8_t*>(heap_caps_malloc(kTxtReadChunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (buf == nullptr) {
-#ifdef EBOOK_EMULATOR
-            buf = static_cast<uint8_t*>(std::malloc(kTxtReadChunk));
-#else
             const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
             if (heap_caps_get_free_size(caps) >= kTxtReadChunk) {
                 buf = static_cast<uint8_t*>(heap_caps_malloc(kTxtReadChunk, caps));
             }
-#endif
         }
         return buf != nullptr;
     }
@@ -678,31 +665,49 @@ std::string BookSession::TxtIndexPath(const char* txt_path) {
     if (txt_path == nullptr) {
         return {};
     }
-    return BookStoragePath(txt_path, ".idx");
+    return SdDataBookPath(txt_path, ".idx");
 }
 
 std::string BookSession::ProgressPath(const char* book_path) {
     if (book_path == nullptr) {
         return {};
     }
-    return BookStoragePath(book_path, ".pos");
+    return SdDataBookPath(book_path, ".pos");
 }
 
 static bool IsProgressMagic(const char magic[4]) {
     return std::memcmp(magic, "POS1", 4) == 0 || std::memcmp(magic, "POS2", 4) == 0 ||
-           std::memcmp(magic, "POS3", 4) == 0 || std::memcmp(magic, "POS4", 4) == 0;
+           std::memcmp(magic, "POS3", 4) == 0 || std::memcmp(magic, "POS4", 4) == 0 ||
+           std::memcmp(magic, "POS5", 4) == 0;
 }
 
 static bool MagicHasLifetime(const char magic[4]) {
-    return std::memcmp(magic, "POS2", 4) == 0 || std::memcmp(magic, "POS3", 4) == 0 || std::memcmp(magic, "POS4", 4) == 0;
+    return magic[3] != '1'; // 已通过 IsProgressMagic 校验
 }
 
 static bool MagicHasDaily(const char magic[4]) {
-    return std::memcmp(magic, "POS3", 4) == 0 || std::memcmp(magic, "POS4", 4) == 0;
+    return magic[3] >= '3'; // 已通过 IsProgressMagic 校验
 }
 
 static constexpr int64_t kMaxFoldDeltaUs =
     6LL * 3600LL * 1000000LL;  // 单次 fold 上限：防 checkpoint 挂掉 / 浅睡异常导致一次灌入数天秒数
+static constexpr int64_t kBeijingOffsetSeconds = 8 * 3600;
+static constexpr int64_t kSecondsPerDay = 24 * 3600;
+static constexpr int64_t kFirstReadingTimestamp = 1735689600000LL; // 2025-01-01 00:00 UTC
+static constexpr int64_t kEndReadingTimestamp = 4102444800000LL; // 2100-01-01 00:00 UTC
+
+static bool IsReadingTimestampValid(int64_t ms) {
+    return ms >= kFirstReadingTimestamp && ms < kEndReadingTimestamp;
+}
+
+static uint32_t BeijingReadingDay(int64_t ms) {
+    return IsReadingTimestampValid(ms) ? (ms / 1000 + kBeijingOffsetSeconds) / kSecondsPerDay : 0;
+}
+
+static uint32_t SecondsInBeijingReadingDay(int64_t ms, uint32_t settled_seconds) {
+    const uint32_t since_midnight = (ms / 1000 + kBeijingOffsetSeconds) % kSecondsPerDay;
+    return std::min(settled_seconds, since_midnight);
+}
 
 #pragma pack(push, 1)
 
@@ -722,40 +727,85 @@ struct BookSessionProgressBlob {
     int64_t mtime;              // 书籍修改时间
     uint32_t format;            // 书籍格式
     uint32_t parser_version;    // 源位置解释版本
+    int64_t last_read_at_ms;    // 最后一次有效阅读结算的 Unix 毫秒
+    uint32_t beijing_day;       // 北京时间自 Unix 纪元起的日编号
+    uint32_t beijing_seconds;   // 北京时间对应日期内的阅读秒数
     uint32_t checksum;          // 完整快照校验
 };
 
 #pragma pack(pop)
-static_assert(sizeof(BookSessionProgressBlob) == 80, "POS4 snapshot size");
+static constexpr size_t kPos4ChecksumOffset = offsetof(BookSessionProgressBlob, last_read_at_ms);
+static_assert(kPos4ChecksumOffset == 76, "POS4 checksum offset");
+static_assert(sizeof(BookSessionProgressBlob) == 96, "POS5 snapshot size");
 
-static uint32_t ProgressChecksum(const BookSessionProgressBlob& blob) {
+static uint32_t ProgressChecksum(const BookSessionProgressBlob& blob,
+                                 size_t length = offsetof(BookSessionProgressBlob, checksum)) {
     uint32_t hash = 2166136261u;
     const auto* bytes = reinterpret_cast<const uint8_t*>(&blob);
-    for (size_t i = 0; i < offsetof(BookSessionProgressBlob, checksum); ++i) {
+    for (size_t i = 0; i < length; ++i) {
         hash = (hash ^ bytes[i]) * 16777619u;
     }
     return hash;
 }
 
-static FILE* OpenProgressRecord(const char* path, bool* recovered = nullptr, const char* temporary_path = nullptr) {
-    if (recovered) {
-        *recovered = false;
+static bool ValidateProgressSnapshot(BookSessionProgressBlob& blob, size_t bytes) {
+    if (blob.magic[3] == '5') {
+        return bytes == sizeof(blob) && blob.checksum == ProgressChecksum(blob);
     }
+    uint32_t checksum = 0;
+    std::memcpy(&checksum, &blob.last_read_at_ms, sizeof(checksum));
+    blob.last_read_at_ms = 0;
+    blob.beijing_day = 0;
+    blob.beijing_seconds = 0;
+    return bytes == kPos4ChecksumOffset + sizeof(checksum) && checksum == ProgressChecksum(blob, kPos4ChecksumOffset);
+}
+
+static SdBookRecordStatus ReadProgressFile(const char* path, BookSessionProgressBlob& blob,
+                                           size_t& bytes, bool strict_legacy) {
+    blob = {};
     FILE* fp = std::fopen(path, "rb");
-    if (fp || errno != ENOENT) {
-        return fp;
+    if (!fp) {
+        return errno == ENOENT ? SdBookRecordStatus::Missing : SdBookRecordStatus::Invalid;
     }
-    // 正式记录缺失时，读取替换失败后保留的临时快照。
-    std::string temporary;
-    if (!temporary_path) {
-        temporary = std::string(path) + ".tmp";
-        temporary_path = temporary.c_str();
+    bytes = std::fread(&blob, 1, sizeof(blob), fp);
+    const bool complete = std::fgetc(fp) == EOF;
+    const bool read_ok = !std::ferror(fp);
+    const bool closed = std::fclose(fp) == 0;
+    if (!read_ok || !closed || bytes < offsetof(BookSessionProgressBlob, pct_x10) || !IsProgressMagic(blob.magic)) {
+        return SdBookRecordStatus::Invalid;
     }
-    fp = std::fopen(temporary_path, "rb");
-    if (fp && recovered) {
-        *recovered = true;
+    if (blob.magic[3] >= '4') {
+        if (!complete || !ValidateProgressSnapshot(blob, bytes) || blob.txt_para > 1) {
+            return SdBookRecordStatus::Invalid;
+        }
+    } else if (strict_legacy && !complete) {
+        return SdBookRecordStatus::Invalid;
     }
-    return fp;
+    return SdBookRecordStatus::Ok;
+}
+
+static SdBookRecordStatus ReadSavedProgress(const char* path, BookSessionProgressBlob& blob,
+                                            size_t& bytes, bool strict_legacy = false) {
+    if (!path || !*path) {
+        return SdBookRecordStatus::Missing;
+    }
+    auto status = ReadProgressFile(path, blob, bytes, strict_legacy);
+    if (status == SdBookRecordStatus::Ok) {
+        return status;
+    }
+    for (const char* suffix : {".tmp", ".backup"}) {
+        const auto alternate = ReadProgressFile((std::string(path) + suffix).c_str(), blob, bytes, strict_legacy);
+        if (alternate == SdBookRecordStatus::Ok) {
+            if (status == SdBookRecordStatus::Invalid) {
+                ESP_LOGW(TAG, "progress recovered from alternate snapshot");
+            }
+            return alternate;
+        }
+        if (alternate == SdBookRecordStatus::Invalid) {
+            status = alternate;
+        }
+    }
+    return status;
 }
 
 static void LogProgressFailure(const char* stage) {
@@ -771,13 +821,11 @@ static void LogProgressFailure(const char* stage) {
     }
 }
 
-#ifndef EBOOK_EMULATOR
 struct BookSessionProgressWrite {
     SdAccessDeferredTransaction access;  // 排队期间阻止卸卡
     std::string path;                    // 进度记录路径
     std::string book;                    // 对应书籍路径
     BookSessionProgressBlob blob{};          // 排队时捕获的完整快照
-    std::atomic<bool> cancelled{false};  // 删除书籍后禁止已出队任务重新写回进度
 };
 
 static std::mutex book_file_mu;
@@ -795,47 +843,31 @@ struct BookSessionProgressInFlightGuard {
 };
 
 static bool ReadProgressBaseline(const char* path, BookSessionProgressBlob& previous) {
-    FILE* fp = OpenProgressRecord(path);
-    if (!fp) {
-        if (errno == ENOENT) {
-            return true;
+    size_t bytes = 0;
+    const auto status = ReadSavedProgress(path, previous, bytes, true);
+    if (status == SdBookRecordStatus::Invalid) {
+        ESP_LOGW(TAG, "progress statistics baseline unavailable stage=validate");
+        return false;
+    }
+    if (status == SdBookRecordStatus::Missing) {
+        previous = {};
+    } else if (previous.magic[3] < '4') {
+        if (bytes < offsetof(BookSessionProgressBlob, reading_seconds)) {
+            previous.pct_x10 = 0;
         }
-        ESP_LOGW(TAG, "progress statistics baseline unavailable stage=open errno=%d", errno);
-        return false;
-    }
-    const size_t bytes = std::fread(&previous, 1, sizeof(previous), fp);
-    const bool read_failed = std::ferror(fp) != 0;
-    const bool close_failed = std::fclose(fp) != 0;
-    if (read_failed || close_failed || bytes < 12 || !IsProgressMagic(previous.magic)) {
-        ESP_LOGW(TAG, "progress statistics baseline unavailable stage=read bytes=%u read_error=%d close_error=%d",
-                 static_cast<unsigned>(bytes), read_failed, close_failed);
-        return false;
-    }
-    if (std::memcmp(previous.magic, "POS4", 4) == 0 &&
-        (bytes != sizeof(previous) || previous.checksum != ProgressChecksum(previous))) {
-        ESP_LOGW(TAG, "progress statistics baseline unavailable stage=checksum");
-        return false;
-    }
-    if (bytes < 16) {
-        previous.pct_x10 = 0;
-    }
-    if (bytes < 20 || !MagicHasLifetime(previous.magic)) {
-        previous.reading_seconds = 0;
     }
     return true;
 }
 
 static bool HasRecoverableProgressWrite(const BookSessionProgressWrite& job, const char* temporary_path) {
-    bool recovered = false;
-    FILE* fp = OpenProgressRecord(job.path.c_str(), &recovered, temporary_path);
-    if (!fp) {
+    struct stat st{};
+    if (stat(job.path.c_str(), &st) == 0 || errno != ENOENT) {
         return false;
     }
     BookSessionProgressBlob temporary{};
-    const size_t bytes = std::fread(&temporary, 1, sizeof(temporary), fp);
-    const bool complete = bytes == sizeof(temporary) && std::fgetc(fp) == EOF && !std::ferror(fp);
-    const bool closed = std::fclose(fp) == 0;
-    return recovered && complete && closed && std::memcmp(&temporary, &job.blob, sizeof(temporary)) == 0;
+    size_t bytes = 0;
+    return ReadProgressFile(temporary_path, temporary, bytes, true) == SdBookRecordStatus::Ok &&
+           bytes == sizeof(temporary) && std::memcmp(&temporary, &job.blob, sizeof(temporary)) == 0;
 }
 
 static void PersistProgressWrite(BookSessionProgressWrite& job) {
@@ -849,7 +881,7 @@ static void PersistProgressWrite(BookSessionProgressWrite& job) {
     bool baseline_loaded = false;
     bool previous_known = false;
     bool delivered = false;
-    bool aggregate_applied = false;
+    bool finished_count_applied = false;
     std::string temporary_path;
     const char* stage = "baseline";
     // 重试只覆盖本次快照；已经交付的文件和统计不得重复写入或累加。
@@ -877,20 +909,21 @@ static void PersistProgressWrite(BookSessionProgressWrite& job) {
                     ESP_LOGW(TAG, "operation=save_progress result=recoverable_temporary_record");
                 }
             }
-            if (previous_known && !aggregate_applied) {
-                stage = "aggregate";
-                BookHomeSnapshotUpdateAggregateProgress(previous.reading_seconds, previous.pct_x10 >= 1000,
-                                                        job.blob.reading_seconds, job.blob.pct_x10 >= 1000);
-                aggregate_applied = true;
+            if (previous_known && !finished_count_applied) {
+                stage = "finished_count";
+                BookHomeSnapshotUpdateFinishedCount(previous.pct_x10 >= 1000, job.blob.pct_x10 >= 1000);
+                finished_count_applied = true;
             }
             stage = "recent";
-            BookHomeSnapshotNoteOpenedBook(job.book.c_str());
-            BookSession::ProgressPeek snapshot;
-            snapshot.progress_x10 = job.blob.pct_x10;
-            snapshot.reading_seconds = job.blob.reading_seconds;
-            snapshot.daily_seconds = job.blob.daily_seconds;
-            stage = "cache";
-            BookProgressCacheUpsert(job.book.c_str(), snapshot);
+            struct stat source{};
+            if (stat(job.book.c_str(), &source) == 0 && S_ISREG(source.st_mode)) {
+                BookHomeSnapshotNoteOpenedBook(job.book.c_str());
+                BookSession::ProgressPeek snapshot;
+                snapshot.progress_x10 = job.blob.pct_x10;
+                snapshot.reading_seconds = job.blob.reading_seconds;
+                stage = "cache";
+                BookProgressCacheUpsert(job.book.c_str(), snapshot);
+            }
             return;
         } catch (const std::bad_alloc&) {
             if (attempt == 2) {
@@ -921,9 +954,7 @@ static void DrainProgressWrites() {
         }
         BookSessionProgressInFlightGuard inflight_guard;
         std::lock_guard<std::mutex> file_lock(book_file_mu);
-        if (!job->cancelled.load()) {
-            PersistProgressWrite(*job);
-        }
+        PersistProgressWrite(*job);
     }
 }
 
@@ -969,123 +1000,129 @@ static bool QueueProgressWrite(const std::string& path, const std::string& book,
     return false;
 }
 
+// 调用方须持有 progress_write_mu；返回的快照只在持锁期间有效。
+static const BookSessionProgressWrite* FindPendingProgressWrite(const char* value,
+                                                                const std::string BookSessionProgressWrite::*field) {
+    for (auto it = progress_writes.rbegin(); it != progress_writes.rend(); ++it) {
+        const auto* job = it->get();
+        if (job->*field == value) {
+            return job;
+        }
+    }
+    return progress_inflight && progress_inflight->*field == value ? progress_inflight : nullptr;
+}
+
 static bool ReadQueuedProgress(const char* path, BookSessionProgressBlob& blob) {
     std::lock_guard<std::mutex> lock(progress_write_mu);
-    for (auto it = progress_writes.rbegin(); it != progress_writes.rend(); ++it) {
-        if ((*it)->path == path) {
-            blob = (*it)->blob;
-            return true;
-        }
+    const auto* job = FindPendingProgressWrite(path, &BookSessionProgressWrite::path);
+    if (!job) {
+        return false;
     }
-    if (progress_inflight && progress_inflight->path == path) {
-        blob = progress_inflight->blob;
+    blob = job->blob;
+    return true;
+}
+
+static bool LockBookForOpen(const BookSession* session, const std::string& book,
+                            std::unique_lock<std::mutex>& file_lock) {
+    const auto deadline = esp_timer_get_time() + 5000000;
+    std::string path;
+    BookSessionProgressBlob expected{};
+    auto capture_pending = [&]() {
+        std::lock_guard<std::mutex> lock(progress_write_mu);
+        const auto* job = FindPendingProgressWrite(book.c_str(), &BookSessionProgressWrite::book);
+        if (!job) {
+            return false;
+        }
+        path = job->path;
+        expected = job->blob;
+        return true;
+    };
+    {
+        std::lock_guard<std::mutex> lock(progress_write_mu);
+        open_books.emplace_back(session, book);
+    }
+    // 打开登记独立于文件锁，避免写卡阻塞时无法超时或撤销登记。
+    while (esp_timer_get_time() < deadline) {
+        if (!capture_pending() && file_lock.try_lock()) {
+            if (!capture_pending()) {
+                break;
+            }
+            file_lock.unlock();
+        }
+        vTaskDelay(1);
+    }
+    if (!file_lock.owns_lock()) {
+        ESP_LOGW(TAG, "operation=open_book stage=wait_progress result=timeout");
+        return false;
+    }
+    if (path.empty()) {
         return true;
     }
-    return false;
+    BookSessionProgressBlob saved{};
+    if (!ReadProgressBaseline(path.c_str(), saved) || std::memcmp(&saved, &expected, sizeof(saved)) != 0) {
+        ESP_LOGW(TAG, "operation=open_book stage=wait_progress result=snapshot_not_saved");
+        return false;
+    }
+    return true;
 }
-#endif
 
-BookSession::PosLoadStatus BookSession::LoadPosFileOnce(const char* pos_path, PosFileData& out) {
+void BookSession::DecodeProgressSnapshot(const BookSessionProgressBlob& blob, PosFileData& out) {
+    std::memcpy(out.magic, blob.magic, sizeof(out.magic));
+    out.chapter = blob.chapter;
+    out.page = blob.page;
+    out.pct_x10 = blob.pct_x10;
+    out.reading_seconds = blob.reading_seconds;
+    out.day_id = blob.day_id;
+    out.daily_seconds = blob.daily_seconds;
+    out.beijing_day = blob.beijing_day;
+    out.beijing_seconds = blob.beijing_seconds;
+    out.last_read_at_ms = blob.last_read_at_ms;
+    out.has_pct = out.has_seconds = out.has_daily = true;
+    out.has_source_anchor = true;
+    out.source_anchor = blob.source;
+    out.file_size = blob.file_size;
+    out.mtime = blob.mtime;
+    out.format = blob.format;
+    out.parser_version = blob.parser_version;
+    out.has_txt_anchor = blob.anchor_magic == 0x31585442;
+    out.txt_anchor = blob.txt_anchor;
+    out.txt_para_start = blob.txt_para != 0;
+}
+
+SdBookRecordStatus BookSession::LoadPosFile(const char* pos_path, PosFileData& out) {
     out = {};
-    if (pos_path == nullptr || pos_path[0] == '\0') {
-        return PosLoadStatus::kMissing;
+    BookSessionProgressBlob blob{};
+    if (pos_path && ReadQueuedProgress(pos_path, blob)) {
+        DecodeProgressSnapshot(blob, out);
+        return SdBookRecordStatus::Ok;
     }
-    FILE* fp = OpenProgressRecord(pos_path);
-    if (fp == nullptr) {
-        return errno == ENOENT ? PosLoadStatus::kMissing : PosLoadStatus::kInvalid;
-    }
-    const bool head_ok = std::fread(out.magic, 1, 4, fp) == 4 &&
-                         std::fread(&out.chapter, sizeof(out.chapter), 1, fp) == 1 &&
-                         std::fread(&out.page, sizeof(out.page), 1, fp) == 1;
-    if (!head_ok || !IsProgressMagic(out.magic)) {
-        std::fclose(fp);
-        return PosLoadStatus::kInvalid;
-    }
-    if (std::memcmp(out.magic, "POS4", 4) == 0) {
-        BookSessionProgressBlob blob{};
-        std::rewind(fp);
-        const bool complete = std::fread(&blob, 1, sizeof(blob), fp) == sizeof(blob) &&
-                              std::fgetc(fp) == EOF && !std::ferror(fp);
-        const bool closed = std::fclose(fp) == 0;
-        if (!complete || !closed || blob.checksum != ProgressChecksum(blob) || blob.txt_para > 1) {
-            return PosLoadStatus::kInvalid;
+
+    size_t bytes = 0;
+    const auto status = ReadSavedProgress(pos_path, blob, bytes);
+    if (status == SdBookRecordStatus::Ok) {
+        if (blob.magic[3] >= '4') {
+            DecodeProgressSnapshot(blob, out);
+        } else {
+            // POS1–3 的尾部字段可缺省，按实际读取长度和格式版本恢复。
+            std::memcpy(out.magic, blob.magic, sizeof(out.magic));
+            out.chapter = blob.chapter;
+            out.page = blob.page;
+            out.has_pct = bytes >= offsetof(BookSessionProgressBlob, reading_seconds);
+            out.has_seconds = bytes >= offsetof(BookSessionProgressBlob, day_id) && MagicHasLifetime(blob.magic);
+            out.has_daily = bytes >= offsetof(BookSessionProgressBlob, anchor_magic) && MagicHasDaily(blob.magic);
+            out.pct_x10 = out.has_pct ? blob.pct_x10 : 0;
+            out.reading_seconds = out.has_seconds ? blob.reading_seconds : 0;
+            out.day_id = out.has_daily ? blob.day_id : 0;
+            out.daily_seconds = out.has_daily ? blob.daily_seconds : 0;
+            if (bytes >= offsetof(BookSessionProgressBlob, source) && blob.anchor_magic == 0x31585442 &&
+                blob.txt_para <= 1) {
+                out.has_txt_anchor = true;
+                out.txt_anchor = blob.txt_anchor;
+                out.txt_para_start = blob.txt_para != 0;
+            }
         }
-        out.pct_x10 = blob.pct_x10;
-        out.reading_seconds = blob.reading_seconds;
-        out.day_id = blob.day_id;
-        out.daily_seconds = blob.daily_seconds;
-        out.has_pct = out.has_seconds = out.has_daily = true;
-        out.has_source_anchor = true;
-        out.source_anchor = blob.source;
-        out.file_size = blob.file_size;
-        out.mtime = blob.mtime;
-        out.format = blob.format;
-        out.parser_version = blob.parser_version;
-        out.has_txt_anchor = blob.anchor_magic == 0x31585442;
-        out.txt_anchor = blob.txt_anchor;
-        out.txt_para_start = blob.txt_para != 0;
-        return PosLoadStatus::kOk;
     }
-    // 旧逻辑兼容：POS1/2/3 允许缺少可选尾部；原页码只用于恢复旧正文位置。
-    out.has_pct = std::fread(&out.pct_x10, sizeof(out.pct_x10), 1, fp) == 1;
-    if (out.has_pct) {
-        out.has_seconds = std::fread(&out.reading_seconds, sizeof(out.reading_seconds), 1, fp) == 1;
-    }
-    if (out.has_seconds) {
-        out.has_daily = std::fread(&out.day_id, sizeof(out.day_id), 1, fp) == 1 &&
-                        std::fread(&out.daily_seconds, sizeof(out.daily_seconds), 1, fp) == 1;
-    }
-    uint32_t marker = 0, para = 0;
-    if (out.has_daily && std::fread(&marker, sizeof(marker), 1, fp) == 1 && marker == 0x31585442 &&
-        std::fread(&out.txt_anchor, sizeof(out.txt_anchor), 1, fp) == 1 &&
-        std::fread(&para, sizeof(para), 1, fp) == 1 && para <= 1) {
-        out.has_txt_anchor = true;
-        out.txt_para_start = para != 0;
-    }
-    std::fclose(fp);
-
-    // 按 magic 语义收窄：旧版即使误读到多字节也不采用
-    if (!MagicHasLifetime(out.magic)) {
-        out.has_seconds = false;
-        out.reading_seconds = 0;
-        out.has_daily = false;
-        out.day_id = 0;
-        out.daily_seconds = 0;
-    } else if (!MagicHasDaily(out.magic)) {
-        out.has_daily = false;
-        out.day_id = 0;
-        out.daily_seconds = 0;
-    }
-    return PosLoadStatus::kOk;
-}
-
-BookSession::PosLoadStatus BookSession::LoadPosFile(const char* pos_path, PosFileData& out) {
-    #ifndef EBOOK_EMULATOR
-    BookSessionProgressBlob queued{};
-    if (pos_path && ReadQueuedProgress(pos_path, queued)) {
-        out = {};
-        std::memcpy(out.magic, queued.magic, sizeof(out.magic));
-        out.chapter = queued.chapter;
-        out.page = queued.page;
-        out.pct_x10 = queued.pct_x10;
-        out.reading_seconds = queued.reading_seconds;
-        out.day_id = queued.day_id;
-        out.daily_seconds = queued.daily_seconds;
-        out.has_pct = out.has_seconds = out.has_daily = true;
-        out.has_txt_anchor = queued.anchor_magic == 0x31585442;
-        out.txt_anchor = queued.txt_anchor;
-        out.txt_para_start = queued.txt_para != 0;
-        out.has_source_anchor = true;
-        out.source_anchor = queued.source;
-        out.file_size = queued.file_size;
-        out.mtime = queued.mtime;
-        out.format = queued.format;
-        out.parser_version = queued.parser_version;
-        return PosLoadStatus::kOk;
-    }
-    #endif
-
-    return LoadPosFileOnce(pos_path, out);
+    return status;
 }
 
 uint32_t BookSession::LocalCalendarDayId() {
@@ -1108,17 +1145,6 @@ uint32_t BookSession::LocalCalendarDayId() {
         return 0;
     }
     return static_cast<uint32_t>(year * 10000 + mon * 100 + day);
-}
-
-uint32_t BookSession::DailySecondsIfToday(const PosFileData& data) {
-    if (!data.has_daily) {
-        return 0;
-    }
-    const uint32_t today = LocalCalendarDayId();
-    if (today == 0 || data.day_id != today) {
-        return 0;
-    }
-    return data.daily_seconds;
 }
 
 void BookSession::AddReadingSecondsSaturated(uint32_t delta_sec) {
@@ -1173,23 +1199,35 @@ void BookSession::FoldReadingClock() {
     }
     const uint32_t sec = static_cast<uint32_t>(delta_us / 1000000LL);
     if (sec > 0) {
+        timeval wall{};
+        if (gettimeofday(&wall, nullptr) == 0) {
+            const int64_t wall_us = static_cast<int64_t>(wall.tv_sec) * 1000000 + wall.tv_usec;
+            const int64_t settled_at_ms = (wall_us - delta_us % 1000000LL) / 1000;
+            const auto day = BeijingReadingDay(settled_at_ms);
+            if (day != 0) {
+                last_read_at_ms_ = wall_us / 1000;
+                // 跨北京时间午夜时，仅将新日的有效秒数写入新日记录。
+                const auto today_seconds = SecondsInBeijingReadingDay(settled_at_ms, sec);
+                if (today_seconds != 0) {
+                    if (beijing_day_ != day) {
+                        beijing_day_ = day;
+                        beijing_seconds_ = 0;
+                    }
+                    beijing_seconds_ += std::min(UINT32_MAX - beijing_seconds_, today_seconds);
+                }
+            }
+        }
         // 先换日再累加：跨午夜的一小段（≤ checkpoint）记入新日，可接受
         const uint32_t today = LocalCalendarDayId();
+        AddReadingSecondsSaturated(sec);
         if (today != 0) {
             if (reading_day_id_ != today) {
                 reading_day_id_ = today;
                 daily_seconds_ = 0;
             }
-            AddReadingSecondsSaturated(sec);
             AddDailySecondsSaturated(sec);
-
-        } else {
-            // 未对时仍累计时长；首页快照保存待归属秒数。
-            AddReadingSecondsSaturated(sec);
         }
-#ifndef EBOOK_EMULATOR
-        BookHomeSnapshotAddDailyReadingSeconds(today, sec);
-#endif
+        BookHomeSnapshotAddReadingSeconds(today, sec);
         // 保留不足 1 秒的余量，避免多次 fold 丢精度
         reading_clock_since_us_ = now - (delta_us % 1000000LL);
     }
@@ -1230,13 +1268,16 @@ bool BookSession::SaveProgress() {
     blob.magic[0] = 'P';
     blob.magic[1] = 'O';
     blob.magic[2] = 'S';
-    blob.magic[3] = '4';
+    blob.magic[3] = '5';
     blob.chapter = static_cast<uint32_t>(std::max(0, chapter_index_));
     blob.page = static_cast<uint32_t>(std::max(0, page_index_));
     blob.pct_x10 = static_cast<uint32_t>(std::max(0, ReadingProgressX10()));
     blob.reading_seconds = reading_seconds_;
     blob.day_id = reading_day_id_;
     blob.daily_seconds = daily_seconds_;
+    blob.beijing_day = beijing_day_;
+    blob.beijing_seconds = beijing_seconds_;
+    blob.last_read_at_ms = last_read_at_ms_;
     if (info_.format == BookFormat::kTxt) {
         const auto anchor = CaptureLayoutAnchor();
         blob.anchor_magic = 0x31585442;
@@ -1254,69 +1295,28 @@ bool BookSession::SaveProgress() {
     blob.format = static_cast<uint32_t>(info_.format);
     blob.parser_version = kSourcePositionVersion;
     blob.checksum = ProgressChecksum(blob);
-#ifndef EBOOK_EMULATOR
     const bool ok = QueueProgressWrite(path, info_.path, blob);
-#else
-    const bool ok = WriteFileAtomic(path.c_str(), reinterpret_cast<const uint8_t*>(&blob), sizeof(blob));
-#endif
     if (!ok) {
         LogProgressFailure("enqueue");
     }
     return ok;
 }
 
-int BookSession::PeekReadingProgressX10(const char* book_path) {
-    if (book_path == nullptr || book_path[0] == '\0') {
-        return -1;
-    }
-    PosFileData data;
-    if (LoadPosFile(ProgressPath(book_path).c_str(), data) != PosLoadStatus::kOk) {
-        return -1;
-    }
-    // 旧版 .pos 无百分比字段：视为尚无可展示进度
-    if (!data.has_pct) {
-        return -1;
-    }
-    uint32_t pct_x10 = data.pct_x10;
-    if (pct_x10 > 1000) {
-        pct_x10 = 1000;
-    }
-    return static_cast<int>(pct_x10);
-}
-
-uint32_t BookSession::PeekReadingSeconds(const char* book_path) {
-    if (book_path == nullptr || book_path[0] == '\0') {
-        return 0;
-    }
-    PosFileData data;
-    if (LoadPosFile(ProgressPath(book_path).c_str(), data) != PosLoadStatus::kOk) {
-        return 0;
-    }
-    if (!data.has_seconds) {
-        return 0;
-    }
-    return data.reading_seconds;
-}
-
-uint32_t BookSession::PeekReadingDailySeconds(const char* book_path) {
-    if (book_path == nullptr || book_path[0] == '\0') {
-        return 0;
-    }
-    PosFileData data;
-    if (LoadPosFile(ProgressPath(book_path).c_str(), data) != PosLoadStatus::kOk) {
-        return 0;
-    }
-    return DailySecondsIfToday(data);
-}
-
 BookSession::ProgressPeek BookSession::PeekProgress(const char* book_path) {
-    ProgressPeek out;
     if (book_path == nullptr || book_path[0] == '\0') {
-        return out;
+        return {};
     }
+    ReadingSyncPeek out;
+    PeekProgressRecord(ProgressPath(book_path).c_str(), out, 0);
+    return out;
+}
+
+SdBookRecordStatus BookSession::PeekProgressRecord(const char* progress_path, ReadingSyncPeek& out, int64_t reported_at_ms) {
+    out = {};
     PosFileData data;
-    if (LoadPosFile(ProgressPath(book_path).c_str(), data) != PosLoadStatus::kOk) {
-        return out;
+    const auto status = LoadPosFile(progress_path, data);
+    if (status != SdBookRecordStatus::Ok) {
+        return status;
     }
     if (data.has_pct) {
         uint32_t pct_x10 = data.pct_x10;
@@ -1328,8 +1328,14 @@ BookSession::ProgressPeek BookSession::PeekProgress(const char* book_path) {
     if (data.has_seconds) {
         out.reading_seconds = data.reading_seconds;
     }
-    out.daily_seconds = DailySecondsIfToday(data);
-    return out;
+    const auto day = BeijingReadingDay(reported_at_ms);
+    if (day != 0 && data.beijing_day == day) {
+        out.today_reading_seconds = data.beijing_seconds;
+    }
+    if (IsReadingTimestampValid(data.last_read_at_ms)) {
+        out.last_read_at_ms = data.last_read_at_ms;
+    }
+    return status;
 }
 
 lv_coord_t BookSession::LayoutLineHeight() const {
@@ -1528,6 +1534,9 @@ void BookSession::DetachSdHandles() {
     if (epub_) {
         epub_->DetachSd();
     }
+    if (page_image_epub_) {
+        page_image_epub_->DetachSd();
+    }
     if (ebook_) {
         ebook_->DetachSd();
     }
@@ -1566,13 +1575,17 @@ bool BookSession::PrepareClose() {
 }
 
 void BookSession::Close() {
-    if (open_ && !close_progress_queued_) {
-        SaveProgress();  // 折算活跃时钟并写出稳定正文锚点
-    }
     StopReadingClock();
+    if (open_ && !close_progress_queued_) {
+        SaveProgress();
+    }
     reading_seconds_ = 0;
     daily_seconds_ = 0;
+    beijing_day_ = 0;
+    beijing_seconds_ = 0;
+    last_read_at_ms_ = 0;
     reading_day_id_ = 0;
+    page_image_epub_.reset();
     if (epub_) {
         epub_->Close();
         epub_.reset();
@@ -1614,8 +1627,6 @@ void BookSession::Close() {
     source_sizes_.reset();
     source_chapter_count_ = 0;
     txt_range_end_ = UINT32_MAX;
-    cover_.Reset();
-    cover_tried_ = false;
     ClearPageImageCache();
     live_preview_active_ = false;
     txt_preview_relayout_pending_ = false;
@@ -1628,21 +1639,62 @@ void BookSession::Close() {
     live_preview_hist_.clear();
     open_ = false;
     navigation_anchor_ = {};
-#ifndef EBOOK_EMULATOR
     {
-        std::lock_guard<std::mutex> lock(book_file_mu);
+        std::lock_guard<std::mutex> lock(progress_write_mu);
         open_books.erase(std::remove_if(open_books.begin(), open_books.end(),
                                         [this](const auto& item) { return item.first == this; }),
                          open_books.end());
     }
-#endif
     info_ = {};
     display_title_.clear();
     display_author_.clear();
     epub_toc_positions_.clear();
 }
 
-#ifndef EBOOK_EMULATOR
+bool BookSession::ProgressWritesPending() {
+    std::lock_guard<std::mutex> lock(progress_write_mu);
+    return !progress_writes.empty() || progress_inflight;
+}
+
+bool BookSession::RelocateLibraryPath(const char* from, const char* to) {
+    std::lock_guard<std::mutex> file_lock(book_file_mu);
+    SdAccessTransaction access;
+    if (!access) {
+        errno = EBUSY;
+        return false;
+    }
+    const std::string source(from), destination(to);
+    auto affects = [&](const std::string& book) {
+        auto contains = [&](const std::string& path) {
+            return path == book || (book.size() > path.size() && book.compare(0, path.size(), path) == 0 &&
+                                    book[path.size()] == '/');
+        };
+        return contains(source) || contains(destination);
+    };
+    {
+        std::lock_guard<std::mutex> lock(progress_write_mu);
+        if (std::any_of(open_books.begin(), open_books.end(), [&](const auto& item) { return affects(item.second); }) ||
+            std::any_of(progress_writes.begin(), progress_writes.end(), [&](const auto& job) { return affects(job->book); }) ||
+            (progress_inflight && affects(progress_inflight->book))) {
+            errno = EBUSY;
+            return false;
+        }
+    }
+    if (rename(from, to) != 0) {
+        ESP_LOGE(TAG, "operation=relocate stage=rename errno=%d", errno);
+        return false;
+    }
+    if (!SdDataRelocate(from, to)) {
+        const int error = errno;
+        if (rename(to, from) != 0 || (error != EEXIST && !SdDataRelocate(to, from, true))) {
+            ESP_LOGE(TAG, "operation=relocate stage=rollback errno=%d", errno);
+        }
+        errno = error;
+        return false;
+    }
+    return true;
+}
+
 bool BookSession::DeleteFile(const char* book) {
     if (!book || DetectFormatByPath(book) == BookFormat::kUnknown) {
         errno = EINVAL;
@@ -1654,10 +1706,13 @@ bool BookSession::DeleteFile(const char* book) {
         return false;
     }
     std::lock_guard<std::mutex> file_lock(book_file_mu);
-    for (const auto& item : open_books) {
-        if (item.second == book) {
-            errno = EBUSY;
-            return false;
+    {
+        std::lock_guard<std::mutex> lock(progress_write_mu);
+        for (const auto& item : open_books) {
+            if (item.second == book) {
+                errno = EBUSY;
+                return false;
+            }
         }
     }
     SdAccessTransaction transaction;
@@ -1676,24 +1731,27 @@ bool BookSession::DeleteFile(const char* book) {
         errno = EINVAL;
         return false;
     }
-    // 排队快照尚未计入聚合；删除只扣除正式记录或已交付的可恢复记录。
-    BookSessionProgressBlob previous{};
-    const bool previous_known = ReadProgressBaseline(progress_path.c_str(), previous);
+    if (!SdDataPreserveBookSidecars(book)) {
+        return false;
+    }
+    const auto retained_path = ProgressPath(book);
+    if (retained_path.empty()) {
+        return false;
+    }
+    if (retained_path != progress_path) {
+        std::lock_guard<std::mutex> lock(progress_write_mu);
+        for (const auto& job : progress_writes) {
+            if (job->book == book) {
+                job->path = retained_path;
+            }
+        }
+        if (progress_inflight && progress_inflight->book == book) {
+            progress_inflight->path = retained_path;
+        }
+    }
     if (unlink(book) != 0) {
         ESP_LOGE(TAG, "book delete failed stage=unlink errno=%d", errno);
         return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(progress_write_mu);
-        progress_writes.erase(std::remove_if(progress_writes.begin(), progress_writes.end(),
-                                             [book](const auto& job) { return job->book == book; }),
-                              progress_writes.end());
-        if (progress_inflight && progress_inflight->book == book) {
-            progress_inflight->cancelled.store(true);
-        }
-    }
-    if (previous_known) {
-        BookHomeSnapshotSubtractAggregateContribution(previous.reading_seconds, previous.pct_x10 >= 1000);
     }
     BookProgressCacheErase(book);
     BookHomeSnapshotRemoveBook(book);
@@ -1712,7 +1770,6 @@ bool BookSession::DeleteFile(const char* book) {
     }
     return clean;
 }
-#endif
 
 bool BookSession::Open(const BookInfo& info) {
     error_ = BookReadError::kInvalidData;
@@ -1723,8 +1780,8 @@ bool BookSession::Open(const BookInfo& info) {
         }
     } catch (const std::bad_alloc&) {
         error_ = BookReadError::kNoMemory;
-        Close();
     }
+    Close();
     return false;
 }
 
@@ -1736,40 +1793,52 @@ bool BookSession::OpenImpl(const BookInfo& info) {
     info_ = info;
     struct stat source_stat{};
     bool have_source_stat = false;
-#ifndef EBOOK_EMULATOR
+    bool matched_fingerprint = false;
+    PosFileData position;
+    auto status = SdBookRecordStatus::Missing;
     {
-        std::lock_guard<std::mutex> lock(book_file_mu);
+        std::unique_lock<std::mutex> lock(book_file_mu, std::defer_lock);
+        if (!LockBookForOpen(this, info.path, lock)) {
+            error_ = BookReadError::kFileIo;
+            return false;
+        }
         if (stat(info.path.c_str(), &source_stat) != 0 || !S_ISREG(source_stat.st_mode)) {
             error_ = BookReadError::kFileIo;
             ESP_LOGE(TAG, "book open inspect failed errno=%d", errno);
             return false;
         }
         have_source_stat = true;
-        open_books.emplace_back(this, info.path);
+        const auto previous_path = ProgressPath(info.path.c_str());
+        status = LoadPosFile(previous_path.c_str(), position);
+        const bool legacy_matches = status != SdBookRecordStatus::Ok || !position.has_source_anchor ||
+                                    (position.file_size == static_cast<uint64_t>(source_stat.st_size) &&
+                                     position.mtime == source_stat.st_mtime && position.format == static_cast<uint32_t>(info.format));
+        const bool import_progress = legacy_matches && status != SdBookRecordStatus::Invalid;
+        if (!SdDataPrepareBookRecord(info.path.c_str(), source_stat.st_size, import_progress, legacy_matches,
+                                     matched_fingerprint)) {
+            error_ = BookReadError::kFileIo;
+            return false;
+        }
     }
-#else
-    have_source_stat = stat(info.path.c_str(), &source_stat) == 0;
-#endif
     if (have_source_stat) {
         info_.file_size = source_stat.st_size;
         info_.mtime = source_stat.st_mtime;
     }
-    PosFileData position;
-    const auto status = LoadPosFile(ProgressPath(info_.path.c_str()).c_str(), position);
-    if (status == PosLoadStatus::kInvalid) {
+    if (!matched_fingerprint) {
+        status = LoadPosFile(ProgressPath(info_.path.c_str()).c_str(), position);
+    }
+    if (status == SdBookRecordStatus::Invalid) {
         error_ = BookReadError::kInvalidData;
         ESP_LOGE(TAG, "progress restore failed stage=record_validation");
-        Close();
         return false;
     }
-    const bool has_position = status == PosLoadStatus::kOk;
+    const bool has_position = status == SdBookRecordStatus::Ok;
     if (position.has_source_anchor &&
-        (position.file_size != info_.file_size || position.mtime != info_.mtime ||
+        (position.file_size != info_.file_size || (!matched_fingerprint && position.mtime != info_.mtime) ||
          position.format != static_cast<uint32_t>(info_.format) ||
          position.parser_version != kSourcePositionVersion)) {
         error_ = BookReadError::kInvalidData;
         ESP_LOGW(TAG, "progress restore unavailable stage=source_identity");
-        Close();
         return false;
     }
     display_title_ = info.title;
@@ -1785,7 +1854,6 @@ bool BookSession::OpenImpl(const BookInfo& info) {
         ESP_LOGE(TAG, "book open failed stage=format");
     }
     if (!ok) {
-        Close();
         return false;
     }
     source_chapter_count_ = chapter_count_;
@@ -1795,6 +1863,9 @@ bool BookSession::OpenImpl(const BookInfo& info) {
     reading_seconds_ = position.has_seconds ? position.reading_seconds : 0;
     reading_day_id_ = position.has_daily ? position.day_id : 0;
     daily_seconds_ = position.has_daily ? position.daily_seconds : 0;
+    beijing_day_ = position.beijing_day;
+    beijing_seconds_ = position.beijing_seconds;
+    last_read_at_ms_ = position.last_read_at_ms;
     EnsureDailyBucket();
     reading_clock_active_ = false;
     reading_clock_since_us_ = 0;
@@ -1816,7 +1887,6 @@ bool BookSession::OpenImpl(const BookInfo& info) {
                                        nullptr, nullptr, static_cast<size_t>(position.page) + 1) ||
                 !legacy.Finish() || legacy.empty()) {
                 error_ = legacy.Good() ? Error() : legacy.Error();
-                Close();
                 return false;
             }
             const auto& page = legacy[std::min<size_t>(position.page, legacy.size() - 1)];
@@ -1831,7 +1901,6 @@ bool BookSession::OpenImpl(const BookInfo& info) {
             }
             if (!legacy.Good()) {
                 error_ = legacy.Error();
-                Close();
                 return false;
             }
         } else {
@@ -1840,7 +1909,6 @@ bool BookSession::OpenImpl(const BookInfo& info) {
         }
         if (!PrepareSourcePreview(anchor)) {
             ESP_LOGE(TAG, "book open failed stage=source_preview error=%d", static_cast<int>(Error()));
-            Close();
             return false;
         }
     }
@@ -1850,10 +1918,9 @@ bool BookSession::OpenImpl(const BookInfo& info) {
                              source_stat.st_mtime != completed_stat.st_mtime))) {
         error_ = BookReadError::kFileIo;
         ESP_LOGE(TAG, "book open validation failed stage=source_identity errno=%d", errno);
-        Close();
         return false;
     }
-    bookmarks_.Load(info.path, info_.file_size, info_.mtime, static_cast<uint32_t>(info.format));
+    bookmarks_.Load(info.path, info_.file_size, info_.mtime, static_cast<uint32_t>(info.format), matched_fingerprint);
     close_progress_queued_ = false;
     ReportOpenProgress(100);
     return true;
@@ -2330,9 +2397,7 @@ bool BookSession::ScanTxtChapters(uint32_t generation) try {
             break;
         }
         if ((++glyph_count & 0x7FFFu) == 0) {
-#ifndef EBOOK_EMULATOR
             vTaskDelay(1);
-#endif
         }
         if (newline) {
             if (update_title_end) {
@@ -2365,14 +2430,12 @@ bool BookSession::ScanTxtChapters(uint32_t generation) try {
                 toc_limit_reported = true;
             }
             if (kind == TxtHeadingKind::kChapter && toc_.size() < kMaxTxtTocEntries) {
-#ifndef EBOOK_EMULATOR
                 const size_t metadata_bytes = sizeof(TocEntry) + kMaxTxtChapterTitleBytes + sizeof(uint32_t);
                 if (!FirmwarePsramCanAllocate(metadata_bytes * (toc_.size() + 1))) {
                     error_ = BookReadError::kNoMemory;
                     ESP_LOGE(TAG, "chapter catalog scan failed stage=memory_budget");
                     return false;
                 }
-#endif
                 TocEntry entry;
                 entry.title = std::move(title);
                 entry.first_byte_off = off;
@@ -2431,7 +2494,6 @@ bool BookSession::BuildReadingChapters(uint32_t generation) {
     auto* epub = owner->epub_.get();
     auto* ebook = owner->ebook_.get();
     const size_t chapter_capacity = std::max(toc_.size() + 1, static_cast<size_t>(chapter_count_));
-#ifndef EBOOK_EMULATOR
     const size_t metadata_bytes = chapter_capacity * (sizeof(ReadingChapter) + sizeof(BookSourcePosition) +
                                   sizeof(int) + sizeof(uint64_t)) + (static_cast<size_t>(chapter_count_) + 1) * sizeof(uint64_t);
     if (!FirmwarePsramCanAllocate(metadata_bytes)) {
@@ -2439,7 +2501,6 @@ bool BookSession::BuildReadingChapters(uint32_t generation) {
         ESP_LOGE(TAG, "chapter catalog build failed stage=memory_budget entries=%u", static_cast<unsigned>(chapter_capacity));
         return false;
     }
-#endif
     auto chapters = std::make_shared<std::vector<ReadingChapter>>();
     source_chapter_count_ = chapter_count_;
     chapters->reserve(chapter_capacity);
@@ -2473,17 +2534,13 @@ bool BookSession::BuildReadingChapters(uint32_t generation) {
         txt_mode_ = false;
     } else {
         // 只扫描正文结构和目录锚点，不查询字形、不生成未读章节页码。
-#ifndef EBOOK_EMULATOR
         TickType_t last_yield = xTaskGetTickCount();
-#endif
         const auto yield_scan = [&] {
-#ifndef EBOOK_EMULATOR
             // 跨章节累计时间，短章节也需让出 CPU；阻塞一拍使低优先级字体任务可运行。
             if (xTaskGetTickCount() - last_yield >= pdMS_TO_TICKS(20)) {
                 vTaskDelay(1);
                 last_yield = xTaskGetTickCount();
             }
-#endif
         };
         for (int chapter = structure_scan_source_; chapter < source_chapter_count_; ++chapter) {
             yield_scan();
@@ -2972,9 +3029,7 @@ bool BookSession::PaginateSourceChapter(int chapter, BookPageStore& built, uint3
                     return false;
                 }
                 if ((++glyphs & 0x7FFu) == 0) {
-#ifndef EBOOK_EMULATOR
                     vTaskDelay(1);
-#endif
                 }
                 if (!apply_epub_breaks(block.chapter_title))
                     return false;
@@ -3265,28 +3320,6 @@ bool BookSession::PaginateSourceChapter(int chapter, BookPageStore& built, uint3
     return ok;
 }
 
-bool BookSession::EnsureCover(int max_w, int max_h) {
-    if (cover_tried_) {
-        return !cover_.empty();
-    }
-    cover_tried_ = true;
-    cover_.Reset();
-
-    if (info_.format == BookFormat::kEpub && epub_) {
-        if (epub_->DecodeCoverImageToL8(max_w, max_h, cover_)) {
-            return true;
-        }
-    }
-    if (info_.format == BookFormat::kEbook && ebook_) {
-        std::vector<uint8_t> bytes;
-        if (ebook_->LoadCoverBytes(bytes) && DecodeImageToL8(bytes.data(), bytes.size(), max_w, max_h, cover_)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-#ifndef EBOOK_EMULATOR
 void BookSession::ReclaimOptionalMemory(void* context) {
     auto& session = *static_cast<BookSession*>(context);
     session.page_image_reclaim_pending_.store(true);
@@ -3295,7 +3328,6 @@ void BookSession::ReclaimOptionalMemory(void* context) {
         session.ReclaimPageImagesLocked();
     }
 }
-#endif
 
 void BookSession::ReclaimPageImagesLocked() const {
     if (page_image_reclaim_pending_.exchange(false)) {
@@ -3316,68 +3348,35 @@ size_t BookSession::PageImageCacheBudgetLocked(size_t used) const {
     if (!page_images_mode_) {
         return size_t(std::max<int>(1, physical_w_)) * std::max<int>(1, physical_h_);
     }
-    #ifndef EBOOK_EMULATOR
     return FirmwarePsramCacheBudget(used);
-    #else
-    (void)used;
-    constexpr size_t available = 64 * 1024 * 1024;
-    constexpr size_t reserve = 1024 * 1024;
-    return std::min(available / 2, available - reserve);
-    #endif
 }
 
-bool BookSession::LoadPageImage(const std::string& href, int max_w, int max_h, RasterImage& out) {
-    out.Reset();
-    if (href.empty()) {
-        return false;
+EpubDocument* BookSession::AcquirePageImageEpub() {
+    if (!open_ || sd_handles_detached_ || info_.format != BookFormat::kEpub) {
+        return nullptr;
     }
-    if (TryCopyCachedPageImage(href, max_w, max_h, out)) {
-        return true;
+    if (page_image_epub_) {
+        if (!page_image_epub_->ReattachSd()) {
+            ESP_LOGW(TAG, "operation=page_image stage=reattach result=failed error=%d",
+                     static_cast<int>(page_image_epub_->Error()));
+            page_image_epub_.reset();
+            return nullptr;
+        }
+        return page_image_epub_.get();
     }
-    if (info_.format == BookFormat::kEpub && epub_) {
-        if (!epub_->DecodeItemImageToL8(href.c_str(), max_w, max_h, out)) {
-            return false;
-        }
-    } else if (info_.format == BookFormat::kEbook && ebook_) {
-        uint32_t off = 0;
-        if (!EbookDocument::ParseImageHref(href, off)) {
-            return false;
-        }
-        std::vector<uint8_t> bytes;
-        if (!ebook_->LoadImageBlockBytes(off, bytes)) {
-            return false;
-        }
-        if (!DecodeImageToL8(bytes.data(), bytes.size(), max_w, max_h, out)) {
-            return false;
-        }
-    } else {
-        if (!DecodeImageFileToL8(href.c_str(), max_w, max_h, out)) {
-            return false;
-        }
+    auto document = std::make_unique<EpubDocument>();
+    if (!document->Open(info_.path.c_str(), false)) {
+        ESP_LOGW(TAG, "operation=page_image stage=open result=failed error=%d",
+                 static_cast<int>(document->Error()));
+        return nullptr;
     }
-    #ifndef EBOOK_EMULATOR
-    FirmwarePrefetchScope cache(out.pixels.size());
-    if (!cache.Valid()) {
-        return true;
-    }
-    const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
-    #else
-    const uint32_t reclaim_generation = UINT32_MAX;
-    #endif
-    try {
-        RasterImage copy(out);
-        SetCachedPageImage(href, max_w, max_h, std::move(copy), reclaim_generation);
-    } catch (const std::bad_alloc&) {
-        ESP_LOGD("BookSession", "operation=page_image stage=cache_copy result=no_memory");
-    }
-    return true;
+    page_image_epub_ = std::move(document);
+    return page_image_epub_.get();
 }
 
 bool BookSession::TryCopyCachedPageImage(const std::string& href, int max_w, int max_h, RasterImage& out) const try {
     out.Reset();
-    #ifndef EBOOK_EMULATOR
     FirmwareMemoryDemand demand(size_t(std::max(0, max_w)) * std::max(0, max_h));
-    #endif
     std::lock_guard<std::mutex> lock(page_image_cache_mu_);
     ReclaimPageImagesLocked();
     auto entry = std::find_if(cached_page_images_.begin(), cached_page_images_.end(),
@@ -3441,14 +3440,10 @@ void BookSession::ClearPageImageCache() {
 
 void BookSession::SetCachedPageImage(const std::string& href, int max_w, int max_h, RasterImage&& img,
                                      uint32_t reclaim_generation) try {
-    #ifndef EBOOK_EMULATOR
     if (!FirmwarePrefetchAllowed() ||
         reclaim_generation != FirmwareMemoryReclaimGeneration()) {
         return;
     }
-    #else
-    (void)reclaim_generation;
-    #endif
     if (href.empty() || img.empty()) {
         return;
     }
@@ -3473,12 +3468,10 @@ void BookSession::SetCachedPageImage(const std::string& href, int max_w, int max
         cached_page_images_.erase(cached_page_images_.begin());
     }
     cached_page_images_.push_back({href, max_w, max_h, std::move(img)});
-    #ifndef EBOOK_EMULATOR
     if (reclaim_generation != FirmwareMemoryReclaimGeneration()) {
         std::vector<CachedPageImage>().swap(cached_page_images_);
         return;
     }
-    #endif
 } catch (const std::bad_alloc&) {
     // 缓存为可选加速，分配失败不影响当前页显示。
 }
@@ -4544,19 +4537,6 @@ bool BookSession::CaptureCurrentPageBookmark(BookBookmark& entry, std::string& e
         error = LangString_BOOK_BOOKMARK_ADD_MEMORY;
         return false;
     }
-}
-
-bool BookSession::GoToBookmark(uint32_t id) {
-    if (!bookmarks_.Error().empty()) {
-        return false;
-    }
-    const auto& entries = bookmarks_.Entries();
-    const auto found =
-        std::find_if(entries.begin(), entries.end(), [id](const BookBookmark& entry) { return entry.id == id; });
-    if (found == entries.end()) {
-        return false;
-    }
-    return GoToBookmarkPosition(found->start);
 }
 
 bool BookSession::GoToBookmarkPosition(const BookSourcePosition& position) {

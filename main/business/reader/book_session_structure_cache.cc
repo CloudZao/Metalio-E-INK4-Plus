@@ -8,11 +8,9 @@
 #include <esp_log.h>
 #include <unistd.h>
 #include "book_session.h"
-#include "book_storage_paths.h"
+#include "infra/storage/sd_data_layout.h"
 #include "infra/storage/sd_file_commit.h"
-#ifndef EBOOK_EMULATOR
 #include "infra/diagnostics/firmware_memory.h"
-#endif
 
 static constexpr const char* kStructureTag = "BookStructure";
 
@@ -47,7 +45,7 @@ static uint32_t StructureChecksum(uint32_t hash, const void* data, size_t bytes)
 }
 
 bool BookSession::LoadStructureCache(uint32_t generation) {
-    const auto path = BookStoragePath(info_.path.c_str(), ".rsi");
+    const auto path = SdDataBookPath(info_.path.c_str(), ".rsi");
     std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path.c_str(), "rb"), &std::fclose);
     if (!file) {
         if (errno != ENOENT) {
@@ -79,7 +77,6 @@ bool BookSession::LoadStructureCache(uint32_t generation) {
         ESP_LOGW(kStructureTag, "cache invalid stage=counts; scanning source");
         return false;
     }
-#ifndef EBOOK_EMULATOR
     const uint64_t bytes = (static_cast<uint64_t>(header.sources) + 1) * sizeof(uint64_t) +
         static_cast<uint64_t>(header.chapters) * sizeof(ReadingChapter) +
         static_cast<uint64_t>(header.positions) * sizeof(BookSourcePosition) +
@@ -87,7 +84,6 @@ bool BookSession::LoadStructureCache(uint32_t generation) {
     if (bytes > SIZE_MAX || !FirmwarePsramCanAllocate(static_cast<size_t>(bytes))) {
         return false;
     }
-#endif
     const auto invalid_payload = [&]() {
         if (Error() != BookReadError::kCancelled) {
             ESP_LOGW(kStructureTag, "cache invalid stage=payload; scanning source");
@@ -170,7 +166,7 @@ bool BookSession::SaveStructureCache(uint32_t generation) const try {
     if (!source_sizes_ || StructureScanInterrupted(generation)) {
         return false;
     }
-    const auto path = BookStoragePath(info_.path.c_str(), ".rsi");
+    const auto path = SdDataBookPath(info_.path.c_str(), ".rsi");
     const auto temporary = path + ".tmp";
     const auto backup = path + ".backup";
     struct RemoveTemporary {

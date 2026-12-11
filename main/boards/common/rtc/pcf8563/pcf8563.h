@@ -39,12 +39,6 @@ public:
     /** @brief 写入 2000–2099 年范围内的日历时间，器件未就绪或写入失败时返回 false */
     bool SetTime(const struct tm& in);
 
-    /**
-     * @brief 清 Control_status_2 的 AF/TF（闹钟/定时中断标志）
-     * @note INT 为开漏低有效；板级经 MOSFET 反相后 GPIO4 上升沿表示事件
-     */
-    bool ClearIrqFlags();
-
 private:
     Pcf8563() = default;
     Pcf8563(const Pcf8563&) = delete;

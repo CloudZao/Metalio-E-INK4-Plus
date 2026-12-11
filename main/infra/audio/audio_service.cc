@@ -359,7 +359,6 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 
     /* Update the last input time */
     last_input_time_us_.store(esp_timer_get_time());
-    debug_statistics_.input_count++;
 
     return true;
 }
@@ -501,7 +500,6 @@ void AudioService::AudioOutputTask() {
 
             /* Update the last output time */
             last_output_time_us_.store(esp_timer_get_time());
-            debug_statistics_.playback_count++;
         } catch (const std::bad_alloc&) {
             RecordAudioWorkerFailure("output", "no_memory", failures);
         } catch (...) {
@@ -560,7 +558,6 @@ void AudioService::OpusCodecTask() {
             if (!lock.owns_lock()) {
                 lock.lock();
             }
-            debug_statistics_.decode_count++;
         }
 
         /* Encode the audio to send queue */
@@ -623,7 +620,6 @@ void AudioService::OpusCodecTask() {
                 FailOpusCapture(task->capture_generation);
             }
             if (!encoding_failed) {
-                debug_statistics_.encode_count++;
             }
             lock.lock();
             capture_encoding_ = false;
@@ -878,12 +874,6 @@ void AudioService::PlaySound(const std::string_view& ogg) {
 
         offset = body_off + body_size;
     }
-}
-
-bool AudioService::IsIdle() {
-    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
-    return audio_encode_queue_.empty() && audio_decode_queue_.empty() && audio_playback_queue_.empty() &&
-           audio_testing_queue_.empty();
 }
 
 void AudioService::ResetDecoder() {

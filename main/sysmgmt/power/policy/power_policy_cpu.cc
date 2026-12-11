@@ -147,17 +147,6 @@ PowerCpuMode PowerPolicy::GetCpuMode() const {
     return mode;
 }
 
-PowerCpuSnapshot PowerPolicy::GetCpuSnapshot() const {
-    xSemaphoreTake(s_cpu_mutex, portMAX_DELAY);
-    const PowerCpuSnapshot snapshot{
-        s_cpu_mode, s_cpu_state,
-        kCpuFrequencies[static_cast<unsigned>(s_cpu_mode)][static_cast<unsigned>(s_cpu_state)],
-        power_hw_cpu_freq_get(),
-    };
-    xSemaphoreGive(s_cpu_mutex);
-    return snapshot;
-}
-
 void PowerPolicy::NotifyCpuActivity() {
     xSemaphoreTake(s_cpu_mutex, portMAX_DELAY);
     ExtendCpuActivityLocked();

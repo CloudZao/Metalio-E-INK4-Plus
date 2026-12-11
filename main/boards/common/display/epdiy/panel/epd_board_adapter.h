@@ -79,13 +79,6 @@ esp_err_t epd_board_adapter_sleep_cut_rails(void);
 esp_err_t epd_board_adapter_sleep_restore_rails(void);
 
 /**
- * @brief 读 TCA 扩展脚输入电平（0..15；高口=io>>3，位=io&7）
- * @param io 扩展脚号（如 EPD_IO_VOL_UP）
- * @return true 高电平；TCA 未就绪或读失败时保持上次成功值（默认高）
- */
-bool epd_board_adapter_ioexp_get_level(int io);
-
-/**
  * @brief 读 TCA 一整口输入（失败返回 false，*out 不变）
  */
 bool epd_board_adapter_ioexp_read_port(int port, uint8_t* out);

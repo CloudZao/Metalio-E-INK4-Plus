@@ -14,6 +14,7 @@ struct AppStoreWork {
     AppStoreCatalogPage pagination;                // 请求页快照
     AppStoreItem item;                             // 操作目标快照
     std::shared_ptr<AppStoreResult> result;  // 页面与工作任务共享结果
+    std::string message;                     // 反馈正文，仅 Feedback 使用
 };
 
 static std::mutex s_mutex;
@@ -58,6 +59,9 @@ static void Worker(const std::shared_ptr<AppStoreWork>& work) {
             case AppStoreOperation::Remove:
                 result.ok = AppStoreRemove(work->item, result.error);
                 break;
+            case AppStoreOperation::Feedback:
+                result.ok = AppStoreSendFeedback(work->item, work->message, result.error, result.cancelled);
+                break;
         }
         if (result.cancelled.load() && result.progress.total.load() == 0) {
             result.ok = false;
@@ -84,7 +88,8 @@ static void Worker(const std::shared_ptr<AppStoreWork>& work) {
 }
 
 std::shared_ptr<AppStoreResult> AppStoreSubmit(AppStoreOperation operation, const std::string& server,
-                                            const AppStoreItem& item, AppStoreCatalogPage pagination) try {
+                                            const AppStoreItem& item, AppStoreCatalogPage pagination,
+                                            const std::string& message) try {
     std::lock_guard<std::mutex> lock(s_mutex);
     const auto active = s_request.lock();
     if (active && !active->done.load(std::memory_order_acquire)) {
@@ -92,7 +97,8 @@ std::shared_ptr<AppStoreResult> AppStoreSubmit(AppStoreOperation operation, cons
     }
     auto result = std::make_shared<AppStoreResult>();
     result->error.reserve(128);
-    auto work = std::make_shared<AppStoreWork>(AppStoreWork{operation, server, std::move(pagination), item, result});
+    auto work = std::make_shared<AppStoreWork>(
+        AppStoreWork{operation, server, std::move(pagination), item, result, message});
     if (!TaskExecutor::Schedule([work] { Worker(work); }, TaskDomain::NetworkIo)) {
         return {};
     }

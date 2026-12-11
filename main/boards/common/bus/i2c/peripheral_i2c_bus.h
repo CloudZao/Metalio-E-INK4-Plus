@@ -27,28 +27,7 @@ esp_err_t PeripheralI2cBus_Deinit(void);
 /** @brief 取得指定地址的缓存设备句柄，不向调用方转移其所有权 */
 esp_err_t PeripheralI2cBus_DeviceLocked(i2c_port_t port, uint8_t addr, i2c_master_dev_handle_t* device);
 
-/** @brief 在已锁定的总线上探测设备地址 */
-esp_err_t PeripheralI2cBus_ProbeLocked(i2c_port_t port, uint8_t addr, int timeout_ms);
-
-/** @brief 在已锁定的总线上发送数据 */
-esp_err_t PeripheralI2cBus_TransmitLocked(i2c_port_t port, uint8_t addr, const uint8_t* data, size_t len,
-                                          int timeout_ms);
-
-/** @brief 在已锁定的总线上接收数据 */
-esp_err_t PeripheralI2cBus_ReceiveLocked(i2c_port_t port, uint8_t addr, uint8_t* data, size_t len, int timeout_ms);
-
-/** @brief 在已锁定的总线上执行连续写读事务 */
-esp_err_t PeripheralI2cBus_TransmitReceiveLocked(i2c_port_t port, uint8_t addr, const uint8_t* tx, size_t tx_len,
-                                                 uint8_t* rx, size_t rx_len, int timeout_ms);
-
-/** @brief 在已锁定的总线上发送寄存器地址及数据 */
-esp_err_t PeripheralI2cBus_WriteRegLocked(i2c_port_t port, uint8_t addr, uint8_t reg, const uint8_t* data, size_t len,
-                                          int timeout_ms);
 // 此读接口在寄存器地址写入与数据接收之间发送 STOP。
-/** @brief 在已锁定的总线上分两次事务读取寄存器 */
-esp_err_t PeripheralI2cBus_ReadRegStopLocked(i2c_port_t port, uint8_t addr, uint8_t reg, uint8_t* data, size_t len,
-                                             int timeout_ms);
-
 /** @brief 获取共享外设总线描述 */
 const power_i2c_t* PeripheralI2cBus_PowerBus(void);
 

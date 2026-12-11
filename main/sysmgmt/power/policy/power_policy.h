@@ -76,13 +76,6 @@ enum class PowerCpuState : uint8_t {
     Idle,        // 无工作引用且活动保持时间已结束
 };
 
-struct PowerCpuSnapshot {
-    PowerCpuMode mode;   // 用户选择的模式
-    PowerCpuState state; // 当前仲裁状态
-    int target_mhz;      // 策略目标频率，MHz
-    int actual_mhz;      // 当前硬件频率，MHz
-};
-
 class PowerPolicy {
 public:
     /**
@@ -151,9 +144,6 @@ public:
 
     /** @brief 设置 CPU 模式并异步保存，非法值恢复板级默认模式。 */
     void SetCpuMode(PowerCpuMode mode);
-
-    /** @brief 读取 CPU 状态、目标频率及实际频率的一致快照。 */
-    PowerCpuSnapshot GetCpuSnapshot() const;
 
     /** @brief 登记一次实际界面活动，不修改网络无操作计时。 */
     void NotifyCpuActivity();

@@ -54,14 +54,8 @@ public:
      */
     bool ReadEntry(const char* name, std::vector<uint8_t>& out, size_t max_bytes = 8 * 1024 * 1024);
 
-    /** @brief 查询目录索引中是否存在指定条目 */
-    bool EntryExists(const char* name);
-
     /** @brief 读取指定条目的声明解压长度，不存在或输出指针为空时返回 false */
     bool GetUncompressedSize(const char* name, size_t* size);
-
-    /** @brief 用归档中的文件条目名替换输出列表，不保证排列顺序 */
-    void ListEntries(std::vector<std::string>& names);
 
     /**
      * @brief 打开条目流式读取（解压后字节流）；同时仅允许一个流。

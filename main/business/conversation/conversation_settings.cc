@@ -13,14 +13,12 @@
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/network/http/api_http.h"
 #include "sysmgmt/power/policy/power_policy.h"
-#include "sysmgmt/system_control.h"
 #include "sysmgmt/tasks/task_executor.h"
 
 static constexpr const char* TAG = "ConversationSettings";
 static constexpr int kHttpTimeoutMs = 15000;
 static std::mutex s_mutex;
 static std::weak_ptr<ConversationSettingsResult> s_request;
-static std::weak_ptr<ConversationSettingsResult> s_provider_request;
 
 static bool ParseTtsEnabled(const std::string& body, bool* enabled_out, std::string& err_out) {
     if (enabled_out == nullptr) {
@@ -61,7 +59,7 @@ static bool HttpJson(const char* method, const std::string& url, const char* bod
     }
     auto network = Board::GetInstance().GetNetwork();
     if (network == nullptr) {
-        err_out = LangString_SETTINGS_CONV_NO_NETWORK;
+        err_out = LangString_COMMON_NO_NETWORK;
         return false;
     }
     auto http = network->CreateHttp(0);
@@ -98,12 +96,12 @@ static bool HttpJson(const char* method, const std::string& url, const char* bod
 }
 
 static void RunTtsRequest(ConversationSettingsResult& result, bool enabled) {
-    if (ChatCloudUsesXiaozhiProtocol()) {
+    if (ChatCloudIsYunxin()) {
         result.ok = result.operation == ConversationSettingsOperation::QueryTts ||
                     ConversationController::GetInstance().SetLocalTtsEnabled(enabled);
         result.enabled = ChatCloudLocalTtsEnabled();
         if (!result.ok) {
-            std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+            std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
         }
         return;
     }
@@ -139,28 +137,18 @@ static void RunTtsRequest(ConversationSettingsResult& result, bool enabled) {
     }
 }
 
-static ConversationSettingsRequest SubmitSettings(ConversationSettingsOperation operation, bool enabled,
-                                                  ChatCloudProvider provider) try {
+static ConversationSettingsRequest SubmitSettings(ConversationSettingsOperation operation, bool enabled) try {
     std::lock_guard<std::mutex> lock(s_mutex);
-    auto& pending = operation == ConversationSettingsOperation::SaveProvider ? s_provider_request : s_request;
-    const auto active = pending.lock();
+    const auto active = s_request.lock();
     if (active && !active->completed.load(std::memory_order_acquire)) {
         return {};
     }
     auto result = std::make_shared<ConversationSettingsResult>();
     result->operation = operation;
-    const TaskDomain domain = operation == ConversationSettingsOperation::SaveProvider ? TaskDomain::Storage
-                              : ChatCloudUsesXiaozhiProtocol() ? TaskDomain::Voice : TaskDomain::NetworkIo;
-    if (!TaskExecutor::Schedule([result, enabled, provider] {
+    const TaskDomain domain = ChatCloudIsYunxin() ? TaskDomain::Voice : TaskDomain::NetworkIo;
+    if (!TaskExecutor::Schedule([result, enabled] {
         try {
-            if (result->operation == ConversationSettingsOperation::SaveProvider) {
-                result->ok = ChatCloudSaveProvider(provider);
-                if (!result->ok) {
-                    std::snprintf(result->error, sizeof(result->error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
-                }
-            } else {
-                RunTtsRequest(*result, enabled);
-            }
+            RunTtsRequest(*result, enabled);
         } catch (const std::bad_alloc&) {
             result->ok = false;
             std::snprintf(result->error, sizeof(result->error), "%s", LangString_COMMON_MEMORY_RETRY);
@@ -170,13 +158,10 @@ static ConversationSettingsRequest SubmitSettings(ConversationSettingsOperation 
             ESP_LOGW(TAG, "operation=settings kind=%u result=failed", unsigned(result->operation));
         }
         result->completed.store(true, std::memory_order_release);
-        if (result->operation == ConversationSettingsOperation::SaveProvider && result->ok) {
-            SystemRequestReboot();
-        }
     }, domain)) {
         return {};
     }
-    pending = result;
+    s_request = result;
     return result;
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "operation=settings stage=submit result=no_memory");
@@ -184,23 +169,15 @@ static ConversationSettingsRequest SubmitSettings(ConversationSettingsOperation 
 }
 
 ConversationSettingsRequest ConversationSettingsQueryTts() {
-    return SubmitSettings(ConversationSettingsOperation::QueryTts, false, kChatCloudDefaultProvider);
+    return SubmitSettings(ConversationSettingsOperation::QueryTts, false);
 }
 
 ConversationSettingsRequest ConversationSettingsSaveTts(bool enabled) {
-    return SubmitSettings(ConversationSettingsOperation::SaveTts, enabled, kChatCloudDefaultProvider);
-}
-
-ConversationSettingsRequest ConversationSettingsSaveProvider(ChatCloudProvider provider) {
-    return SubmitSettings(ConversationSettingsOperation::SaveProvider, false, provider);
+    return SubmitSettings(ConversationSettingsOperation::SaveTts, enabled);
 }
 
 ConversationSettingsRequest ConversationSettingsCurrent() {
     std::lock_guard<std::mutex> lock(s_mutex);
-    const auto provider = s_provider_request.lock();
-    if (provider && !provider->completed.load(std::memory_order_acquire)) {
-        return provider;
-    }
     const auto result = s_request.lock();
     return result && !result->completed.load(std::memory_order_acquire) ? result : ConversationSettingsRequest{};
 }

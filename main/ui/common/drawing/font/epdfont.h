@@ -72,6 +72,12 @@ uint32_t epdfont_glyph_count(const epdfont_t* font);
 /** @brief 按 UTF-8 文本收集码点并预读字形到页缓存，供后续绘制复用。 */
 bool epdfont_prewarm_utf8(epdfont_t* font, const char* utf8, size_t len);
 
+/** @brief 登记缺字通知。字形和回退都没有时调用，成功入队后不再重复。可在任意任务调用。 */
+void epdfont_set_missing_glyph_notify(bool (*notify)(void));
+
+/** @brief 缺字时投递提示；extension_absent 表示读取层已确认扩展字库不存在，否则先检查文件。 */
+void epdfont_notify_missing_glyph(bool extension_absent);
+
 #ifdef __cplusplus
 }
 #endif

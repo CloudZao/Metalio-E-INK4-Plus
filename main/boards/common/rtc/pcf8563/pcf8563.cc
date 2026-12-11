@@ -6,11 +6,8 @@
 #define TAG "Pcf8563"
 
 static constexpr uint8_t kRegCtrl1 = 0x00;
-static constexpr uint8_t kRegCtrl2 = 0x01;
 static constexpr uint8_t kRegSeconds = 0x02;  // bit7 = VL
 static constexpr uint8_t kBitVl = 0x80;
-static constexpr uint8_t kBitAf = 0x08;  // Control_status_2 alarm flag
-static constexpr uint8_t kBitTf = 0x04;  // Control_status_2 timer flag
 static constexpr int kI2cTimeoutMs = 100;
 static constexpr int kProbeTimeoutMs = 100;
 
@@ -90,24 +87,7 @@ bool Pcf8563::Begin(const power_i2c_t* bus, uint8_t addr) {
         ESP_LOGW(TAG, "clear CTRL1 failed");
     }
 
-    struct tm now_tm = {};
-    bool valid = false;
-    if (GetTime(now_tm, &valid)) {
-        ESP_LOGI(TAG, "PCF8563 online @0x%02X %04d-%02d-%02d %02d:%02d:%02d VL=%s", addr_, now_tm.tm_year + 1900,
-                 now_tm.tm_mon + 1, now_tm.tm_mday, now_tm.tm_hour, now_tm.tm_min, now_tm.tm_sec, valid ? "ok" : "set");
-    } else {
-        ESP_LOGW(TAG, "PCF8563 ACK 通过但读时间失败");
-    }
     return true;
-}
-
-bool Pcf8563::ClearIrqFlags() {
-    uint8_t ctrl2 = 0;
-    if (!ReadRegs(kRegCtrl2, &ctrl2, 1)) {
-        return false;
-    }
-    ctrl2 = static_cast<uint8_t>(ctrl2 & static_cast<uint8_t>(~(kBitAf | kBitTf)));
-    return WriteRegs(kRegCtrl2, &ctrl2, 1);
 }
 
 bool Pcf8563::WriteRegs(uint8_t reg, const uint8_t* data, size_t len) {

@@ -325,39 +325,21 @@ void RenderTocList() {
     lv_obj_remove_style_all(cover_host);
     lv_obj_set_size(cover_host, kTocCoverW, kTocCoverH);
     lv_obj_set_style_bg_color(cover_host, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(cover_host, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(cover_host, kCoverFrameBorder, 0);
-    StyleBookCoverFrame(cover_host);
     lv_obj_clear_flag(cover_host, LV_OBJ_FLAG_CLICKABLE);
     Book_DisableScroll(cover_host);
 
     const int toc_inner_w = CoverFrameInner(kTocCoverW);
     const int toc_inner_h = CoverFrameInner(kTocCoverH);
-    // 详情已删时复用 detail_cover；否则旁路秒读，无则占位并后台抽内嵌回写 .a2l8。
-    if (st.detail.detail_scr == nullptr || !lv_obj_is_valid(st.detail.detail_scr)) {
-        if (st.detail.detail_cover.empty() || st.detail.detail_cover.width + 8 < toc_inner_w ||
-            st.detail.detail_cover.height + 8 < toc_inner_h) {
-            st.detail.detail_cover.Reset();
-            BookCoverLoader_TryLoadBookDetailSidecar(info, toc_inner_w, toc_inner_h, st.detail.detail_cover);
-        }
-    }
-    if (!st.detail.detail_cover.empty()) {
-        st.detail.detail_cover.BindDsc();
-        lv_obj_t* img = lv_image_create(cover_host);
-        lv_image_set_src(img, &st.detail.detail_cover.dsc);
-        EpdSetContentRole(img, EpdContentRole::Cover);
-        lv_obj_center(img);
-        lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
-    } else {
-        lv_obj_t* ph = lv_label_create(cover_host);
-        lv_label_set_text(ph, FormatLabel(info.format));
-        lv_obj_set_style_text_font(ph, Book_ItemFont(), 0);
-        lv_obj_set_style_text_color(ph, UiColorForeground(), 0);
-        lv_obj_center(ph);
-        lv_obj_clear_flag(ph, LV_OBJ_FLAG_CLICKABLE);
-        EnqueueListCoverFill(info, toc_inner_w, toc_inner_h, cover_host, &st.detail.detail_cover);
-        ScheduleListCoverFill();
-    }
+    StyleBookCoverFrame(cover_host, false);
+    auto* placeholder = lv_label_create(cover_host);
+    lv_label_set_text(placeholder, FormatLabel(info.format));
+    lv_obj_set_style_text_font(placeholder, Book_ItemFont(), 0);
+    lv_obj_set_style_text_color(placeholder, UiColorForeground(), 0);
+    lv_obj_center(placeholder);
+    lv_obj_clear_flag(placeholder, LV_OBJ_FLAG_CLICKABLE);
+    EnqueueListCoverFill(info, toc_inner_w, toc_inner_h, cover_host, &st.reader.toc_cover);
+    DeferBookDetails(ScheduleListCoverFill, CancelListCoverFill);
 
     lv_obj_t* meta = lv_obj_create(head);
     lv_obj_remove_style_all(meta);

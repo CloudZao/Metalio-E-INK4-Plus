@@ -3,18 +3,28 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <vector>
+#include <cJSON.h>
+#include <esp_random.h>
 #include <mbedtls/build_info.h>
 #include <dirent.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <mbedtls/md.h>
 #include "sd_data_layout.h"
+#include "file_write.h"
+#include "sd_file_commit.h"
 #include "sd_paths.h"
+#include "boards/common/storage/sd_access.h"
 
 static const char* SdData_TAG = "SdLayout";
-static const char* const kSdDataSuffixes[] = {".pos", ".pos.tmp", ".bmk", ".bmk.tmp", ".cpg", ".idx", ".rsi", ".rsi.tmp", ".rsi.backup", ".a2l8", ".a2i1"};
+static const char* const kSdDataCacheSuffixes[] = {".cpg", ".idx", ".rsi", ".rsi.tmp", ".rsi.backup", ".a2l8", ".a2i1"};
+static const char* const kReadingSuffixes[] = {".pos", ".bmk"};
+static const char* const kRecoveryTails[] = {"", ".tmp", ".backup", ".previous", ".tmp.previous"};
+static constexpr char kBookMetadataFile[] = "/metadata.json";
+static std::mutex s_book_records;
 
 static bool SdDataExists(const std::string& path, bool* ok = nullptr) {
     struct stat st{};
@@ -62,6 +72,16 @@ static bool SdDataRelative(const char* path, const char* root, std::string& out)
     return true;
 }
 
+static std::string SdDataHex(const unsigned char* digest, size_t bytes) {
+    static const char hex[] = "0123456789abcdef";
+    std::string key(bytes * 2, '0');
+    for (size_t i = 0; i < bytes; ++i) {
+        key[i * 2] = hex[digest[i] >> 4];
+        key[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    return key;
+}
+
 static std::string SdDataKey(const std::string& relative) {
     unsigned char digest[32];
     const auto* algorithm = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
@@ -70,13 +90,90 @@ static std::string SdDataKey(const std::string& relative) {
         ESP_LOGE(SdData_TAG, "path key failed");
         return {};
     }
-    static const char hex[] = "0123456789abcdef";
-    std::string key(64, '0');
-    for (size_t i = 0; i < sizeof(digest); ++i) {
-        key[i * 2] = hex[digest[i] >> 4];
-        key[i * 2 + 1] = hex[digest[i] & 15];
+    return SdDataHex(digest, sizeof(digest));
+}
+
+static bool SdDataIsReadingRecord(const char* suffix) {
+    return !std::strncmp(suffix, ".pos", 4) || !std::strncmp(suffix, ".bmk", 4);
+}
+
+static std::string SdDataRecordDirectory(const std::string& relative, const std::string& key) {
+    const auto name = relative.substr(relative.find_last_of('/') + 1);
+    if (key.empty() || !SdIsValidFileName(name.c_str())) {
+        return {};
     }
-    return key;
+    return std::string(SD_PATH_BOOK_STATE) + "/" + name + "/" + key;
+}
+
+static std::string SdDataRecordFile(const std::string& directory, const char* suffix) {
+    if (!std::strncmp(suffix, ".pos", 4)) {
+        return directory + kSdBookProgressFile + (suffix + 4);
+    }
+    return directory + "/bookmarks" + suffix;
+}
+
+static SdBookRecordStatus SdDataReadBookMetadata(const std::string& path, SdBookRecord& record) {
+    constexpr size_t kMaxMetadataBytes = 4096;
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path.c_str(), "rb"), &std::fclose);
+    if (!file) {
+        return errno == ENOENT ? SdBookRecordStatus::Missing : SdBookRecordStatus::Invalid;
+    }
+    std::string json(kMaxMetadataBytes, '\0');
+    const size_t bytes = std::fread(json.data(), 1, json.size(), file.get());
+    if (bytes == json.size() || std::ferror(file.get())) {
+        return SdBookRecordStatus::Invalid;
+    }
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> doc(cJSON_ParseWithLengthOpts(json.data(), bytes + 1, nullptr, true),
+                                                       &cJSON_Delete);
+    const auto* key = cJSON_GetObjectItemCaseSensitive(doc.get(), "bookKey");
+    const auto* relative = cJSON_GetObjectItemCaseSensitive(doc.get(), "path");
+    const auto* fingerprint = cJSON_GetObjectItemCaseSensitive(doc.get(), "fingerprint");
+    const auto* size = cJSON_GetObjectItemCaseSensitive(doc.get(), "size");
+    const auto* mtime = cJSON_GetObjectItemCaseSensitive(doc.get(), "mtime");
+    if (!cJSON_IsString(key) || std::strlen(key->valuestring) != 36 ||
+        std::strspn(key->valuestring, "0123456789abcdef-") != 36 ||
+        !cJSON_IsString(relative) || !SdIsValidRelativePath(relative->valuestring, SD_WEB_PATH_CAPACITY) ||
+        !cJSON_IsString(fingerprint) || std::strlen(fingerprint->valuestring) != 64 ||
+        std::strspn(fingerprint->valuestring, "0123456789abcdef") != 64 ||
+        !cJSON_IsNumber(size) || !(size->valuedouble >= 0 && size->valuedouble < 9007199254740992.0) ||
+        !cJSON_IsNumber(mtime) || !(mtime->valuedouble >= 0 && mtime->valuedouble < 9007199254740992.0)) {
+        return SdBookRecordStatus::Invalid;
+    }
+    record.key = key->valuestring;
+    record.relative_path = relative->valuestring;
+    record.fingerprint = fingerprint->valuestring;
+    record.file_size = static_cast<uint64_t>(size->valuedouble);
+    record.mtime = static_cast<int64_t>(mtime->valuedouble);
+    return SdBookRecordStatus::Ok;
+}
+
+static bool SdDataWriteBookMetadata(const std::string& directory, const SdBookRecord& record) {
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> doc(cJSON_CreateObject(), &cJSON_Delete);
+    const auto name = record.relative_path.substr(record.relative_path.find_last_of('/') + 1);
+    if (!doc || !cJSON_AddStringToObject(doc.get(), "bookKey", record.key.c_str()) ||
+        !cJSON_AddStringToObject(doc.get(), "name", name.c_str()) ||
+        !cJSON_AddStringToObject(doc.get(), "path", record.relative_path.c_str()) ||
+        !cJSON_AddStringToObject(doc.get(), "fingerprint", record.fingerprint.c_str()) ||
+        !cJSON_AddNumberToObject(doc.get(), "size", record.file_size) ||
+        !cJSON_AddNumberToObject(doc.get(), "mtime", record.mtime)) {
+        return false;
+    }
+    std::unique_ptr<char, decltype(&cJSON_free)> json(cJSON_PrintUnformatted(doc.get()), &cJSON_free);
+    const auto path = directory + kBookMetadataFile;
+    SdBookRecord saved;
+    return json && WriteFileAtomic(path.c_str(), reinterpret_cast<const uint8_t*>(json.get()), std::strlen(json.get())) &&
+           SdDataReadBookMetadata(path, saved) == SdBookRecordStatus::Ok &&
+           saved.key == record.key && saved.relative_path == record.relative_path &&
+           saved.fingerprint == record.fingerprint && saved.file_size == record.file_size &&
+           saved.mtime == record.mtime;
+}
+
+static bool SdDataHasBookMetadata(const std::string& directory, bool* checked = nullptr) {
+    if (directory.empty()) {
+        return false;
+    }
+    const auto path = directory + kBookMetadataFile;
+    return SdDataExists(path, checked) || ((!checked || *checked) && SdDataExists(path + ".backup", checked));
 }
 
 static bool SdDataIsCover(const char* suffix) {
@@ -96,8 +193,7 @@ static std::string SdDataLegacyBookPath(const char* book, const char* suffix) {
 }
 
 static const char* SdDataBookRoot(const char* suffix) {
-    return !std::strncmp(suffix, ".pos", 4) || !std::strncmp(suffix, ".bmk", 4) ? SD_PATH_BOOK_STATE
-                                                                                : SD_PATH_BOOK_CACHE;
+    return SdDataIsReadingRecord(suffix) ? SD_PATH_BOOK_STATE : SD_PATH_BOOK_CACHE;
 }
 
 static std::string SdDataStoredPath(const char* root, const std::string& key, const char* suffix, bool sharded = true) {
@@ -131,7 +227,8 @@ static bool SdDataHasData(const std::string& path, bool temporary, bool& ok, boo
         }
         return ok;
     }
-    return ok && temporary && SdDataExists(path + ".tmp", &ok);
+    return ok && temporary && (SdDataExists(path + ".tmp", &ok) ||
+                               (ok && SdDataExists(path + ".backup", &ok)));
 }
 
 static std::string SdDataSelectStoredPath(const char* root, const std::string& key, const char* suffix,
@@ -334,6 +431,17 @@ std::string SdDataBookPath(const char* book, const char* suffix) {
     if (!suffix || !SdDataRelative(book, SD_PATH_BOOKS, relative)) {
         return {};
     }
+    const auto key = SdDataKey(relative);
+    if (SdDataIsReadingRecord(suffix)) {
+        const auto directory = SdDataRecordDirectory(relative, key);
+        bool checked = true;
+        if (SdDataHasBookMetadata(directory, &checked)) {
+            return SdDataRecordFile(directory, suffix);
+        }
+        if (!checked) {
+            return {};
+        }
+    }
     bool ok = true;
     const bool temporary = !std::strcmp(suffix, ".pos") || !std::strcmp(suffix, ".bmk");
     const auto legacy = SdDataLegacyBookPath(book, suffix);
@@ -341,7 +449,250 @@ std::string SdDataBookPath(const char* book, const char* suffix) {
     if (!ok) {
         return {};
     }
-    return old ? legacy : SdDataSelectStoredPath(SdDataBookRoot(suffix), SdDataKey(relative), suffix, temporary);
+    return old ? legacy : SdDataSelectStoredPath(SdDataBookRoot(suffix), key, suffix, temporary);
+}
+
+static std::string SdDataBookFingerprint(const char* book, uint64_t size) {
+    constexpr size_t kSampleBytes = 1024;
+    if (size > SIZE_MAX || size > INT64_MAX) {
+        return {};
+    }
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(book, "rb"), &std::fclose);
+    if (!file) {
+        return {};
+    }
+    std::string data;
+    data.reserve(8 + 3 * kSampleBytes);
+    for (unsigned i = 0; i < 8; ++i) {
+        data.push_back(static_cast<char>(size >> (8 * i)));
+    }
+    auto sample = [&](uint64_t offset, size_t length) {
+        const auto start = data.size();
+        data.resize(start + length);
+        return fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET) == 0 &&
+               std::fread(data.data() + start, 1, length, file.get()) == length;
+    };
+    const bool ok = size <= 3 * kSampleBytes ? sample(0, static_cast<size_t>(size))
+                    : sample(0, kSampleBytes) && sample((size - kSampleBytes) / 2, kSampleBytes) &&
+                      sample(size - kSampleBytes, kSampleBytes);
+    return ok ? SdDataKey(data) : std::string{};
+}
+
+static std::string SdDataNewBookKey() {
+    unsigned char bytes[16];
+    esp_fill_random(bytes, sizeof(bytes));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    auto key = SdDataHex(bytes, sizeof(bytes));
+    for (const size_t offset : {20, 16, 12, 8}) {
+        key.insert(offset, 1, '-');
+    }
+    return key;
+}
+
+static bool SdDataCopyBookRecord(const std::string& source, const std::string& target) {
+    const auto temporary = target + ".migrate";
+    std::unique_ptr<FILE, decltype(&std::fclose)> input(std::fopen(source.c_str(), "rb"), &std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> output(input ? std::fopen(temporary.c_str(), "w+b") : nullptr,
+                                                       &std::fclose);
+    if (!output) {
+        return false;
+    }
+    char buffer[512], check[512];
+    size_t count = 0;
+    bool ok = true;
+    while ((count = std::fread(buffer, 1, sizeof(buffer), input.get())) != 0) {
+        if (std::fwrite(buffer, 1, count, output.get()) != count) {
+            ok = false;
+            break;
+        }
+    }
+    ok = ok && !std::ferror(input.get()) && std::fflush(output.get()) == 0 && fsync(fileno(output.get())) == 0 &&
+         std::fseek(input.get(), 0, SEEK_SET) == 0 && std::fseek(output.get(), 0, SEEK_SET) == 0;
+    while (ok && (count = std::fread(buffer, 1, sizeof(buffer), input.get())) != 0) {
+        ok = std::fread(check, 1, count, output.get()) == count && std::memcmp(buffer, check, count) == 0;
+    }
+    ok = ok && !std::ferror(input.get()) && std::fgetc(output.get()) == EOF && !std::ferror(output.get());
+    ok = std::fclose(output.release()) == 0 && ok;
+    if (ok && SdCommitFile(temporary, target, true, target + ".migration-backup") == SdCommitResult::Ok) {
+        return true;
+    }
+    unlink(temporary.c_str());
+    return false;
+}
+
+SdBookRecordStatus SdDataReadBookRecord(const std::string& directory, SdBookRecord& record) {
+    if (directory.empty()) {
+        return SdBookRecordStatus::Missing;
+    }
+    const auto path = directory + kBookMetadataFile;
+    const auto primary = SdDataReadBookMetadata(path, record);
+    if (primary == SdBookRecordStatus::Ok) {
+        return primary;
+    }
+    const auto backup = SdDataReadBookMetadata(path + ".backup", record);
+    return backup == SdBookRecordStatus::Missing ? primary : backup;
+}
+
+bool SdDataPrepareBookRecord(const char* book, uint64_t size, bool import_progress, bool import_bookmarks,
+                             bool& matched_fingerprint) {
+    matched_fingerprint = false;
+    SdAccessTransaction access;
+    std::lock_guard<std::mutex> lock(s_book_records);
+    std::string relative;
+    if (!access || !SdDataRelative(book, SD_PATH_BOOKS, relative)) {
+        return false;
+    }
+    const auto key = SdDataKey(relative);
+    const auto directory = SdDataRecordDirectory(relative, key);
+    struct stat source_stat{};
+    if (stat(book, &source_stat) != 0 || static_cast<uint64_t>(source_stat.st_size) != size) {
+        ESP_LOGE(SdData_TAG, "operation=prepare_book stage=source_identity errno=%d", errno);
+        return false;
+    }
+    SdBookRecord previous;
+    const auto metadata = SdDataReadBookRecord(directory, previous);
+    if (metadata == SdBookRecordStatus::Invalid) {
+        ESP_LOGE(SdData_TAG, "operation=prepare_book stage=metadata result=invalid");
+        return false;
+    }
+    const bool existing = metadata == SdBookRecordStatus::Ok;
+    const auto fingerprint = SdDataBookFingerprint(book, size);
+    if (directory.empty() || fingerprint.empty()) {
+        ESP_LOGW(SdData_TAG, "operation=prepare_book stage=fingerprint result=unavailable");
+        return !existing;
+    }
+    if (existing) {
+        if (previous.fingerprint == fingerprint) {
+            if (previous.relative_path != relative || previous.mtime != source_stat.st_mtime) {
+                // 内容一致时刷新文件身份，也修复移动后尚未提交的路径。
+                previous.relative_path = relative;
+                previous.mtime = source_stat.st_mtime;
+                if (!SdDataWriteBookMetadata(directory, previous)) {
+                    ESP_LOGW(SdData_TAG, "operation=prepare_book stage=refresh_identity result=failed");
+                }
+            }
+            matched_fingerprint = true;
+            return true;
+        }
+        const auto archive = directory + "-" + previous.key;
+        if (rename(directory.c_str(), archive.c_str()) != 0) {
+            ESP_LOGE(SdData_TAG, "operation=prepare_book stage=archive errno=%d", errno);
+            return false;
+        }
+    }
+    std::vector<std::string> copied;
+    const auto migrate = [&]() {
+        if (!SdDataEnsureParent(directory) || !SdEnsureDir(directory.c_str())) {
+            return false;
+        }
+        if (!existing) {
+            for (const auto* suffix : kReadingSuffixes) {
+                const bool import = suffix[1] == 'p' ? import_progress : import_bookmarks;
+                const auto source = import ? SdDataBookPath(book, suffix) : std::string{};
+                if (import && source.empty()) {
+                    return false;
+                }
+                const auto target = SdDataRecordFile(directory, suffix);
+                for (const auto* tail : kRecoveryTails) {
+                    bool inspected = true;
+                    const auto old = source.empty() ? std::string{} : source + tail;
+                    const bool present = !old.empty() && SdDataExists(old, &inspected);
+                    const auto candidate = target + tail;
+                    if (!inspected) {
+                        return false;
+                    }
+                    if (present) {
+                        if (!SdDataCopyBookRecord(old, candidate)) {
+                            return false;
+                        }
+                        copied.push_back(old);
+                    } else if (unlink(candidate.c_str()) != 0 && errno != ENOENT) {
+                        // 未提交迁移可能留下目标文件，缺少源文件时不能将其纳入新记录。
+                        return false;
+                    }
+                }
+            }
+        }
+        return SdDataWriteBookMetadata(directory,
+                                       {SdDataNewBookKey(), relative, fingerprint, size, source_stat.st_mtime});
+    };
+    if (!migrate()) {
+        ESP_LOGW(SdData_TAG, "operation=prepare_book stage=migrate errno=%d; legacy records retained", errno);
+        bool checked = true;
+        return !existing && !SdDataHasBookMetadata(directory, &checked) && checked;
+    }
+    for (const auto& path : copied) {
+        if (unlink(path.c_str()) != 0 && errno != ENOENT) {
+            ESP_LOGW(SdData_TAG, "operation=prepare_book stage=cleanup errno=%d", errno);
+        }
+    }
+    return true;
+}
+
+static bool SdDataPreserveSidecar(const std::string& source, const std::string& target) {
+    bool checked = true;
+    const bool exists = SdDataExists(target, &checked);
+    if (exists) {
+        errno = EEXIST;
+    } else if (checked && SdDataEnsureParent(target) &&
+        rename(source.c_str(), target.c_str()) == 0) {
+        return true;
+    }
+    ESP_LOGW(SdData_TAG, "operation=preserve_book stage=move_sidecar errno=%d", errno);
+    return false;
+}
+
+bool SdDataPreserveBookSidecars(const char* book) {
+    std::lock_guard<std::mutex> lock(s_book_records);
+    std::string relative;
+    if (!SdDataRelative(book, SD_PATH_BOOKS, relative)) {
+        return false;
+    }
+    const auto key = SdDataKey(relative);
+    if (key.empty()) {
+        return false;
+    }
+    for (const auto* suffix : kReadingSuffixes) {
+        const auto source = SdDataLegacyBookPath(book, suffix);
+        const auto target = SdDataStoredPath(SD_PATH_BOOK_STATE, key, suffix);
+        for (const auto* tail : kRecoveryTails) {
+            bool checked = true;
+            const bool present = SdDataExists(source + tail, &checked);
+            if (!checked || (present && !SdDataPreserveSidecar(source + tail, target + tail))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool SdDataPreserveOrphanBookSidecar(const char* path, bool& preserved) {
+    preserved = false;
+    std::string relative;
+    if (!SdDataRelative(path, SD_PATH_BOOKS, relative)) {
+        return true;
+    }
+    for (const auto* suffix : kReadingSuffixes) {
+        for (const auto* tail : kRecoveryTails) {
+            const auto ending = std::string(suffix) + tail;
+            if (!SdDataEnds(relative, ending.c_str())) {
+                continue;
+            }
+            const auto book = relative.substr(0, relative.size() - ending.size());
+            if (!SdDataBook(book)) {
+                return true;
+            }
+            const auto key = SdDataKey(book);
+            if (key.empty()) {
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(s_book_records);
+            preserved = SdDataPreserveSidecar(path, SdDataStoredPath(SD_PATH_BOOK_STATE, key, suffix) + tail);
+            return preserved;
+        }
+    }
+    return true;
 }
 
 std::string SdDataWallpaperMetaPath(const char* wallpaper) {
@@ -440,7 +791,7 @@ bool SdDataDeleteBookData(const char* book) {
         return false;
     }
     SdDataCounts counts;
-    for (const auto* suffix : kSdDataSuffixes) {
+    for (const auto* suffix : kSdDataCacheSuffixes) {
         if (SdDataEnds(suffix, ".tmp")) {
             continue;
         }
@@ -511,24 +862,127 @@ bool SdDataDeleteWallpaperData(const char* wallpaper) {
     return counts.failed == 0;
 }
 
-bool SdDataRelocate(const char* from, const char* to) try {
+static void SdDataRelocateReadingFiles(const std::string& original, const std::string& destination,
+                                      const std::string& source_key, const std::string& target_key,
+                                      bool preflight, SdDataCounts& counts) {
+    for (const auto* suffix : kReadingSuffixes) {
+        const auto old_sidecar = preflight ? std::string{} : SdDataLegacyBookPath(original.c_str(), suffix);
+        const auto new_sidecar = SdDataLegacyBookPath(destination.c_str(), suffix);
+        bool checked = true;
+        for (const auto* tail : kRecoveryTails) {
+            for (const bool sharded : {true, false}) {
+                const auto target = SdDataStoredPath(SD_PATH_BOOK_STATE, target_key, suffix, sharded) + tail;
+                if (!preflight) {
+                    SdDataRelocateFile(SdDataStoredPath(SD_PATH_BOOK_STATE, source_key, suffix, sharded) + tail,
+                                       target, counts);
+                } else if (SdDataExists(target, &checked) || !checked) {
+                    ++counts.failed;
+                    return;
+                }
+            }
+            if (preflight) {
+                if (SdDataExists(new_sidecar + tail, &checked) || !checked) {
+                    ++counts.failed;
+                    return;
+                }
+            } else {
+                SdDataRelocateFile(old_sidecar + tail, new_sidecar + tail, counts);
+            }
+        }
+    }
+}
+
+bool SdDataRelocate(const char* from, const char* to, bool rollback) try {
+    std::lock_guard<std::mutex> lock(s_book_records);
     SdDataCounts counts;
-    auto relocate = [&](const std::string& destination) {
-        const auto original = std::string(from) + destination.substr(std::strlen(to));
+    struct stat st{};
+    if (stat(to, &st)) {
+        ESP_LOGE(SdData_TAG, "auxiliary relocation inspect failed errno=%d", errno);
+        return false;
+    }
+    const auto destination_length = std::strlen(to);
+    auto relocate = [&](const std::string& destination, bool preflight) {
         std::string relative, original_relative;
         const bool book = SdDataBook(destination) && SdDataRelative(destination.c_str(), SD_PATH_BOOKS, relative);
-        const char* root = book ? SD_PATH_BOOKS : SD_PATH_WALLPAPER;
-        if (!SdDataRelative(destination.c_str(), root, relative) ||
-            !SdDataRelative(original.c_str(), root, original_relative)) {
+        if (preflight && !book) {
             return;
         }
-        const auto source_key = SdDataKey(original_relative), target_key = SdDataKey(relative);
-        if (source_key.empty() || target_key.empty()) {
+        const char* root = book ? SD_PATH_BOOKS : SD_PATH_WALLPAPER;
+        if (!book && !SdDataRelative(destination.c_str(), root, relative)) {
+            return;
+        }
+        const auto target_key = SdDataKey(relative);
+        if (target_key.empty()) {
+            ++counts.failed;
+            return;
+        }
+        if (preflight) {
+            bool checked = true;
+            if (SdDataHasBookMetadata(SdDataRecordDirectory(relative, target_key), &checked) || !checked) {
+                ++counts.failed;
+            } else {
+                SdDataRelocateReadingFiles({}, destination, {}, target_key, true, counts);
+            }
+            return;
+        }
+        const auto original = std::string(from) + destination.substr(destination_length);
+        if (!SdDataRelative(original.c_str(), root, original_relative)) {
+            return;
+        }
+        const auto source_key = SdDataKey(original_relative);
+        if (source_key.empty()) {
             ++counts.failed;
             return;
         }
         if (book) {
-            for (const auto* suffix : kSdDataSuffixes) {
+            const auto source_record = SdDataRecordDirectory(original_relative, source_key);
+            const auto target_record = SdDataRecordDirectory(relative, target_key);
+            const bool same_name = original_relative.substr(original_relative.find_last_of('/') + 1) ==
+                                   relative.substr(relative.find_last_of('/') + 1);
+            bool move_reading_records = same_name;
+            if (same_name && SdDataHasBookMetadata(source_record)) {
+                SdBookRecord record;
+                struct stat source{};
+                if (SdDataReadBookRecord(source_record, record) != SdBookRecordStatus::Ok ||
+                    stat(destination.c_str(), &source) != 0) {
+                    ++counts.failed;
+                    ESP_LOGE(SdData_TAG, "operation=move_book stage=source_identity errno=%d", errno);
+                    return;
+                }
+                const auto fingerprint = SdDataBookFingerprint(destination.c_str(), source.st_size);
+                if (fingerprint.empty()) {
+                    ++counts.failed;
+                    ESP_LOGE(SdData_TAG, "operation=move_book stage=fingerprint result=unavailable");
+                    return;
+                }
+                move_reading_records = fingerprint == record.fingerprint;
+                if (move_reading_records) {
+                    if (!SdDataEnsureParent(target_record) || SdDataHasBookMetadata(target_record) ||
+                        rename(source_record.c_str(), target_record.c_str()) != 0) {
+                        ++counts.failed;
+                        ESP_LOGE(SdData_TAG, "operation=move_book stage=record errno=%d", errno);
+                        return;
+                    }
+                    record.relative_path = relative;
+                    record.mtime = source.st_mtime;
+                    if (!SdDataWriteBookMetadata(target_record, record)) {
+                        if (rename(target_record.c_str(), source_record.c_str()) != 0) {
+                            ESP_LOGE(SdData_TAG, "operation=move_book stage=rollback errno=%d", errno);
+                        } else {
+                            record.relative_path = original_relative;
+                            if (!SdDataWriteBookMetadata(source_record, record)) {
+                                ESP_LOGE(SdData_TAG, "operation=move_book stage=restore_metadata result=failed");
+                            }
+                        }
+                        ++counts.failed;
+                        return;
+                    }
+                }
+            }
+            if (move_reading_records) {
+                SdDataRelocateReadingFiles(original, destination, source_key, target_key, false, counts);
+            }
+            for (const auto* suffix : kSdDataCacheSuffixes) {
                 for (const bool sharded : {true, false}) {
                     SdDataRelocateFile(SdDataStoredPath(SdDataBookRoot(suffix), source_key, suffix, sharded),
                                        SdDataStoredPath(SdDataBookRoot(suffix), target_key, suffix, sharded), counts);
@@ -546,18 +1000,29 @@ bool SdDataRelocate(const char* from, const char* to) try {
             }
         }
     };
-    struct stat st{};
-    if (stat(to, &st)) {
-        ESP_LOGE(SdData_TAG, "auxiliary relocation inspect failed errno=%d", errno);
-        return false;
+    auto visit_destination = [&](bool preflight) {
+        if (S_ISDIR(st.st_mode)) {
+            SdDataWalk(to, [&](const std::string& path) { relocate(path, preflight); }, counts);
+        } else {
+            relocate(to, preflight);
+        }
+    };
+    if (!rollback && (!std::strncmp(to, SD_PATH_BOOKS "/", sizeof(SD_PATH_BOOKS)) || !std::strcmp(to, SD_PATH_BOOKS))) {
+        // 先检查整个目录，避免发现冲突前已移动部分记录。
+        visit_destination(true);
+        if (counts.failed) {
+            ESP_LOGW(SdData_TAG, "operation=move_book stage=check_destination result=unavailable");
+            errno = EEXIST;
+            return false;
+        }
     }
-    if (S_ISDIR(st.st_mode)) {
-        SdDataWalk(to, relocate, counts);
-    } else {
-        relocate(to);
+    visit_destination(false);
+    if (counts.failed) {
+        errno = EIO;
     }
     return !counts.failed;
 } catch (const std::bad_alloc&) {
     ESP_LOGE(SdData_TAG, "auxiliary relocation failed: no memory");
+    errno = ENOMEM;
     return false;
 }

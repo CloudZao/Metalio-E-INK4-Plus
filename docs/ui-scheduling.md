@@ -68,6 +68,14 @@ These boundaries move navigation, page preparation and storage writes outside th
 
 Detail covers use one worker and retain only the latest pending request. Leaving or submitting again cancels the active decode; the worker waits for the UI to reclaim each result before processing another cover. Calls without cancellation support, such as file opening, check cancellation after returning and retain live resources until then. Inline-image requests transfer ownership only after task acceptance; allocation or creation failure marks the corresponding slots with the existing load-failure message. A2UI images capture the page generation at submission, and atomic generation checks discard stale work and deliveries.
 
+## Illustration loading and decoding
+
+EPUB illustrations use a dedicated document owned by the reading session. It is initialized lazily, and later image batches reuse its index and file handle. Page cancellation invalidates the request without discarding the document. Closing or reopening the book releases it. SD detachment closes its handle; a later image task reopens the handle while retaining the index. These lifecycle operations must wait for image tasks to finish.
+
+Streaming EPUB JPEG output samples destination pixels while preserving the source selection from the previous forward mapping’s final overwrite. This avoids repeated grayscale conversion and writes when downscaling. Horizontal sampling advances the quotient and remainder without per-pixel division in the inner loop. Decode scale selection and PNG sampling remain unchanged.
+
+The 32 KiB JPEG workspace first attempts internal RAM only when free internal RAM strictly exceeds 1.5 times the workspace size (48 KiB) before allocation; otherwise, or on allocation failure, it uses PSRAM. The workspace is released after use. The image task always uses a 16 KiB PSRAM stack with WithCaps creation and deletion.
+
 ## Related documentation
 
 [BLE page turners](ble-pager.md) · [Keys and gestures](key-bindings.md) · [Device usage](device-guide.md)

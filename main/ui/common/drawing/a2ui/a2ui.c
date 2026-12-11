@@ -21,11 +21,6 @@ esp_err_t a2ui_init(const a2ui_config_t* cfg) {
     return ESP_OK;
 }
 
-void a2ui_set_action_cb(a2ui_action_cb_t cb, void* user_ctx) {
-    s_action_cb = cb;
-    s_action_ctx = user_ctx;
-}
-
 void a2ui_set_host(lv_obj_t* host) {
     a2ui_render_set_host(host);
 }

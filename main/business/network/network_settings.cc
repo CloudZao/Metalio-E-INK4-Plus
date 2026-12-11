@@ -194,7 +194,7 @@ static void QuerySim(NetworkSettingsResult& result) {
             result.ok = slot == saved || SaveSimSlot(slot);
             if (!result.ok) {
                 ESP_LOGE(TAG, "operation=query_sim stage=save result=failed");
-                std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+                std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
             }
             return;
         }
@@ -239,7 +239,7 @@ static void SwitchSim(NetworkSettingsResult& result) {
                 s_sim_slot.store(result.target_slot, std::memory_order_release);
                 result.ok = SaveSimSlot(result.target_slot);
                 if (!result.ok) {
-                    error = LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED;
+                    error = LangString_COMMON_SAVE_FAILED;
                 }
             }
         }
@@ -280,7 +280,7 @@ static NetworkSettingsRequest SubmitNetworkSettings(NetworkSettingsOperation ope
                         auto* board = dynamic_cast<DualNetworkBoard*>(&Board::GetInstance());
                         result->ok = board && board->SwitchToNetworkType(result->target_type);
                         if (!result->ok) {
-                            std::snprintf(result->error, sizeof(result->error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+                            std::snprintf(result->error, sizeof(result->error), "%s", LangString_COMMON_SAVE_FAILED);
                         }
                     }
                 }

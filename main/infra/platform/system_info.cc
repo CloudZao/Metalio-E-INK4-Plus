@@ -24,10 +24,6 @@ size_t SystemInfo::GetMinimumFreeHeapSize() {
     return esp_get_minimum_free_heap_size();
 }
 
-size_t SystemInfo::GetFreeHeapSize() {
-    return esp_get_free_heap_size();
-}
-
 std::string SystemInfo::GetMacAddress() {
     uint8_t mac[6] = {};
     #if CONFIG_IDF_TARGET_ESP32P4

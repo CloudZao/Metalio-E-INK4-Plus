@@ -214,16 +214,6 @@ void Frontlight::SetWarmth(uint8_t percent) {
     ApplyOutput(brightness_);
 }
 
-void Frontlight::ToggleCct() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!initialized_) {
-        return;
-    }
-    SetCct(static_cast<FrontlightCct>((static_cast<int>(cct_) + 1) % 4));
-    static const char* names[] = {"warm", "cool", "both", "off"};
-    ESP_LOGI(TAG, "cct -> %s", names[static_cast<int>(cct_)]);
-}
-
 void Frontlight::ForceAllLow() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!initialized_) {

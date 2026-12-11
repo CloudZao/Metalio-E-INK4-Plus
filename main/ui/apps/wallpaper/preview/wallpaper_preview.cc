@@ -12,7 +12,6 @@
 #include "assets/lang_wallpaper.h"
 #include "business/reader/reader.h"
 #include "ui/common/runtime/haptic_feedback.h"
-#include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/apps/wallpaper/preview/wallpaper_adjust.h"
 #include "ui/apps/wallpaper/wallpaper_list.h"
 #include "ui/apps/wallpaper/wallpaper_ops.h"
@@ -50,19 +49,14 @@ static void ShowPreviewDecodeFailure(ImageDecodeError error, const StorageError&
 static void ApplyPreviewResult(ScreenUiCompletion* completion) {
     std::unique_ptr<LoadWork> work(static_cast<LoadWork*>(completion));
     auto* msg = work.get();
-    Wallpaper_State().workers.load_busy.store(false);
-    if (!Wallpaper_State().screen_alive || msg->epoch != Wallpaper_State().epoch) {
-        if (Wallpaper_State().screen_alive.load() && !Wallpaper_State().decode_paused.load() &&
-            Wallpaper_State().mode == UiMode::kPreview && Wallpaper_State().preview.raster == nullptr) {
-            ScheduleLoadPreview(Wallpaper_State().preview.idx);
-        }
+    auto& state = Wallpaper_State();
+    state.workers.load_busy.store(false);
+    if (!state.screen_alive || state.decode_paused || state.mode != UiMode::kPreview) {
         return;
     }
-    if (Wallpaper_State().decode_paused.load() || msg->generation != Wallpaper_State().decode_generation.load() ||
-        Wallpaper_State().mode != UiMode::kPreview || msg->index != Wallpaper_State().preview.idx) {
-        if (!Wallpaper_State().decode_paused.load() && Wallpaper_State().mode == UiMode::kPreview &&
-            Wallpaper_State().preview.raster == nullptr) {
-            ScheduleLoadPreview(Wallpaper_State().preview.idx);
+    if (msg->epoch != state.epoch || msg->generation != state.decode_generation || msg->index != state.preview.idx) {
+        if (state.preview.retry_load) {
+            ScheduleLoadPreview(state.preview.idx);
         }
         return;
     }
@@ -76,7 +70,6 @@ static void ApplyPreviewResult(ScreenUiCompletion* completion) {
     Wallpaper_State().preview.raster = msg->img.release();
     try {
         TrimRasterLetterbox(*Wallpaper_State().preview.raster);
-        Wallpaper_State().preview.raster->BindDsc();
         Wallpaper_State().preview.base = new RasterImage(*Wallpaper_State().preview.raster);
     } catch (const std::bad_alloc&) {
         ESP_LOGE(TAG, "preview preparation failed: no memory");
@@ -84,24 +77,7 @@ static void ApplyPreviewResult(ScreenUiCompletion* completion) {
         ShowPreviewDecodeFailure(ImageDecodeError::kNoMemory);
         return;
     }
-    Wallpaper_State().preview.rot_cw = 0;
-    Wallpaper_State().preview.mirror_h = false;
-
-    if (Wallpaper_State().ui.preview_img != nullptr) {
-        lv_image_set_scale(Wallpaper_State().ui.preview_img, LV_SCALE_NONE);
-        lv_image_set_src(Wallpaper_State().ui.preview_img, &Wallpaper_State().preview.raster->dsc);
-        EpdSetContentRole(Wallpaper_State().ui.preview_img, EpdContentRole::WallpaperPreview);
-        lv_obj_set_size(Wallpaper_State().ui.preview_img, Wallpaper_State().preview.raster->width,
-                        Wallpaper_State().preview.raster->height);
-        lv_obj_clear_flag(Wallpaper_State().ui.preview_img, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_center(Wallpaper_State().ui.preview_img);
-        lv_obj_invalidate(Wallpaper_State().ui.preview_img);
-        if (Wallpaper_State().ui.preview_img_host != nullptr) {
-            lv_obj_invalidate(Wallpaper_State().ui.preview_img_host);
-        }
-        ESP_LOGI(TAG, "preview L8 %ux%u", Wallpaper_State().preview.raster->width,
-                 Wallpaper_State().preview.raster->height);
-    }
+    BindPreviewRasterToImg();
     if (Wallpaper_State().ui.preview_status != nullptr) {
         lv_obj_add_flag(Wallpaper_State().ui.preview_status, LV_OBJ_FLAG_HIDDEN);
     }
@@ -124,7 +100,6 @@ static void LoadPreviewTask(void* arg) {
             msg->img.reset();
         } else {
             msg->ok = true;
-            ESP_LOGI(TAG, "preview decoded index=%d size=%ux%u", work->index, msg->img->width, msg->img->height);
         }
     } catch (const std::bad_alloc&) {
         msg->ok = false;
@@ -141,6 +116,7 @@ static void LoadPreviewTask(void* arg) {
 
 void ClearPreviewImage() {
     Wallpaper_State().preview.decode_error = ImageDecodeError::kNone;
+    Wallpaper_State().preview.retry_load = false;
     if (Wallpaper_State().ui.preview_img != nullptr) {
         lv_image_set_src(Wallpaper_State().ui.preview_img, nullptr);
         lv_obj_add_flag(Wallpaper_State().ui.preview_img, LV_OBJ_FLAG_HIDDEN);
@@ -158,7 +134,8 @@ void ClearPreviewImage() {
 }
 
 void ScheduleLoadPreview(int index) {
-    if (Wallpaper_State().decode_paused.load()) {
+    auto& state = Wallpaper_State();
+    if (state.decode_paused || !state.screen_alive || state.mode != UiMode::kPreview) {
         return;
     }
     if (index < 0 || index >= static_cast<int>(Wallpaper_State().list.files.size())) {
@@ -166,10 +143,11 @@ void ScheduleLoadPreview(int index) {
                  static_cast<unsigned>(Wallpaper_State().list.files.size()));
         return;
     }
-    if (Wallpaper_State().workers.load_busy.exchange(true)) {
-        ESP_LOGW(TAG, "preview skip: load busy index=%d", index);
+    if (state.workers.load_busy.exchange(true)) {
+        state.preview.retry_load = true;
         return;
     }
+    state.preview.retry_load = false;
     auto* work = new (std::nothrow) LoadWork{};
     if (work == nullptr) {
         Wallpaper_State().workers.load_busy.store(false);
@@ -185,15 +163,26 @@ void ScheduleLoadPreview(int index) {
     std::snprintf(work->path, sizeof(work->path), "%s", Wallpaper_State().list.files[static_cast<size_t>(index)].path);
     if (!TaskExecutor::Schedule([work] { LoadPreviewTask(work); }, TaskDomain::Image)) {
         delete work;
-        Wallpaper_State().workers.load_busy.store(false);
+        state.workers.load_busy.store(false);
+        ESP_LOGW(TAG, "operation=preview stage=submit result=rejected");
         ShowPreviewDecodeFailure(ImageDecodeError::kFailed, {StorageErrorCode::Rejected, StorageStage::Submit});
     }
+}
+
+void RequestPreviewLoadAfterFrame() {
+    auto& state = Wallpaper_State();
+    if (state.ui.preview_status) {
+        lv_label_set_text(state.ui.preview_status, LangString_WALLPAPER_LOADING);
+        lv_obj_clear_flag(state.ui.preview_status, LV_OBJ_FLAG_HIDDEN);
+    }
+    state.lifecycle.DeferDetails([] { ScheduleLoadPreview(Wallpaper_State().preview.idx); });
 }
 
 void OpenPreview(int index) {
     if (index < 0 || index >= static_cast<int>(Wallpaper_State().list.files.size())) {
         return;
     }
+    CancelWallpaperDirectory();
     CancelThumbFill();
     Wallpaper_State().decode_generation.fetch_add(1);
     Wallpaper_CloseDialog();
@@ -208,15 +197,11 @@ void OpenPreview(int index) {
         const std::string shown = ScreenLayoutTitleTwoLines(raw, Wallpaper_UiFont(), Wallpaper_ContentWidth());
         lv_label_set_text(Wallpaper_State().ui.preview_title, shown.c_str());
     }
-    if (Wallpaper_State().ui.preview_status != nullptr) {
-        lv_label_set_text(Wallpaper_State().ui.preview_status, LangString_WALLPAPER_LOADING);
-        lv_obj_clear_flag(Wallpaper_State().ui.preview_status, LV_OBJ_FLAG_HIDDEN);
-    }
     UpdateEnableButtonUi();
     UpdateDeleteButtonUi();
     UpdateAdjustUi();
-    ScheduleLoadPreview(index);
-    Wallpaper_RevealAfterWhite();
+    RequestPreviewLoadAfterFrame();
+    Wallpaper_RequestPageRefresh();
 }
 
 void ClosePreview() {
@@ -232,7 +217,7 @@ void ClosePreview() {
     ShowMode(UiMode::kList);
     CollectWallpapers();
     RebuildListPage();
-    Wallpaper_RevealAfterWhite();
+    Wallpaper_RequestPageRefresh();
 }
 
 void BuildPreviewBody(lv_obj_t* scr, lv_coord_t status_h) {
@@ -264,8 +249,6 @@ void BuildPreviewBody(lv_obj_t* scr, lv_coord_t status_h) {
     lv_obj_set_style_radius(img_host, 16, 0);
     lv_obj_set_style_clip_corner(img_host, true, 0);
     Wallpaper_DisableScroll(img_host);
-    Wallpaper_State().ui.preview_img_host = img_host;
-
     lv_obj_t* img = lv_image_create(img_host);
     lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);

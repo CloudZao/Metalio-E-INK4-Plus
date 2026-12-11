@@ -4,15 +4,11 @@
 #include <limits>
 #include <new>
 #include <esp_log.h>
-#ifndef EBOOK_EMULATOR
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#endif
 #include "epub_document.h"
-#ifndef EBOOK_EMULATOR
 #include "infra/diagnostics/firmware_memory.h"
-#endif
 
 #include "html_content.h"
 #include "zip_image_decode.h"
@@ -20,12 +16,8 @@
 static constexpr const char* TAG = "EpubDoc";
 
 static size_t EpubAvailableMemory() {
-    #ifdef EBOOK_EMULATOR
-    return std::numeric_limits<size_t>::max();
-    #else
     const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return free > kFirmwarePsramReserveBytes ? free - kFirmwarePsramReserveBytes : 0;
-    #endif
 }
 
 static std::string BytesToString(const std::vector<uint8_t>& bytes) {
@@ -240,9 +232,7 @@ bool EpubDocument::ParseOpf(const std::string& opf_path, bool load_toc) try {
         ESP_LOGE(TAG, "opf size lookup failed error=%d", static_cast<int>(error_));
         return false;
     }
-    #ifndef EBOOK_EMULATOR
     FirmwareMemoryDemand demand(opf_size);
-    #endif
     const size_t available = EpubAvailableMemory();
     if (opf_size >= available) {
         error_ = BookReadError::kNoMemory;
@@ -554,9 +544,7 @@ bool EpubDocument::ParseNavigation(const std::string& href, bool ncx) try {
                 }
             }
         }
-#ifndef EBOOK_EMULATOR
         vTaskDelay(1);
-#endif
     }
     const bool failed = invalid || in_tag || quote || zip_.EntryStreamError() || !stack.empty() || nav_depth != 0;
 
@@ -696,11 +684,9 @@ bool EpubDocument::StreamChapterBlocks(int spine_index, const ContentBlockSink& 
         }
         const size_t got = zip_.EntryStreamRead(bytes, sizeof(bytes));
         total += got;
-#ifndef EBOOK_EMULATOR
         if ((total & 16383) == 0) {
             vTaskDelay(1);
         }
-#endif
         if (total > zip_.EntryStreamUncompSize() || !parser.Feed(bytes, got)) {
             return false;
         }

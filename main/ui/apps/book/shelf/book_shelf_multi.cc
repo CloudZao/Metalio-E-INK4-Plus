@@ -16,7 +16,7 @@
 #include "ui/apps/book/book_screen_priv.h"
 #include "ui/apps/book/book_text_util.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
-#include "ui/apps/book/shelf/book_detail.h"
+#include "ui/apps/book/reader/book_open_worker.h"
 #include "ui/apps/book/shelf/book_shelf_ops.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/widgets/screen_common.h"
@@ -114,7 +114,7 @@ void ExitShelfMultiMode(bool rebuild) {
     st.shelf.shelf_selected.clear();
     RefreshShelfFooterMode();
     if (rebuild) {
-        RequestRenderBookshelfPage();
+        RequestRenderBookLibrary();
     }
 }
 
@@ -124,7 +124,7 @@ void EnterShelfMultiModeSelect(int idx) {
     st.shelf.shelf_selected.clear();
     ToggleShelfItemSelected(idx);
     RefreshShelfFooterMode();
-    RequestRenderBookshelfPage();
+    RequestRenderBookLibrary();
 }
 
 lv_obj_t* FindShelfCell(int index) {
@@ -190,7 +190,7 @@ void PatchShelfRowCheckMark(int index) {
     lv_obj_t* cell = FindShelfCell(index);
     lv_obj_t* check = FindShelfCheckBox(cell);
     if (check == nullptr) {
-        RequestRenderBookshelfPage();
+        RequestRenderBookLibrary();
         return;
     }
     const bool selected = ShelfItemSelected(index);
@@ -321,7 +321,7 @@ void OnBookRowClicked(lv_event_t* e) {
         RequestShelfCheckMarksPaint();
         return;
     }
-    if (lv_async_call(OpenDetailAsync, reinterpret_cast<void*>(static_cast<intptr_t>(index))) != LV_RESULT_OK) {
+    if (lv_async_call(OpenShelfBookAsync, reinterpret_cast<void*>(static_cast<intptr_t>(index))) != LV_RESULT_OK) {
         ESP_LOGW(TAG, "operation=navigate stage=enqueue result=full");
         ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
     }

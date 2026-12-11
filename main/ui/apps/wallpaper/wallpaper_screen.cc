@@ -5,7 +5,6 @@
 #include <esp_log.h>
 #include <lvgl.h>
 #include "sysmgmt/tasks/task_executor.h"
-#include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "boards/common/storage/sd_access.h"
 #include "assets/lang_config.h"
@@ -23,8 +22,6 @@
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
-
-static UiPageLifecycle s_page;
 
 static bool s_return_to_reading = false;  // 阅读设置入口的退出目标
 static bool s_return_requested = false;   // 保存完成后执行已请求的返回
@@ -78,22 +75,24 @@ WallpaperUiState& Wallpaper_State() {
     return s_ui_state;
 }
 
-void AsyncCloseWallpaperDialog(void* /*user_data*/) {
-    Wallpaper_CloseDialog();
-}
-
 void AsyncExitAdjustMode(void* /*user_data*/) {
     ExitAdjustMode(true);
 }
 
 void AsyncClosePreview(void* /*user_data*/) {
-    ESP_LOGI(TAG, "async ClosePreview begin");
     ClosePreview();
-    ESP_LOGI(TAG, "async ClosePreview done");
 }
 
 void ShowMode(UiMode mode) {
-    Wallpaper_State().mode = mode;
+    auto& state = Wallpaper_State();
+    if (state.mode != mode) {
+        state.lifecycle.CancelDetails();
+        if (mode == UiMode::kPreview) {
+            ScreenPaintCoalesceReset(&state.wallpaper_paint);
+            state.list.screen_change = false;
+        }
+        state.mode = mode;
+    }
     if (Wallpaper_State().ui.list_body != nullptr) {
         if (mode == UiMode::kList) {
             lv_obj_clear_flag(Wallpaper_State().ui.list_body, LV_OBJ_FLAG_HIDDEN);
@@ -165,10 +164,6 @@ bool Wallpaper_OnVkKeyLongPress(const char* key) {
     return VkPageRepeatTryStart(key, WallpaperPageRepeatStep);
 }
 
-bool Wallpaper_OnVkKeyPressUp(const char* key) {
-    return VkPageRepeatOnPressUp(key);
-}
-
 bool Wallpaper_OnVkKey(const char* key) {
     if (key == nullptr) {
         return false;
@@ -188,7 +183,6 @@ bool Wallpaper_OnVkKey(const char* key) {
         }
         // 详情页：vk_home / vk_prev 均回网格（不直接回系统首页）
         if (std::strcmp(key, "vk_prev") == 0 || std::strcmp(key, "vk_home") == 0) {
-            ESP_LOGI(TAG, "%s preview -> queue ClosePreview", key);
             ScreenLvAsync(AsyncClosePreview);
             return true;
         }
@@ -200,7 +194,6 @@ bool Wallpaper_OnVkKey(const char* key) {
     if (std::strcmp(key, "vk_prev") == 0) {
         if (Wallpaper_State().list.list_page > 0) {
             --Wallpaper_State().list.list_page;
-            ESP_LOGI(TAG, "vk_prev list -> page %d queue rebuild", Wallpaper_State().list.list_page + 1);
             RequestWallpaperListRebuild(true);
             return true;
         }
@@ -212,10 +205,7 @@ bool Wallpaper_OnVkKey(const char* key) {
     if (std::strcmp(key, "vk_next") == 0) {
         if (Wallpaper_State().list.list_page + 1 < Wallpaper_ListPageCount()) {
             ++Wallpaper_State().list.list_page;
-            ESP_LOGI(TAG, "vk_next list -> page %d queue rebuild", Wallpaper_State().list.list_page + 1);
             RequestWallpaperListRebuild(true);
-        } else {
-            ESP_LOGI(TAG, "vk_next list already last page=%d", Wallpaper_State().list.list_page + 1);
         }
         return true;
     }
@@ -277,6 +267,7 @@ lv_obj_t* WallpaperScreen::Create() {
     Wallpaper_State().ui = {};
     Wallpaper_State().mode = UiMode::kList;
     Wallpaper_State().list.list_page = 0;
+    Wallpaper_State().list.screen_change = false;
     Wallpaper_State().preview.idx = -1;
     Wallpaper_State().list.multi = false;
     Wallpaper_State().preview.adjust_open = false;
@@ -342,6 +333,12 @@ lv_obj_t* WallpaperScreen::Create() {
     BuildListBody(scr, status.height);
     BuildPreviewBody(scr, status.height);
     BuildFooter(scr);
+    Wallpaper_State().lifecycle.Bind(scr, {PollPendingWork, [](UiPagePowerEvent event) {
+        if (event == UiPagePowerEvent::PauseImages || event == UiPagePowerEvent::ResumeImages ||
+            event == UiPagePowerEvent::FinishResume) {
+            WallpaperScreen::SetDecodePaused(event == UiPagePowerEvent::PauseImages);
+        }
+    }, nullptr, 100});
 
     Wallpaper_State().decode_paused.store(false);
     Wallpaper_State().screen_alive = true;
@@ -361,14 +358,7 @@ lv_obj_t* WallpaperScreen::Create() {
 
     VkKey_AttachScreen(scr, kScreenId,
                        VkKeyScreenDesc{WallpaperScreen::Create, Wallpaper_OnVkKey, nullptr, nullptr, nullptr, nullptr,
-                                       Wallpaper_OnVkKeyLongPress, Wallpaper_OnVkKeyPressUp, nullptr, nullptr,
-                                       Wallpaper_OnPageKey});
-    s_page.Bind(scr, {PollPendingWork, [](UiPagePowerEvent event) {
-        if (event == UiPagePowerEvent::PauseImages || event == UiPagePowerEvent::ResumeImages ||
-            event == UiPagePowerEvent::FinishResume) {
-            WallpaperScreen::SetDecodePaused(event == UiPagePowerEvent::PauseImages);
-        }
-    }, nullptr, 100});
+                                       Wallpaper_OnVkKeyLongPress, nullptr, Wallpaper_OnPageKey});
     return scr;
 }
 
@@ -421,8 +411,9 @@ void WallpaperScreen::PollPendingWork() {
             CollectWallpapers();
             RebuildListPage();
         } else {
+            state.decode_generation.fetch_add(1);
             ClearPreviewImage();
-            ScheduleLoadPreview(state.preview.idx);
+            RequestPreviewLoadAfterFrame();
             UpdateEnableButtonUi();
             UpdateDeleteButtonUi();
         }

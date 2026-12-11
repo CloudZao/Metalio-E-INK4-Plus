@@ -85,6 +85,9 @@ public:
     // 回调中的 detail 为可选原因说明，可能为空；不得未经检查直接记录上游响应。
     using UartEthModemEventCallback = std::function<void(UartEthModemEvent event, const std::string& detail)>;
 
+    // 在模组主任务中调用，回调不得阻塞或发送 AT 命令；内容可能包含号码，不得直接记录。
+    using UrcCallback = std::function<void(const std::string& urc)>;
+
     /** @brief 使用板级配置创建模组管理对象，尚不启动通信 */
     explicit UartEthModem(const Config& config);
 
@@ -132,6 +135,9 @@ public:
 
     /** @brief 设置网络状态回调，接收初始化后的连接变化与错误原因 */
     void SetNetworkEventCallback(UartEthModemEventCallback callback);
+
+    /** @brief 设置来电振铃、来电号码和呼叫结束通知的回调，须在 Start 前调用 */
+    void SetUrcCallback(UrcCallback callback);
 
     /** @brief 查询模组设备标识 */
     std::string GetImei();
@@ -376,6 +382,7 @@ private:
 
     // Callback
     UartEthModemEventCallback network_event_callback_;
+    UrcCallback urc_callback_;
 
     // iot_eth related
     iot_eth_driver_t driver_{};

@@ -10,7 +10,7 @@ This directory owns built-in firmware resource generation/compression, not app-p
 - `generate_quick_control_icons.py`: quick-control icon data, invoked by the same CMake file.
 - `compress_binary.py`: length-prefixed zlib data used for built-in shutdown images. Source and output are positional arguments.
 - `compress_lvgl_font.py`: native LVGL `fmt_txt` bitmap compression, used by firmware font builds and imported by the pixel-font generator.
-- `gen_lang.py`: exports compile-time text from `main/assets/lang_home.cc` for firmware and the reading emulator. Firmware runtime language tables compile that source directly.
+- `gen_lang.py`: exports compile-time text from `main/assets/lang_home.cc` for firmware. Firmware runtime language tables compile that source directly.
 - `pack_ap_fileman.py`: reads both web translations from the same catalog, replaces HTML resource identifiers with language-table references and compresses the results. HTML, catalog and output paths are supplied by the build.
 - `attach_upgrade_resources.py`: post-build resource attachment invoked by root CMake. It changes the selected output image, not original pictures.
 

@@ -40,6 +40,7 @@ protected:
     std::atomic<bool> network_ready_{false};
     std::atomic<bool> network_busy_{false};
     std::atomic<bool> recover_busy_{false};
+    std::atomic<void (*)(const std::string&)> voice_urc_callback_{nullptr}; // 来电通知，不持有捕获状态
 
     virtual std::string GetBoardJson() override;
 
@@ -117,6 +118,12 @@ public:
      */
     esp_err_t SendAtCommand(const std::string& cmd, std::string& response, uint32_t timeout_ms = 5000,
                             bool bypass_init_check = false);
+
+    /**
+     * @brief 设置来电振铃、来电号码和呼叫结束通知的回调，对已运行和之后重建的模组均生效
+     * @note 回调在模组主任务中执行，不得阻塞或发送 AT 命令。
+     */
+    void SetVoiceUrcCallback(void (*callback)(const std::string&));
 
     /** @brief 发送 AT 命令并收集后续通知，直到完成标记出现、超时或底层失败 */
     esp_err_t SendAtCommandCollectUntil(const std::string& cmd, std::string& response, uint32_t timeout_ms,

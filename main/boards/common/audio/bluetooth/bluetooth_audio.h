@@ -86,17 +86,6 @@ bool BluetoothAudio_GetVersion(char* version, size_t capacity);
 esp_err_t BluetoothAudio_SetPa(bool on);
 
 /**
- * @brief 输入采样率 Hz
- */
-int BluetoothAudio_InputRate();
-
-/**
- * @brief 读取音频输入 PCM，声道布局由板级 codec 决定
- * @return 实际采样点数；超时/失败 ≤0
- */
-int BluetoothAudio_ReadMic(int16_t* dest, int samples);
-
-/**
  * @brief 写喇叭 PCM（单声道 int16）；内部开 PA
  * @return 写入采样点数；失败 ≤0
  */

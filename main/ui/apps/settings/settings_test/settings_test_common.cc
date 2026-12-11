@@ -108,14 +108,6 @@ DualNetworkBoard* SettingsTest_GetDualBoard() {
     return dynamic_cast<DualNetworkBoard*>(&Board::GetInstance());
 }
 
-Nt26Board* SettingsTest_GetNt26Board() {
-    auto& board = Board::GetInstance();
-    if (auto* dual = dynamic_cast<DualNetworkBoard*>(&board)) {
-        return dynamic_cast<Nt26Board*>(&dual->GetCurrentBoard());
-    }
-    return dynamic_cast<Nt26Board*>(&board);
-}
-
 bool SettingsTest_IsCellNetwork() {
     if (auto* dual = SettingsTest_GetDualBoard()) {
         return dual->GetNetworkType() == NetworkType::CELLULAR;

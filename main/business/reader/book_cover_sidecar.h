@@ -22,14 +22,6 @@ bool SaveBookCoverSidecarFromL8(const char* book_path, const RasterImage& l8);
 /** @brief 删除封面缓存；路径无效或无文件时直接返回。 */
 void DeleteBookCoverSidecar(const char* book_path);
 
-/** @brief 仅旁路且尺寸足够；不打开文档 */
-bool BookCoverLoader_TryLoadBookDetailSidecar(const BookInfo& info, int max_w, int max_h, RasterImage& out);
-
-/**
- * @brief 有旁路即读出缩放到槽（可不盖满）；用于详情先出图再后台升级
- */
-bool BookCoverLoader_TryLoadBookSidecarPreview(const BookInfo& info, int max_w, int max_h, RasterImage& out);
-
 /** @brief 旁路优先，失败再读内嵌封面并回写；可协作取消，须在工作任务中调用。 */
 bool BookCoverLoader_LoadBookDetailCover(BookInfo& info, int max_w, int max_h, RasterImage& out,
                                         const std::atomic<bool>* abort = nullptr);

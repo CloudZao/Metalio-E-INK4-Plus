@@ -5,7 +5,6 @@
 enum class EpdContentRole {
     Monochrome,          // 二值内容
     FastMonochrome,      // 整个子树使用快速二值显示
-    Shelf,               // 随界面主题转换的书架底座灰阶
     Cover,               // 书籍封面
     Illustration,        // 阅读插图
     WallpaperThumbnail,  // 壁纸缩略图

@@ -25,30 +25,21 @@
 #include "business/reader/list_thumbnail_cache.h"
 #include "business/reader/reader.h"
 #include "ui/apps/book/book_font_runtime.h"
+#include "ui/apps/book/book_nav.h"
 #include "ui/apps/book/book_screen_priv.h"
 #include "ui/apps/book/book_text_util.h"
 #include "business/reader/book_cover_sidecar.h"
 #include "ui/apps/book/cover/book_cover_style.h"
 #include "ui/apps/book/reader/book_reader_body.h"
 #include "business/reader/book_reader_prefs.h"
-#include "ui/apps/book/shelf/book_detail.h"
+#include "ui/apps/book/shelf/book_home.h"
 #include "ui/apps/book/shelf/book_shelf_ops.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
-struct DetailCoverWork : ScreenUiCompletion {
-    uint32_t token = 0;
-    BookInfo info;
-    RasterImage cover;
-    int max_w = 0, max_h = 0;
-    std::atomic<bool> abort{false};  // 在途工作独立持有，不由后续请求重置
-    TaskHandle_t waiter = nullptr;  // 结果回收后才允许处理下一张封面
-};
-
-struct ListCoverDoneMsg : ScreenUiCompletion {
-    uint32_t token = 0;             // 请求代次，用于丢弃离页或翻页后的结果
+struct ListCoverDoneMsg {
     size_t target = 0;              // UI 目标表索引，后台不持有控件或像素槽指针。
-    TaskHandle_t waiter = nullptr;  // UI 消费后通知仍存活的唯一 worker。
     RasterImage cover;              // UI 接管的封面像素
     BookInfo info;                  // 后台获取的文件属性，随同代次校验后应用
     bool metadata_ready = false;    // stat 成功后才覆盖现有属性
@@ -62,17 +53,19 @@ struct ListCoverItem {
     size_t target = 0;  // 同一代次中的 UI 目标下标
 };
 
-struct ListCoverFillWork {
+struct ListCoverFillWork : ScreenUiCompletion {
     uint32_t token = 0;                // 请求代次，用于丢弃离页或翻页后的结果
     bool load_metadata = false;        // 书架名称页在首帧后补全文件属性
     bool load_progress = false;        // 在 UI 线程快照偏好
+    bool refresh_progress = false; // 阅读首页主动更新最近阅读进度，避免整页重建
     std::vector<ListCoverItem> items;  // 当前页可见项，按显示顺序补全
+    std::vector<ListCoverDoneMsg> results; // 仅保留当前可见页，整体交给 UI，避免逐图起波
+    TaskHandle_t waiter = nullptr; // 一页结果经 UI 接收后才处理下一批，限制在途像素
 };
 
 struct ListCoverTarget {
     lv_obj_t* host = nullptr;                  // 仅 UI 访问，DELETE 时清空。
     RasterImage* slot = nullptr;               // 非拥有，须与 host 生命周期一致。
-    BookFormat format = BookFormat::kUnknown;  // 对应占位封面的格式标签
 };
 
 static std::mutex s_list_work_mutex;
@@ -80,11 +73,6 @@ static ListCoverFillWork* s_list_posted = nullptr;
 static TaskHandle_t s_list_task = nullptr;
 static uint32_t s_list_targets_token = 0;
 static std::vector<ListCoverTarget> s_list_targets;
-static std::mutex s_detail_work_mutex;
-static std::unique_ptr<DetailCoverWork> s_detail_posted;
-static DetailCoverWork* s_detail_active = nullptr;
-static TaskHandle_t s_detail_task = nullptr;
-
 static void ListCoverHostDeleted(lv_event_t* event) {
     auto* host = static_cast<lv_obj_t*>(lv_event_get_target(event));
     for (auto& target : s_list_targets) {
@@ -95,24 +83,19 @@ static void ListCoverHostDeleted(lv_event_t* event) {
     }
 }
 
-static void ApplyListCoverImage(lv_obj_t* host, RasterImage& cover, BookFormat format) {
+static void ApplyListCoverImage(lv_obj_t* host, RasterImage& cover) {
     if (host == nullptr || !lv_obj_is_valid(host) || cover.empty()) {
         return;
     }
     cover.BindDsc();
-    lv_obj_t* img = nullptr;
-    for (uint32_t i = 0; i < lv_obj_get_child_count(host); ++i) {
-        auto* child = lv_obj_get_child(host, i);
-        if (lv_obj_check_type(child, &lv_image_class)) {
-            img = child;
-        } else if (lv_obj_check_type(child, &lv_label_class) &&
-                   std::strcmp(lv_label_get_text(child), FormatLabel(format)) == 0) {
-            lv_obj_add_flag(child, LV_OBJ_FLAG_HIDDEN);
-        }
+    auto* img = lv_obj_get_child_by_type(host, 0, &lv_image_class);
+    if (auto* placeholder = lv_obj_get_child_by_type(host, 0, &lv_label_class)) {
+        lv_obj_add_flag(placeholder, LV_OBJ_FLAG_HIDDEN);
     }
     if (img == nullptr) {
         img = lv_image_create(host);
     }
+    StyleBookCoverFrame(host, true);
     lv_image_set_src(img, &cover.dsc);
     EpdSetContentRole(img, EpdContentRole::Cover);
     lv_obj_move_to_index(img, 0);
@@ -121,27 +104,40 @@ static void ApplyListCoverImage(lv_obj_t* host, RasterImage& cover, BookFormat f
     lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
 }
 
-static void AsyncListCoverDone(void* user_data) {
-    std::unique_ptr<ListCoverDoneMsg> msg(static_cast<ListCoverDoneMsg*>(user_data));
+static void ApplyListCoverBatch(ScreenUiCompletion* completion) {
+    std::unique_ptr<ListCoverFillWork> work(static_cast<ListCoverFillWork*>(completion));
     struct NotifyWorker {
         TaskHandle_t waiter;
         ~NotifyWorker() { xTaskNotifyGive(waiter); }
-    } notify{msg->waiter};
-    auto& st = Book_State();
-    if (msg->token == st.shelf.list_cover_token.load() && msg->token == s_list_targets_token &&
-        msg->target < s_list_targets.size()) {
-        auto& target = s_list_targets[msg->target];
-        if (target.host != nullptr && lv_obj_is_valid(target.host)) {
-            if (msg->metadata_ready) {
-                ApplyShelfEntryMetadata(msg->info, target.host, msg->progress_ready);
-            }
-            if (target.slot && !msg->cover.empty()) {
-                *target.slot = std::move(msg->cover);
-                ApplyListCoverImage(target.host, *target.slot, target.format);
-            }
+    } notify{work->waiter};
+    if (work->token != Book_State().shelf.list_cover_token.load() || work->token != s_list_targets_token) {
+        return;
+    }
+    bool changed = false;
+    for (auto& result : work->results) {
+        if (result.target >= s_list_targets.size()) {
+            continue;
+        }
+        auto& target = s_list_targets[result.target];
+        if (!target.host) {
+            continue;
+        }
+        if (work->load_metadata && result.metadata_ready) {
+            ApplyShelfEntryMetadata(result.info, target.host, result.progress_ready);
+            changed = true;
+        }
+        if (target.slot && !result.cover.empty()) {
+            *target.slot = std::move(result.cover);
+            ApplyListCoverImage(target.host, *target.slot);
+            changed = true;
         }
     }
-
+    if (work->refresh_progress) {
+        changed |= RefreshReadingHomeProgress();
+    }
+    if (changed) {
+        UiPageLifecycle::MarkDetails(lv_screen_active());
+    }
 }
 
 static void RunListCoverWork(ListCoverFillWork* work) {
@@ -150,11 +146,8 @@ static void RunListCoverWork(ListCoverFillWork* work) {
         if (work->token != st.shelf.list_cover_token.load()) {
             break;
         }
-        auto done = std::unique_ptr<ListCoverDoneMsg>(new (std::nothrow) ListCoverDoneMsg{});
-        if (!done) {
-            ESP_LOGW(TAG, "visible entry result allocation failed; keep placeholders");
-            break;
-        }
+        ListCoverDoneMsg result;
+        auto* done = &result;
         try {
             SdAccessTransaction access;
             if (!access || SdAccessIsQuiescing()) {
@@ -174,7 +167,7 @@ static void RunListCoverWork(ListCoverFillWork* work) {
             }
             if (done->metadata_ready && work->load_progress) {
                 BookSession::ProgressPeek progress;
-                if (!BookProgressCacheTryGet(item.info.path.c_str(), progress)) {
+                if (work->refresh_progress || !BookProgressCacheTryGet(item.info.path.c_str(), progress)) {
                     progress = BookSession::PeekProgress(item.info.path.c_str());
                     BookProgressCacheUpsert(item.info.path.c_str(), progress);
                 }
@@ -203,12 +196,8 @@ static void RunListCoverWork(ListCoverFillWork* work) {
         if (!done->metadata_ready && done->cover.empty()) {
             continue;
         }
-        done->token = work->token;
         done->target = item.target;
-        done->waiter = xTaskGetCurrentTaskHandle();
-        done->apply = [](ScreenUiCompletion* completion) { AsyncListCoverDone(completion); };
-        ScreenCompleteWork(done.release());
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        work->results.push_back(std::move(result));
     }
 }
 
@@ -231,169 +220,11 @@ static void ListCoverFillWorker(void*) {
             PowerCpuWorkHold cpu_work;
             RunListCoverWork(work.get());
         }
-    }
-}
-
-void FillDetailCoverPlaceholder(lv_obj_t* host, BookFormat format) {
-    auto& st = Book_State();
-    if (host == nullptr) {
-        return;
-    }
-    lv_obj_clean(host);
-    lv_obj_t* ph = lv_obj_create(host);
-    lv_obj_remove_style_all(ph);
-    lv_obj_set_size(ph, st.detail.detail_cover_fw, st.detail.detail_cover_fh);
-    lv_obj_set_style_pad_all(ph, kCoverFrameBorder, 0);
-    lv_obj_set_style_bg_color(ph, UiColorSurface(0xF0F0F0), 0);
-    lv_obj_set_style_bg_opa(ph, LV_OPA_COVER, 0);
-    StyleBookCoverFrame(ph);
-    lv_obj_t* ph_lbl = lv_label_create(ph);
-    lv_label_set_text(ph_lbl, FormatLabel(format));
-    lv_obj_set_style_text_font(ph_lbl, Book_ListFont(), 0);
-    lv_obj_center(ph_lbl);
-    Book_DisableScroll(ph);
-}
-
-void ApplyDetailCoverImage() {
-    auto& st = Book_State();
-    if (st.detail.detail_cover_host == nullptr || !lv_obj_is_valid(st.detail.detail_cover_host) ||
-        st.detail.detail_cover.empty()) {
-        return;
-    }
-    st.detail.detail_cover.BindDsc();
-    lv_obj_clean(st.detail.detail_cover_host);
-    lv_obj_t* frame = lv_obj_create(st.detail.detail_cover_host);
-    lv_obj_remove_style_all(frame);
-    lv_obj_set_size(frame, st.detail.detail_cover_fw, st.detail.detail_cover_fh);
-    lv_obj_set_style_pad_all(frame, kCoverFrameBorder, 0);
-    lv_obj_set_style_bg_color(frame, UiColorSurface(0xF0F0F0), 0);
-    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
-    StyleBookCoverFrame(frame);
-    lv_obj_clear_flag(frame, LV_OBJ_FLAG_CLICKABLE);
-    Book_DisableScroll(frame);
-    lv_obj_t* img = lv_image_create(frame);
-    lv_image_set_src(img, &st.detail.detail_cover.dsc);
-    EpdSetContentRole(img, EpdContentRole::Cover);
-    lv_obj_center(img);
-    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
-}
-
-void UpdateDetailMetaLabels(const BookInfo& shown) {
-    auto& st = Book_State();
-    if (st.detail.detail_title_lbl != nullptr && lv_obj_is_valid(st.detail.detail_title_lbl)) {
-        lv_label_set_text(st.detail.detail_title_lbl, shown.title.c_str());
-    }
-    if (st.detail.detail_meta_lbl != nullptr && lv_obj_is_valid(st.detail.detail_meta_lbl)) {
-        // 详情页 meta 槽改为作者行；无作者显示「未知」，保持单行槽高度
-        lv_label_set_text(st.detail.detail_meta_lbl,
-                          shown.author.empty() ? LangString_COMMON_UNKNOWN : shown.author.c_str());
-    }
-}
-
-static void ApplyDetailCover(ScreenUiCompletion* completion) {
-    std::unique_ptr<DetailCoverWork> result(static_cast<DetailCoverWork*>(completion));
-    struct NotifyWorker {
-        TaskHandle_t waiter;
-        ~NotifyWorker() { xTaskNotifyGive(waiter); }
-    } notify{result->waiter};
-    auto& state = Book_State();
-    if (result->token != state.detail.detail_cover_token.load() || !state.detail.detail_scr ||
-        !state.detail.detail_cover_host || !lv_obj_is_valid(state.detail.detail_cover_host)) {
-        return;
-    }
-    if (state.shelf.selected >= 0 && state.shelf.selected < int(state.shelf.books.size()) &&
-        state.shelf.books[state.shelf.selected].path == result->info.path) {
-        auto& info = state.shelf.books[state.shelf.selected];
-        if (!result->info.title.empty()) {
-            info.title = std::move(result->info.title);
-        }
-        info.author = std::move(result->info.author);
-        UpdateDetailMetaLabels(info);
-    }
-    if (!result->cover.empty()) {
-        state.detail.detail_cover = std::move(result->cover);
-        ApplyDetailCoverImage();
-    }
-}
-
-static void DetailCoverWorker(void*) {
-    for (;;) {
-        std::unique_ptr<DetailCoverWork> work;
-        {
-            std::lock_guard<std::mutex> lock(s_detail_work_mutex);
-            work = std::move(s_detail_posted);
-            s_detail_active = work.get();
-            if (!work) {
-                s_detail_task = nullptr;
-            }
-        }
-        if (!work) {
-            break;
-        }
-        try {
-            PowerCpuWorkHold cpu_work;
-            BookCoverLoader_LoadBookDetailCover(work->info, work->max_w, work->max_h, work->cover, &work->abort);
-        } catch (const std::bad_alloc&) {
-            work->cover.Reset();
-            ESP_LOGW(TAG, "operation=detail_cover stage=execute result=no_memory");
-        }
-        {
-            std::lock_guard<std::mutex> lock(s_detail_work_mutex);
-            s_detail_active = nullptr;
-        }
-        if (work->abort.load()) {
-            continue;
-        }
+        work->apply = ApplyListCoverBatch;
         work->waiter = xTaskGetCurrentTaskHandle();
         ScreenCompleteWork(work.release());
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
-    vTaskDeleteWithCaps(nullptr);
-}
-
-void CancelDetailCoverWorker() {
-    Book_State().detail.detail_cover_token.fetch_add(1);
-    std::unique_ptr<DetailCoverWork> discarded;
-    {
-        std::lock_guard<std::mutex> lock(s_detail_work_mutex);
-        if (s_detail_active) {
-            s_detail_active->abort.store(true);
-        }
-        discarded = std::move(s_detail_posted);
-    }
-}
-
-void StartDetailCoverWorker(int book_index) try {
-    auto& state = Book_State();
-    if (book_index < 0 || book_index >= int(state.shelf.books.size())) {
-        return;
-    }
-    CancelDetailCoverWorker();
-    auto work = std::make_unique<DetailCoverWork>();
-    work->token = state.detail.detail_cover_token.load();
-    work->apply = ApplyDetailCover;
-    work->info = state.shelf.books[book_index];
-    state.detail.detail_format = work->info.format;
-    work->max_w = CoverFrameInner(state.detail.detail_cover_fw);
-    work->max_h = CoverFrameInner(state.detail.detail_cover_fh);
-    bool failed = false;
-    {
-        std::lock_guard<std::mutex> lock(s_detail_work_mutex);
-        s_detail_posted = std::move(work);
-        if (s_detail_task == nullptr &&
-            FirmwareCreateTask(DetailCoverWorker, "book_cover", kDetailCoverWorkerStack, nullptr,
-                               tskIDLE_PRIORITY + 2, &s_detail_task, 0,
-                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-            s_detail_task = nullptr;
-            work = std::move(s_detail_posted);
-            failed = true;
-        }
-    }
-    if (failed) {
-        ESP_LOGW(TAG, "operation=detail_cover stage=create_task result=unavailable");
-    }
-} catch (const std::bad_alloc&) {
-    ESP_LOGW(TAG, "operation=detail_cover stage=submit result=no_memory");
 }
 
 void EnqueueListCoverFill(const BookInfo& info, int max_w, int max_h, lv_obj_t* host, RasterImage* slot) try {
@@ -432,6 +263,9 @@ void ScheduleListCoverFill() {
     work->load_metadata = st.shelf.back_root == BookUiState::NavRoot::kShelf && st.shelf.list_scr &&
                           lv_screen_active() == st.shelf.list_scr;
     work->load_progress = work->load_metadata && BookReaderPrefsShowShelfProgress() != 0;
+    work->refresh_progress = st.shelf.back_root == BookUiState::NavRoot::kHome && st.shelf.list_scr &&
+                             lv_screen_active() == st.shelf.list_scr;
+    work->load_progress |= work->refresh_progress;
     std::unique_ptr<ListCoverFillWork> replaced;
     bool start_failed = false;
     try {
@@ -443,7 +277,7 @@ void ScheduleListCoverFill() {
                 ++target;
             }
             if (target == s_list_targets.size()) {
-                s_list_targets.push_back({pending.host, pending.slot, pending.info.format});
+                s_list_targets.push_back({pending.host, pending.slot});
                 lv_obj_add_event_cb(pending.host, ListCoverHostDeleted, LV_EVENT_DELETE, nullptr);
             }
             work->items.push_back({pending.info, pending.max_w, pending.max_h, target});
@@ -461,6 +295,7 @@ void ScheduleListCoverFill() {
                     }
                 }
             }
+            work->results.reserve(work->items.size());
             replaced.reset(s_list_posted);
             s_list_posted = work.release();
             st.shelf.list_cover_pending.clear();

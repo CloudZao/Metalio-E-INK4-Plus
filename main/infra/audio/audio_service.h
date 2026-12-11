@@ -62,13 +62,6 @@ struct AudioTask {
     std::vector<int16_t> pcm;         // 待处理的 PCM 采样。
 };
 
-struct DebugStatistics {
-    uint32_t input_count = 0;     // 已完成的输入读取次数
-    uint32_t decode_count = 0;    // 已处理的解码包数
-    uint32_t encode_count = 0;    // 已完成的编码包数
-    uint32_t playback_count = 0;  // 已提交的播放块数
-};
-
 class AudioService {
 public:
     /** @brief 创建音频服务，工作资源由 Initialize 分配 */
@@ -85,9 +78,6 @@ public:
 
     /** @brief 停止采集和工作任务，等待队列处理退出后释放硬件资源 */
     void Stop();
-
-    /** @brief 查询编解码、播放与测试队列是否均已排空 */
-    bool IsIdle();
 
     /** @brief 查询音频工作任务是否已启动 */
     bool IsStarted() const {
@@ -161,7 +151,6 @@ private:
     OpusResampler input_resampler_;
     OpusResampler reference_resampler_;
     OpusResampler output_resampler_;
-    DebugStatistics debug_statistics_;
     uint32_t rejected_decode_packets_ = 0;           // 解码入队参数错误的限频计数，由队列锁保护
     uint32_t decode_queue_allocation_failures_ = 0;  // 解码入队内存不足的限频计数，由队列锁保护
 

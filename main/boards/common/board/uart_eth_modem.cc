@@ -439,6 +439,10 @@ void UartEthModem::SetNetworkEventCallback(UartEthModemEventCallback callback) {
     network_event_callback_ = std::move(callback);
 }
 
+void UartEthModem::SetUrcCallback(UrcCallback callback) {
+    urc_callback_ = std::move(callback);
+}
+
 std::string UartEthModem::GetImei() {
     if (imei_.empty()) {
         std::string resp;
@@ -1465,6 +1469,12 @@ void UartEthModem::HandleEthFrame(uint8_t* data, size_t length) {
 void UartEthModem::HandleAtResponse(const char* data, size_t length) {
     std::string response(data, length);
 
+    // 通话通知可能夹在其他命令的应答中，须在应答收集前转交
+    if (urc_callback_ && (response.find("RING") != std::string::npos || response.find("+CLIP:") != std::string::npos ||
+                          response.find("NO CARRIER") != std::string::npos)) {
+        urc_callback_(response);
+    }
+
     // Parse URC or response
     ParseAtResponse(response);
 
@@ -1664,6 +1674,10 @@ esp_err_t UartEthModem::RunNormalModeInitSequence() {
 
     // Enable CEREG URC
     SendAt("AT+CEREG=2", resp);
+    // 来电时随 RING 上报号码；不支持时仅缺少号码，不影响联网
+    if (SendAt("AT+CLIP=1", resp) != ESP_OK) {
+        ESP_LOGW(kTag, "operation=init stage=clip result=unsupported");
+    }
     if (!WaitForRegistration(60000)) {
         if (cell_info_.stat == 3) {
             ESP_LOGE(kTag, "Registration denied");

@@ -1,10 +1,5 @@
 #pragma once
 
-extern const char* LangString_SETTINGS_TEST_CAMERA_OK;
-extern const char* LangString_SETTINGS_TEST_CAMERA_TIMEOUT;
-extern const char* LangString_SETTINGS_TEST_CAMERA_USB_IRQ;
-extern const char* LangString_SETTINGS_TEST_CAMERA_USB_BUSY;
-extern const char* LangString_SETTINGS_TEST_CAMERA_FAIL;
 extern const char* LangString_SETTINGS_STORAGE_USB_CAMERA_RESTART;
 extern const char* LangString_TOUCH_MISSING_HINT;
 extern const char* LangString_YUNXIN_BINDING_OPEN_AI;
@@ -31,7 +26,6 @@ extern const char* LangString_SETTINGS_TEST_MARGIN;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_TITLE;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_SET_OK;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_RESET_OK;
-extern const char* LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_SET_DEFAULT;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_RESET;
 extern const char* LangString_SETTINGS_SCREEN_MARGIN_VALUE_FMT;
@@ -78,7 +72,6 @@ extern const char* LangString_CLOUD_USB_WAY;
 extern const char* LangString_CLOUD_WIFI_FAIL;
 extern const char* LangString_CLOUD_CELLULAR_NEED_WIFI;
 extern const char* LangString_DEVICE_ACTIVATE_FIRST;
-extern const char* LangString_XIAOZHI_ACTIVATE_FIRST;
 extern const char* LangString_STORAGE_IO_ERROR;
 extern const char* LangString_AUDIO_SERVICE_NOT_READY;
 extern const char* LangString_AUDIO_CALLBACK_UNAVAILABLE;

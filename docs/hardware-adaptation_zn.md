@@ -281,7 +281,7 @@ Flash操作通过 `FlashAccessGuard` 统一按缓存门闩、共享总线、SDK�
 
 SD接纳层只管理访问与介质生命周期。启动入口登记同步缓存释放回调；书库版本及缩略图缓存检查挂载代次，USB交还介质后不复用旧内容。缓存释放回调在存储锁外执行，不得递归请求介质切换。
 
-`infra/image/raster_image.h` 定义共享L8图像值，复制和移动后重新绑定像素描述符。通用尺寸探测、等比缩放尺寸计算和灰度压暗分别由同目录的 `image_geometry.*`、`image_tone.*` 维护，固件和桌面模拟器共享实现。硬件采集只处理硬件会话；预览尺寸、解码和界面结果交付由 `ui/camera` 组织。
+`infra/image/raster_image.h` 定义共享L8图像值，复制和移动后重新绑定像素描述符。通用尺寸探测、等比缩放尺寸计算和灰度压暗分别由同目录的 `image_geometry.*`、`image_tone.h` 维护。硬件采集只处理硬件会话；预览尺寸、解码和界面结果交付由 `ui/camera` 组织。
 
 通用解码入口、流式 JPEG/PNG 和透明叠加分别位于 `infra/image/image_decode.*`、`image_stream.*`、`image_overlay.cc`，渐进式 JPEG 位于 `infra/image/jpeg/`。这些实现只接收图像数据、文件或借用读取回调，不依赖阅读类型及 ZIP 业务对象。`business/reader/zip_image_decode.*` 负责条目的打开、重开、关闭及取消交接，并保留原有受限缓冲回退。文件替换写入由 `infra/storage/file_write.*` 维护，沿用 `.tmp` 恢复约定，不保证 FAT 断电原子性。
 

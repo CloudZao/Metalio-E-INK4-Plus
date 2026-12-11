@@ -302,7 +302,7 @@ static void Connect(WifiSetupSession& session, WifiSetupWork& work) {
             return item.ssid == result.ssid && item.password == work.password;
         });
         if (!committed) {
-            std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+            std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
             return;
         }
         result.ok = !session.transfer || WifiTransferStart(&result.transfer);
@@ -332,7 +332,7 @@ static void ChangeSavedNetwork(WifiSetupResult& result) {
                 : result.operation == WifiSetupOperation::SetDefault ? !saved.empty() && saved[0].ssid == result.ssid
                 : std::none_of(saved.begin(), saved.end(), [&](const auto& item) { return item.ssid == result.ssid; });
     if (!result.ok) {
-        std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+        std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
     }
 }
 

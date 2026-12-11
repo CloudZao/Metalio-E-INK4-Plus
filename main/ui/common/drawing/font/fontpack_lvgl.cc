@@ -17,6 +17,8 @@
 #include "config.h"
 #include "font_bitmap_expand.h"
 #include "font_loader.h"
+#include "epdfont.h"
+#include "ui_fonts.h"
 #include "ui/common/drawing/ui_profile.h"
 
 static constexpr const char* TAG = "fontpack_lv";
@@ -44,7 +46,7 @@ struct FontpackLvglSdGlyphCacheEntry {
     GlyphData glyph;    // 单字位图，不向 LVGL 暴露缓存地址
 };
 
-static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* glyph) {
+static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* glyph, bool* absent) {
     static std::mutex mutex;
     static FontpackLvglSdGlyphCacheEntry* cache = nullptr;
     static unsigned next = 0;
@@ -55,6 +57,9 @@ static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* 
     static bool available = false;
     constexpr unsigned capacity = 16;
     constexpr TickType_t ttl = pdMS_TO_TICKS(5000);
+    if (absent != nullptr) {
+        *absent = false;
+    }
     std::lock_guard<std::mutex> lock(mutex);
     SdAccessTransaction transaction;
     if (!transaction) {
@@ -72,6 +77,9 @@ static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* 
     }
     const TickType_t now = xTaskGetTickCount();
     if (retry && now - retry_at < ttl) {
+        if (absent != nullptr && last_error == FONT_LOADER_ERR_FILE_MISSING) {
+            *absent = true;
+        }
         return false;
     }
     const uint64_t key = fontpack_make_key(letter, size, bpp);
@@ -87,6 +95,9 @@ static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* 
     const int err = font_loader_read_sd(SD_PATH_FONT_EXT, letter, size, bpp, glyph);
     if (err != FONT_LOADER_OK && err != FONT_LOADER_ERR_NOT_FOUND) {
         // 缺少可选文件保持静默；损坏及 I/O 原因已在读取层记录，延后重试避免刷屏。
+        if (absent != nullptr && err == FONT_LOADER_ERR_FILE_MISSING) {
+            *absent = true;
+        }
         retry = true;
         retry_at = now;
         last_error = err;
@@ -120,12 +131,12 @@ static bool GetSdGlyph(uint32_t letter, uint16_t size, uint16_t bpp, GlyphData* 
     return err == FONT_LOADER_OK;
 }
 
-static bool LookupGlyph(const lv_font_t* font, uint32_t letter, GlyphInfo* glyph, GlyphData* sd) {
+static bool LookupGlyph(const lv_font_t* font, uint32_t letter, GlyphInfo* glyph, GlyphData* sd, bool* sd_absent) {
     auto* f = static_cast<const FontpackLvglFontpackLvFont*>(font->dsc);
     if (font != &f->sd) {
         return get_glyph(letter, f->size, f->bpp, glyph);
     }
-    if (!GetSdGlyph(letter, f->size, f->bpp, sd)) {
+    if (!GetSdGlyph(letter, f->size, f->bpp, sd, sd_absent)) {
         return false;
     }
     *glyph = {sd->width, sd->height, sd->x_offset, sd->y_offset, sd->advance, sd->bmp_len, sd->bitmap};
@@ -153,7 +164,12 @@ static bool GetGlyphDscCb(const lv_font_t* font, lv_font_glyph_dsc_t* dsc_out, u
     }
     GlyphInfo g{};
     GlyphData sd;
-    if (!LookupGlyph(font, letter, &g, &sd)) {
+    bool sd_absent = false;
+    if (!LookupGlyph(font, letter, &g, &sd, &sd_absent)) {
+        // 大字库文件不在卡上才提示。系统字体为 TTF 时不提示。
+        if (sd_absent && letter >= 0x20 && UiFontFile()[0] == '\0') {
+            epdfont_notify_missing_glyph(true);
+        }
         return false;
     }
     dsc_out->adv_w = g.advance;
@@ -217,7 +233,7 @@ static const void* GetGlyphBitmapCb(lv_font_glyph_dsc_t* g_dsc, lv_draw_buf_t* d
     }
     GlyphInfo g{};
     GlyphData sd;
-    if (!LookupGlyph(g_dsc->resolved_font, g_dsc->gid.index, &g, &sd) ||
+    if (!LookupGlyph(g_dsc->resolved_font, g_dsc->gid.index, &g, &sd, nullptr) ||
         !GlyphMatchesDescriptor(g, *g_dsc, f->embolden)) {
         return nullptr;
     }
@@ -395,20 +411,6 @@ const lv_font_t* fontpack_lv_font_ui(void) {
         return font;
     }();
     return s_ui;
-}
-
-uint16_t fontpack_lv_font_bpp(const lv_font_t* font) {
-    if (font == nullptr || font->dsc == nullptr) {
-        return 0;
-    }
-    std::lock_guard<std::mutex> lock(s_fonts_mutex);
-    // dsc 指向 FontpackLvFont（lv 为首成员）
-    for (int i = 0; i < kMaxFonts; ++i) {
-        if (s_fonts[i].inited && (&s_fonts[i].lv == font || &s_fonts[i].sd == font)) {
-            return s_fonts[i].bpp;
-        }
-    }
-    return 0;
 }
 
 bool fontpack_lv_ensure_ready(void) {

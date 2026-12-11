@@ -292,11 +292,12 @@ static int open_sd(font_loader_ctx_t* ctx, const char* path) {
 
     FILE* fp = fopen(path, "rb");
     if (fp == NULL) {
-        if (errno != ENOENT) {
-            ESP_LOGE(TAG, "SD font open failed errno=%d", errno);
+        const int open_error = errno;
+        if (open_error != ENOENT) {
+            ESP_LOGE(TAG, "SD font open failed errno=%d", open_error);
         }
-        ctx->last_err = FONT_LOADER_ERR_FILE;
-        return FONT_LOADER_ERR_FILE;
+        ctx->last_err = open_error == ENOENT ? FONT_LOADER_ERR_FILE_MISSING : FONT_LOADER_ERR_FILE;
+        return ctx->last_err;
     }
 
     struct stat st;

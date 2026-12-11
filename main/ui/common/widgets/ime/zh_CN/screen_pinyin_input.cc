@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <sys/stat.h>
@@ -183,7 +184,7 @@ struct ScreenPinyinInput {
     bool dictionary_warning = false;  // 同一输入会话仅记录或提示一次词表异常
     unsigned received = 0;  // 最近消费的查询代次
     uint32_t changed_after_submit = 0;  // 拒绝尚未落墨的新候选被旧画面选中
-    void (*confirm)() = nullptr;  // 执行搜索并允许关闭输入
+    std::function<void()> confirm;  // 没有待选内容时才提交页面
 
     void StartDownload();
     void PollDownload();
@@ -464,7 +465,7 @@ void ScreenPinyinInput::Query() {
 }
 
 bool ScreenPinyinInput::ViewReady() const {
-    return ready && static_cast<int32_t>(EpdGetStats().completed - changed_after_submit) > 0;
+    return textarea && ready && static_cast<int32_t>(EpdGetStats().completed - changed_after_submit) > 0;
 }
 
 void ScreenPinyinInput::CheckCursor() {
@@ -510,18 +511,20 @@ bool ScreenPinyinInput::ReplaceComposition(const char* text) {
         ScreenShowToast(LangString_PINYIN_INPUT_FULL);
         return false;
     }
-    char backup[321];
-    if (std::strlen(current) >= sizeof(backup)) {
-        ESP_LOGE(TAG, "operation=replace_composition result=input_bound_exceeded");
+    std::string backup;
+    try {
+        backup.assign(current);
+    } catch (const std::bad_alloc&) {
+        ESP_LOGE(TAG, "operation=replace_composition result=no_memory");
+        ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
         return false;
     }
-    std::memcpy(backup, current, std::strlen(current) + 1);
     const int32_t cursor = lv_textarea_get_cursor_pos(textarea);
     for (uint32_t i = 0; i < letters; ++i) {
         lv_textarea_delete_char(textarea);
     }
     if (!Insert(text)) {
-        lv_textarea_set_text(textarea, backup);
+        lv_textarea_set_text(textarea, backup.c_str());
         lv_textarea_set_cursor_pos(textarea, cursor);
         return false;
     }
@@ -570,6 +573,9 @@ void ScreenPinyinInput::SwitchLanguage() {
 }
 
 void ScreenPinyinInput::Keyboard(ScreenKeyboardEvent event, const char* text) {
+    if (!textarea) {
+        return;
+    }
     CheckCursor();
     const bool pending = composition.Letters()[0] != '\0';
     if (event == ScreenKeyboardEvent::kBackspace) {
@@ -590,17 +596,25 @@ void ScreenPinyinInput::Keyboard(ScreenKeyboardEvent event, const char* text) {
         composition.Clear();
         Query();
     } else if (event == ScreenKeyboardEvent::kConfirm) {
-        if (pending && !ViewReady()) {
+        if (pending) {
+            if (chinese) {
+                if (!ViewReady()) {
+                    return;
+                }
+                if (!visible[0].empty()) {
+                    Select(0);
+                    return;
+                }
+            }
+            composition.Clear();
+            Refresh();
             return;
         }
-        if (pending && chinese && !visible[0].empty()) {
-            char candidate[257];
-            FormatCandidate(visible[0], candidate);
-            if (!ReplaceComposition(candidate)) {
-                return;
-            }
+        // 回调可删除键盘，执行期间保留独立副本。
+        auto callback = confirm;
+        if (callback) {
+            callback();
         }
-        confirm();
     } else if (event == ScreenKeyboardEvent::kInsert) {
         const bool letter = text[0] && !text[1] &&
             ((text[0] >= 'a' && text[0] <= 'z') || (text[0] >= 'A' && text[0] <= 'Z'));
@@ -628,7 +642,7 @@ void ScreenPinyinInput::Keyboard(ScreenKeyboardEvent event, const char* text) {
     }
 }
 
-lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, void (*confirm)()) try {
+lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, std::function<void()> confirm) try {
     const size_t state_bytes = sizeof(ScreenPinyinInput) + sizeof(PinyinLookupSession) + sizeof(size_t);
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < state_bytes) {
         ESP_LOGW(TAG, "operation=create stage=budget result=unavailable");

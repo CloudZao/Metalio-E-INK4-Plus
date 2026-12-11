@@ -6,12 +6,6 @@ void BootKey_OnPressDown();
 /** @brief BOOT 键抬起 */
 void BootKey_OnPressUp();
 
-/** @brief BOOT 键短按单击 */
-void BootKey_OnClick();
-
-/** @brief BOOT 键双击 */
-void BootKey_OnDoubleClick();
-
 /** @brief BOOT 键长按 */
 void BootKey_OnLongPress();
 

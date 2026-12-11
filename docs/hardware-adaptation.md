@@ -271,7 +271,7 @@ The UI selects localized storage messages through `ui/common/widgets/storage_err
 
 SD admission owns access and medium lifecycle only. Startup registers a synchronous cache-release callback. Library revisions and thumbnails check the mount generation, preventing reuse after USB host changes. Cache release runs outside the storage lock and must not recursively request a medium transition.
 
-`infra/image/raster_image.h` defines the shared L8 image value. Copies and moves rebind the pixel descriptor. The adjacent `image_geometry.*` and `image_tone.*` own generic dimension probing, aspect-ratio size calculations and grayscale darkening, shared by firmware and the desktop emulator. Hardware capture owns the device session; `ui/camera` owns preview sizing, decoding and UI delivery.
+`infra/image/raster_image.h` defines the shared L8 image value. Copies and moves rebind the pixel descriptor. The adjacent `image_geometry.*` and `image_tone.h` own generic dimension probing, aspect-ratio size calculations and grayscale darkening. Hardware capture owns the device session; `ui/camera` owns preview sizing, decoding and UI delivery.
 
 Generic decode entry points, streaming JPEG/PNG and transparent overlays live in `infra/image/image_decode.*`, `image_stream.*` and `image_overlay.cc`; progressive JPEG lives in `infra/image/jpeg/`. These implementations accept image data, files or borrowed read callbacks without depending on reader types or ZIP business objects. `business/reader/zip_image_decode.*` owns entry opening, reopening, closing and cancellation handoff, retaining the existing bounded buffered fallback. `infra/storage/file_write.*` owns file replacement and preserves the `.tmp` recovery convention without guaranteeing FAT power-loss atomicity.
 

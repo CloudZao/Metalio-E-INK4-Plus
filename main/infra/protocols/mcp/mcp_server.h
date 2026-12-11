@@ -152,9 +152,6 @@ public:
     inline bool has_default_value() const {
         return has_default_value_;
     }
-    inline bool has_range() const {
-        return min_value_.has_value() && max_value_.has_value();
-    }
     inline int min_value() const {
         return min_value_.value_or(0);
     }
@@ -217,10 +214,6 @@ private:
 public:
     PropertyList() = default;
     PropertyList(const std::vector<Property>& properties) : properties_(properties) {}
-    void AddProperty(const Property& property) {
-        properties_.push_back(property);
-    }
-
     const Property& operator[](const std::string& name) const {
         for (const auto& property : properties_) {
             if (property.name() == name) {

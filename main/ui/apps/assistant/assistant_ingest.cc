@@ -311,9 +311,9 @@ void ConversationPresentation::AddMessage(const char* role, const char* content)
     if (ChatCloudIsYunxin() && (is_a2ui || (role != nullptr && std::strcmp(role, "user") == 0))) {
         FinishYunxinSpeech();
     }
-    if (!is_a2ui && ChatCloudUsesXiaozhiProtocol() && role != nullptr &&
+    if (!is_a2ui && ChatCloudIsYunxin() && role != nullptr &&
         (std::strcmp(role, "user") == 0 || std::strcmp(role, "assistant") == 0)) {
-        // Standard Xiaozhi STT/TTS text must enter the same pagination/history path.
+        // 网易语音识别与播报文本共用分页和历史保存。
         // Build JSON structurally so quotes, newlines and JSON-looking speech stay text.
         root = cJSON_CreateObject();
         auto* body = cJSON_AddObjectToObject(root, "updateComponents");

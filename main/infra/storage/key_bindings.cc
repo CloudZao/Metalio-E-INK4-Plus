@@ -25,20 +25,26 @@ static constexpr const char *kActions[] = {
     "none",       "full_refresh", "back",     "home",       "volume_up",       "volume_down",
     "volume_max", "volume_min",   "light_up", "light_down", "standby",         "wake",
     "mute",       "light",        "open_ai",  "record",     "reader_settings", "interrupt",
-    "previous",   "next",         "shutdown"};
+    "previous",   "next",         "shutdown", "reject_call"};
 static_assert(sizeof(kActions) / sizeof(kActions[0]) == kActionCount);
 static_assert(kActionCount < 32);
 struct KeyBindingConfig {
     BindingMask values[kKeyCount][2]; // 各按键的短按、长按功能掩码
     bool gestures_enabled = true; // 左右滑动识别开关
+    bool reject_keeps_awake = true; // 按键拒接后保持唤醒；关闭则清理后待机
 };
 static constexpr BindingMask Bit(BindingAction action) {
     return BindingBit(action);
 }
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+static constexpr BindingMask kDefaultRejectCall = Bit(BindingAction::RejectCall);
+#else
+static constexpr BindingMask kDefaultRejectCall = 0;
+#endif
 static constexpr KeyBindingConfig kDefaults{
     {{Bit(BindingAction::ReaderSettings) | Bit(BindingAction::Interrupt),
       Bit(BindingAction::OpenAi) | Bit(BindingAction::Record)},
-     {Bit(BindingAction::Standby) | Bit(BindingAction::Wake), Bit(BindingAction::Shutdown)},
+     {Bit(BindingAction::Standby) | Bit(BindingAction::Wake) | kDefaultRejectCall, Bit(BindingAction::Shutdown)},
      {Bit(BindingAction::VolumeUp), Bit(BindingAction::VolumeMax)},
      {Bit(BindingAction::VolumeDown), Bit(BindingAction::VolumeMin)},
      {Bit(BindingAction::Back) | Bit(BindingAction::Previous), 0},
@@ -46,6 +52,7 @@ static constexpr KeyBindingConfig kDefaults{
      {Bit(BindingAction::Back), Bit(BindingAction::Home)}}};
 static std::atomic<BindingMask> s_values[kKeyCount][2];
 static std::atomic<bool> s_gestures_enabled{true};
+static std::atomic<bool> s_reject_keeps_awake{true};
 static std::once_flag s_defaults_once;
 static std::mutex s_write_mutex;
 static unsigned s_generation = 0;
@@ -53,6 +60,7 @@ static bool s_loaded = false;
 
 static void Publish(const KeyBindingConfig &config) {
     s_gestures_enabled.store(config.gestures_enabled, std::memory_order_release);
+    s_reject_keeps_awake.store(config.reject_keeps_awake, std::memory_order_release);
     for (unsigned key = 0; key < kKeyCount; ++key) {
         for (unsigned gesture = 0; gesture < 2; ++gesture) {
             s_values[key][gesture].store(config.values[key][gesture], std::memory_order_release);
@@ -68,6 +76,7 @@ static KeyBindingConfig Snapshot() {
     EnsureDefaults();
     KeyBindingConfig config{};
     config.gestures_enabled = s_gestures_enabled.load(std::memory_order_acquire);
+    config.reject_keeps_awake = s_reject_keeps_awake.load(std::memory_order_acquire);
     for (unsigned key = 0; key < kKeyCount; ++key) {
         for (unsigned gesture = 0; gesture < 2; ++gesture) {
             config.values[key][gesture] = s_values[key][gesture].load(std::memory_order_acquire);
@@ -163,12 +172,10 @@ static bool JsonShapeBounded(const char *text, size_t length) {
 }
 
 static bool JsonMemoryAvailable() {
-    #ifndef EBOOK_EMULATOR
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 16 * 1024) {
         ESP_LOGE(TAG, "operation=config stage=json result=internal_budget");
         return false;
     }
-    #endif
     return true;
 }
 
@@ -190,7 +197,8 @@ static BindingSaveResult Save(const KeyBindingConfig &config) {
     }
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> json(cJSON_CreateObject(), cJSON_Delete);
     if (!json || !cJSON_AddNumberToObject(json.get(), "version", 1) ||
-        !cJSON_AddBoolToObject(json.get(), "gestures_enabled", config.gestures_enabled)) {
+        !cJSON_AddBoolToObject(json.get(), "gestures_enabled", config.gestures_enabled) ||
+        !cJSON_AddBoolToObject(json.get(), "reject_keeps_awake", config.reject_keeps_awake)) {
         ESP_LOGE(TAG, "operation=save stage=root result=no_memory");
         return BindingSaveResult::IoError;
     }
@@ -296,6 +304,7 @@ BindingSaveResult KeyBindingsReset() {
     std::lock_guard<std::mutex> lock(s_write_mutex);
     auto config = kDefaults;
     config.gestures_enabled = KeyBindingsGesturesEnabled();
+    config.reject_keeps_awake = KeyBindingsRejectKeepsAwake();
     const auto result = Save(config);
     if (result == BindingSaveResult::Saved || result == BindingSaveResult::Volatile) {
         Publish(config);
@@ -320,6 +329,26 @@ BindingSaveResult KeyBindingsSetGesturesEnabled(bool enabled) {
     if (result == BindingSaveResult::Saved || result == BindingSaveResult::Volatile) {
         Publish(config);
         ESP_LOGI(TAG, "operation=gestures enabled=%d stored=%d", enabled, result == BindingSaveResult::Saved);
+    }
+    return result;
+}
+
+bool KeyBindingsRejectKeepsAwake() {
+    EnsureDefaults();
+    return s_reject_keeps_awake.load(std::memory_order_acquire);
+}
+
+BindingSaveResult KeyBindingsSetRejectKeepsAwake(bool enabled) {
+    if (!KeyBindingsPollStorage()) {
+        return BindingSaveResult::IoError;
+    }
+    std::lock_guard<std::mutex> lock(s_write_mutex);
+    auto config = Snapshot();
+    config.reject_keeps_awake = enabled;
+    const auto result = Save(config);
+    if (result == BindingSaveResult::Saved || result == BindingSaveResult::Volatile) {
+        Publish(config);
+        ESP_LOGI(TAG, "operation=reject_call keep_awake=%d stored=%d", enabled, result == BindingSaveResult::Saved);
     }
     return result;
 }
@@ -393,6 +422,11 @@ bool KeyBindingsPollStorage() {
         valid &= cJSON_IsBool(gestures);
         config.gestures_enabled = cJSON_IsTrue(gestures);
     }
+    const auto* reject_call = cJSON_GetObjectItemCaseSensitive(json.get(), "reject_keeps_awake");
+    if (reject_call) {
+        valid &= cJSON_IsBool(reject_call);
+        config.reject_keeps_awake = cJSON_IsTrue(reject_call);
+    }
     for (unsigned key = 0; valid && key < kKeyCount; ++key) {
         const auto *entry = cJSON_GetObjectItemCaseSensitive(json.get(), kKeys[key]);
         for (unsigned gesture = 0; valid && gesture < 2; ++gesture) {
@@ -414,6 +448,15 @@ bool KeyBindingsPollStorage() {
                     }
                 }
                 valid &= found;
+            }
+        }
+    }
+    if (valid && !reject_call && KeyBindingsActionSupported(BindingAction::RejectCall)) {
+        // 旧配置新增默认局部动作，不替换已选的局部功能或全局功能。
+        for (auto& press : config.values) {
+            if ((press[0] & Bit(BindingAction::Standby)) && !(press[0] & kBindingLocalActions)) {
+                press[0] |= Bit(BindingAction::RejectCall);
+                break;
             }
         }
     }
@@ -442,6 +485,13 @@ bool KeyBindingsNeedsWake(BindingKey key) {
 }
 
 bool KeyBindingsActionSupported(BindingAction action) {
+    if (action == BindingAction::RejectCall) {
+        #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+        return true;
+        #else
+        return false;
+        #endif
+    }
     if (action == BindingAction::Light || action == BindingAction::LightUp || action == BindingAction::LightDown) {
         return BOARD_HAS_FRONTLIGHT;
     }

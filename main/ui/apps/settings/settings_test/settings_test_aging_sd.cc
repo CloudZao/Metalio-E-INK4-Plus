@@ -7,6 +7,7 @@
 #include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
 static lv_obj_t* s_image = nullptr;
 static lv_obj_t* s_notice = nullptr;
@@ -42,7 +43,6 @@ lv_obj_t* SettingsTestAgingSd_Build(lv_obj_t* parent, lv_coord_t side, int& prev
     s_image_side = side - 2 * (UiSx(8) + UiSx(2));
     preview_side = s_image_side;
     s_image = lv_image_create(frame);
-    EpdSetContentRole(s_image, EpdContentRole::Photo);
     lv_obj_clear_flag(s_image, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(s_image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_image, LV_OBJ_FLAG_HIDDEN);
@@ -65,10 +65,12 @@ void SettingsTestAgingSd_Show(const std::shared_ptr<const AgingSdResult>& result
     s_pixels = result;
     if (result->status == AgingSdStatus::kReady && !result->image.empty()) {
         lv_image_set_src(s_image, &result->image.dsc);
+        EpdSetContentRole(s_image, EpdContentRole::Photo);
         lv_obj_set_size(s_image, result->image.width, result->image.height);
         lv_obj_center(s_image);
         lv_obj_clear_flag(s_image, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_notice, LV_OBJ_FLAG_HIDDEN);
+        UiPageLifecycle::MarkDetails(s_image);
     } else {
         lv_obj_add_flag(s_image, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(s_notice, AgingSdStatusText(*result));

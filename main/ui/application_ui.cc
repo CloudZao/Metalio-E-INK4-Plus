@@ -28,6 +28,7 @@
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/book/book_nav.h"
+#include "ui/apps/book/reader/book_reader_body.h"
 #include "ui/apps/book/book_screen.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
@@ -39,6 +40,8 @@
 #include "ui/common/runtime/input/input_dispatch.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "sysmgmt/power/standby_presentation.h"
+#include "sysmgmt/power/policy/power_policy.h"
+#include "business/telephony/phone_call.h"
 
 static constexpr const char* TAG = "ApplicationUi";
 
@@ -161,10 +164,34 @@ static void PrepareApplicationNavigation() {
     ReleaseReaderForSystemHome();
 }
 
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+// 在通话工作任务中调用：重置无操作计时并投递到 UI 线程打开电话页，电话页自行切到来电视图
+static void OnIncomingCall() {
+    PowerPolicy::GetInstance().NotifyUserActivity();
+    const uint32_t call_id = PhoneCallGetSnapshot().call_id;
+    if (!ScreenLvAsyncUrgent([](void* context) {
+            const auto call = PhoneCallGetSnapshot();
+            if (call.call_id != static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context)) ||
+                !call.incoming || call.phase != PhoneCallPhase::Incoming) {
+                return;
+            }
+            if (!PhoneScreen::IsActive() && !UiOpenApp(UiAppId::Phone)) {
+                ESP_LOGW(TAG, "operation=incoming_call stage=open_app result=blocked");
+            }
+        }, reinterpret_cast<void*>(static_cast<uintptr_t>(call_id)))) {
+        ESP_LOGW(TAG, "operation=incoming_call stage=schedule result=unavailable");
+    }
+}
+#endif
+
 void UiInitializeApplications() {
+    BookInstallMissingFontHint();
     DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, IsPageWaveVisible});
-    ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation,
-                               StandbyPresentation::IsActive, OpenNetworkSettings, PollApplicationNavigation});
+    ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation, StandbyPresentation::IsActive,
+                               OpenNetworkSettings, PollApplicationNavigation});
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+    PhoneCallSetIncomingListener(OnIncomingCall);
+#endif
 }
 
 

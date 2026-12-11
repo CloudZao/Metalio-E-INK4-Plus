@@ -102,21 +102,3 @@ inline void EpdBuildReaderRippleI1(uint8_t* out, const uint8_t* old_frame, const
         }
     }
 }
-
-/** @brief 为 SPI I1 面板构建定向推白过渡帧，正文外像素保持目标帧内容 */
-inline void EpdBuildReaderWipeI1(uint8_t* out, const uint8_t* target, int panel_w, int panel_h, int orient,
-                                 int direction, int left, int top, int width, int height) {
-    const int stride = panel_w / 8;
-    memcpy(out, target, static_cast<size_t>(stride) * panel_h);
-    for (int x = 0; x < width; ++x) {
-        if ((direction > 0 && x >= width / 2) || (direction < 0 && x < width / 2)) {
-            continue;
-        }
-        for (int y = 0; y < height; ++y) {
-            const auto point = EpdPagePanelPoint(left + x, top + y, panel_w, panel_h, orient);
-            if (point.x >= 0 && point.x < panel_w && point.y >= 0 && point.y < panel_h) {
-                out[point.y * stride + point.x / 8] |= static_cast<uint8_t>(0x80 >> (point.x & 7));
-            }
-        }
-    }
-}

@@ -16,12 +16,12 @@
         <span class="brand-glyph" aria-hidden="true"></span>
         <div>
           <div class="brand-name">ebook Studio</div>
-          <div class="brand-tag">metalio e-ink · GDEM0397 · 480×800</div>
+          <div class="brand-tag">PDF / EPUB / MOBI / TXT → .ebook</div>
         </div>
       </div>
       <div class="header-meta">
         <span class="chip" id="library-count">书库 —</span>
-        <span class="chip mono" id="device-chip">LVGL WASM</span>
+        <span class="chip mono">.ebook</span>
       </div>
       <button class="theme-toggle" id="theme-toggle" type="button" title="切换主题" aria-label="切换主题">
         <span class="icon-sun" aria-hidden="true">☀</span>
@@ -36,7 +36,7 @@
         <div class="zone-head">
           <div>
             <h2>书库</h2>
-            <p class="zone-desc">点击阅读 · 拖入 .ebook 导入</p>
+            <p class="zone-desc">拖入 .ebook 导入</p>
           </div>
           <div class="zone-actions">
             <label class="btn icon-btn" id="btn-open-ebook-label" title="打开 .ebook">
@@ -51,43 +51,7 @@
         <p class="zone-foot muted" id="open-ebook-hint">拖入 .ebook 到列表区域可快速导入</p>
       </aside>
 
-      <!-- 中：墨水屏模拟器 -->
-      <section class="zone zone-reader" id="zone-reader" aria-label="墨水屏模拟器">
-        <div class="zone-head">
-          <div>
-            <h2>阅读预览</h2>
-            <p class="zone-desc">1:1 LVGL 模拟 · 与 ESP32 排版一致</p>
-          </div>
-          <div class="reader-controls">
-            <label class="inline-field">字体 .ef
-              <select id="ef-font-select"></select>
-            </label>
-            <div class="epd-nav">
-              <button class="btn ghost sm" type="button" id="epd-prev" title="上一页">◀</button>
-              <button class="btn ghost sm" type="button" id="epd-next" title="下一页">▶</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="reader-stage">
-          <div class="epd-main">
-            <div class="epd-bezel">
-              <canvas id="epd-canvas" width="480" height="800" aria-label="E-Ink 480x800"></canvas>
-              <div class="epd-scanline" aria-hidden="true"></div>
-            </div>
-            <p class="epd-status-line" id="epd-status">就绪 · 从书库选择书籍</p>
-          </div>
-          <aside class="epd-toc-panel" id="epd-toc-panel" hidden aria-label="章节目录">
-            <div class="epd-toc-head">
-              <span class="epd-toc-title">目录</span>
-              <span class="muted tight" id="epd-toc-meta"></span>
-            </div>
-            <div class="toc-list epd-toc-list" id="epd-toc-list"></div>
-          </aside>
-        </div>
-      </section>
-
-      <!-- 右：转换 -->
+      <!-- 转换 -->
       <aside class="zone zone-convert" id="zone-convert" aria-label="转换工作台">
         <div class="zone-head">
           <div>
@@ -199,7 +163,6 @@
             <pre class="progress-log" id="progress-log"></pre>
             <div class="convert-actions" id="convert-actions" hidden>
               <a class="btn primary" id="btn-dl-ebook" href="#" download>下载</a>
-              <button class="btn ghost" type="button" id="btn-goto-emulator">阅读</button>
             </div>
           </div>
         </div>

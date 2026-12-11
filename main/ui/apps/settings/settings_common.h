@@ -40,6 +40,9 @@ void SettingsSetListRowCurrent(lv_obj_t* row, bool current);
 /** @brief 沿指定方向按视口翻动内容；实际位置变化时返回 true。 */
 bool SettingsScrollPage(lv_obj_t* page, int direction);
 
+/** @brief 将列表滚到选中行所在的一页；首行保留上方分组标题。 */
+void SettingsScrollToListRow(lv_obj_t* viewport, lv_obj_t* row);
+
 /** @brief 为设置内容容器配置对称留白、滚动条和按视口翻动的手势。 */
 void SettingsAttachPagedScroll(lv_obj_t* page);
 
@@ -62,5 +65,14 @@ lv_obj_t* SettingsCreateListGroup(lv_obj_t* page);
 /** @brief 创建仅含返回图标的导航按钮，位置由所属页管理。 */
 lv_obj_t* SettingsCreateBackButton(lv_obj_t* parent, lv_event_cb_t callback);
 
+/** @brief 在功能说明中创建带顶部留白的分组标题。 */
+void SettingsCreateHelpHeading(lv_obj_t* parent, const char* title);
+
+/** @brief 在功能说明中创建带底部分隔线的标题与正文条目。 */
+void SettingsCreateHelpItem(lv_obj_t* parent, const char* title, const char* body);
+
 /** @brief 显示可翻页的功能说明窗口，由调用方填充正文，返回或离页时关闭。 */
 void SettingsShowFunctionHelp(lv_obj_t* owner, const char* title, void (*build_content)(lv_obj_t*));
+
+/** @brief 打开补全官方字体说明，正文版式与按键功能说明相同。 */
+void SettingsShowBookFontHelp(lv_obj_t* owner);

@@ -7,10 +7,8 @@
 #include "ui/common/widgets/screen_text.h"
 #include "ui/apps/book/cover/book_cover_cell.h"
 #include "assets/lang_config.h"
-#include "business/reader/list_thumbnail_cache.h"
 #include "business/reader/reader.h"
 #include "ui/common/runtime/haptic_feedback.h"
-#include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/apps/book/book_font_runtime.h"
 #include "ui/apps/book/book_screen_priv.h"
 #include "ui/apps/book/book_text_util.h"
@@ -21,28 +19,16 @@
 #include "ui/apps/book/shelf/book_shelf_ops.h"
 #include "ui/common/drawing/ui_theme.h"
 
-lv_obj_t* CreateCoverSlot(lv_obj_t* parent, const BookInfo& info, lv_coord_t w, lv_coord_t h, RasterImage* cover_out,
-                          bool* need_embed_fill, bool directory) {
-    if (need_embed_fill != nullptr) {
-        *need_embed_fill = false;
-    }
+lv_obj_t* CreateCoverSlot(lv_obj_t* parent, const BookInfo& info, lv_coord_t w, lv_coord_t h, bool directory) {
     lv_obj_t* host = lv_obj_create(parent);
     lv_obj_remove_style_all(host);
     lv_obj_set_size(host, w, h);
     lv_obj_set_style_pad_all(host, kCoverFrameBorder, 0);
     lv_obj_set_style_bg_color(host, UiColorSurface(0xF0F0F0), 0);
-    lv_obj_set_style_bg_opa(host, LV_OPA_COVER, 0);
-    StyleBookCoverFrame(host);
+    StyleBookCoverFrame(host, false);
     lv_obj_clear_flag(host, LV_OBJ_FLAG_CLICKABLE);
     Book_DisableScroll(host);
 
-    if (cover_out != nullptr) {
-        cover_out->Reset();
-    }
-    lv_obj_t* img = lv_image_create(host);
-    EpdSetContentRole(img, EpdContentRole::Cover);
-    lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t* ph_lbl = lv_label_create(host);
     lv_label_set_text(ph_lbl, directory ? LangString_BOOK_FOLDER : FormatLabel(info.format));
     lv_obj_set_style_text_font(ph_lbl, Book_ListFont(), 0);
@@ -54,21 +40,6 @@ lv_obj_t* CreateCoverSlot(lv_obj_t* parent, const BookInfo& info, lv_coord_t w, 
     }
     lv_obj_center(ph_lbl);
     lv_obj_clear_flag(ph_lbl, LV_OBJ_FLAG_CLICKABLE);
-    bool cached = false;
-    if (!directory && cover_out) {
-        cached = GetListThumbnail(info.path.c_str(), CoverFrameInner(w), CoverFrameInner(h), info.file_size, info.mtime,
-                                  *cover_out);
-        if (cached) {
-            lv_image_set_src(img, &cover_out->dsc);
-            lv_obj_center(img);
-            lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(ph_lbl, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (need_embed_fill) {
-        *need_embed_fill = !directory && !cached && cover_out && !info.path.empty() &&
-                           !ListThumbnailUnavailable(info.path.c_str(), info.file_size, info.mtime);
-    }
     return host;
 }
 
@@ -95,11 +66,9 @@ lv_obj_t* CreateBookCoverCell(lv_obj_t* parent, const BookInfo& info, int index,
                             reinterpret_cast<void*>(static_cast<intptr_t>(index)));
     }
 
-    auto cover = std::make_unique<RasterImage>();
-    bool need_embed_fill = false;
-    lv_obj_t* host = CreateCoverSlot(cell, info, cell_w, cover_h, cover.get(), &need_embed_fill, directory);
-    cover_store.push_back(std::move(cover));
-    if (!directory && (need_embed_fill || st.shelf.back_root == BookUiState::NavRoot::kShelf)) {
+    auto* host = CreateCoverSlot(cell, info, cell_w, cover_h, directory);
+    if (!directory) {
+        cover_store.push_back(std::make_unique<RasterImage>());
         EnqueueListCoverFill(info, CoverFrameInner(cell_w), CoverFrameInner(cover_h), host, cover_store.back().get());
     }
 

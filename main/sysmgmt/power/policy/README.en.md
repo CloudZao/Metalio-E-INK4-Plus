@@ -254,7 +254,7 @@ Activity pulses and completion of the last active job extend the deadline by `BO
 
 Input sampling applies the required frequency before queuing UI events. Ascents do not wait for the UI queue or the one-second policy tick. Mode changes, state arbitration and hardware application are serialized, preventing an old descent from overwriting a newer input ascent. Hardware only applies the selected target and no longer has an independent display frequency override. Failed application retains the last successful frequency and reports an error; refresh does not start when its required frequency cannot be applied.
 
-`GetCpuSnapshot()` returns mode, state, target and current hardware frequency. Mode changes and successfully applied new frequencies use INFO. Frequency logs include the state name, target MHz and actual MHz; requests for the same frequency are not logged again. State-only changes use DEBUG, disabled by default. Input samples and empty polls are not logged individually.
+Mode changes and successfully applied new frequencies use INFO. Frequency logs include the state name, target MHz and actual MHz; requests for the same frequency are not logged again. State-only changes use DEBUG, disabled by default. Input samples and empty polls are not logged individually.
 
 ## Hardware power-off path
 

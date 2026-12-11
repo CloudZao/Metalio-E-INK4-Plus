@@ -8,9 +8,7 @@ inline const char* const kApiHost = cloudzao_host;
 inline const char* const kApiDefaultOtaUrl = cloudzao_ota_url;
 inline const char* const kApiBookToolsUrl = cloudzao_book_tools_url;
 
-inline const char* const kApiSinicloudToken = cloudzao_path_sinicloud_token;
 inline const char* const kApiAsrTranscribe = cloudzao_path_asr_transcribe;
-inline const char* const kApiAsrAudioRecords = cloudzao_path_asr_audio_records;
 inline const char* const kApiChecklistItemsAll = cloudzao_path_checklist_items_all;
 inline const char* const kApiChecklistItemPrefix = cloudzao_path_checklist_item_prefix;
 inline const char* const kApiChecklistItemCompleteSuffix = cloudzao_path_checklist_item_complete_suffix;
@@ -18,8 +16,6 @@ inline const char* const kApiWeatherLatest = cloudzao_path_weather_latest;
 inline const char* const kApiDeviceSettingsTts = cloudzao_path_device_settings_tts;
 inline const char* const kApiPushResourcesNext = cloudzao_path_push_resources_next;
 inline const char* const kApiPushResources = cloudzao_path_push_resources;
-inline const char* const kApiLibrarySync = cloudzao_path_library_sync;
-inline const char* const kApiDeviceLocationWifi = cloudzao_path_device_location_wifi;
 inline const char* const kApiVisionUpload = cloudzao_path_vision_upload;
 
 inline std::string ApiDeviceLogsUploadUrl(const std::string& mac_id) {
@@ -40,26 +36,11 @@ inline bool ApiHasDefaultOtaUrl() {
 }
 
 // Return empty string when host or path is unavailable.
-inline std::string ApiUrl(const char* path) {
-    if (!ApiHasHost() || path == nullptr || path[0] == '\0') {
+inline std::string ApiUrl(const char* path, const char* host = kApiHost) {
+    if (host == nullptr || host[0] == '\0' || path == nullptr || path[0] == '\0') {
         return std::string();
     }
-    return std::string(kApiHost) + path;
-}
-
-inline std::string ApiSinicloudTokenUrl() {
-    return ApiUrl(kApiSinicloudToken);
-}
-
-inline std::string ApiAsrAudioRecordsUrl(const char* original_name) {
-    std::string base = ApiUrl(kApiAsrAudioRecords);
-    if (base.empty()) {
-        return base;
-    }
-    if (original_name == nullptr || original_name[0] == '\0') {
-        return base;
-    }
-    return base + original_name;
+    return std::string(host) + path;
 }
 
 inline std::string ApiChecklistItemsAllUrl() {
@@ -95,19 +76,11 @@ inline std::string ApiDeviceSettingsTtsUrl() {
 }
 
 inline std::string ApiPushResourcesNextUrl() {
-    return ApiUrl(kApiPushResourcesNext);
+    return ApiUrl(kApiPushResourcesNext, cloudzao_push_resources_host);
 }
 
 inline std::string ApiPushResourcesUrl() {
-    return ApiUrl(kApiPushResources);
-}
-
-inline std::string ApiLibrarySyncUrl() {
-    return ApiUrl(kApiLibrarySync);
-}
-
-inline std::string ApiDeviceLocationWifiUrl() {
-    return ApiUrl(kApiDeviceLocationWifi);
+    return ApiUrl(kApiPushResources, cloudzao_push_resources_host);
 }
 
 inline std::string ApiVisionUploadUrl() {

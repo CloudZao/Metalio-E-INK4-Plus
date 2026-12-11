@@ -17,13 +17,11 @@
 #include "usb/uvc_host.h"
 #endif
 #include "infra/tasks/task_create.h"
-#include "assets/lang_screen.h"
 #include "boards/common/io/IOExpander.hpp"
 #include "boards/common/power/cx25601n/cx25601n.h"
 #include "boards/common/storage/usb_role.h"
 #include "boards/common/storage/usb_virtual_disk.h"
 #include "usb_uvc_still.h"
-#include "assets/lang_config.h"
 #include "sysmgmt/power/policy/power_policy.h"
 
 static constexpr const char* TAG = "UsbUvcStill";
@@ -1002,28 +1000,6 @@ esp_err_t UsbUvcStill::CaptureOne(JpegBuffer& out, uint32_t timeout_ms, const Re
     EndOp();
     return err;
     #endif
-}
-
-const char* UsbUvcStill::ErrMessage(esp_err_t err) {
-    switch (err) {
-        case ESP_OK:
-            return LangString_SETTINGS_TEST_CAMERA_OK;
-        case ESP_ERR_TIMEOUT:
-            return LangString_SETTINGS_TEST_CAMERA_TIMEOUT;
-        case ESP_ERR_NOT_FOUND:
-            // 仅 usb_host_install 中断槽不足会原样返回此码
-            return LangString_SETTINGS_TEST_CAMERA_USB_IRQ;
-        case ESP_ERR_INVALID_RESPONSE:
-            return LangString_SETTINGS_TEST_NOT_DETECTED;
-        case ESP_ERR_NO_MEM:
-            return LangString_BOOK_OUT_OF_MEMORY;
-        case ESP_ERR_INVALID_STATE:
-            return LangString_SETTINGS_TEST_CAMERA_USB_BUSY;
-        case ESP_ERR_NOT_SUPPORTED:
-            return LangString_SETTINGS_TEST_SIGNAL_BOARD_UNSUP;
-        default:
-            return LangString_SETTINGS_TEST_CAMERA_FAIL;
-    }
 }
 
 static std::atomic<bool> s_capture_owned{false};

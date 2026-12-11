@@ -1,12 +1,10 @@
-#include "assets/lang_reader.h"
-
-
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <lvgl.h>
 #include "ui/apps/book/shelf/book_home.h"
 #include "assets/lang_config.h"
+#include "assets/lang_reader.h"
 #include "boards/common/storage/SdCardManager.hpp"
 #include "business/reader/book_home_snapshot.h"
 #include "business/reader/book_library.h"
@@ -19,11 +17,11 @@
 #include "ui/apps/book/book_text_util.h"
 #include "ui/apps/book/cover/book_cover_cell.h"
 #include "ui/apps/book/cover/book_cover_style.h"
-#include "ui/apps/book/cover/book_cover_workers.h"
 #include "business/reader/book_reader_prefs.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
+#include "ui/common/drawing/rendering/home_icon_source.h"
 
 // One-bit output needs a stippled texture to retain the reference's light gray blocks.
 static const lv_image_dsc_t* EmptyWeekTexture() {
@@ -42,12 +40,29 @@ static const lv_image_dsc_t* EmptyWeekTexture() {
     return &image;
 }
 
+struct BookHomeProgressWidgets {
+    lv_obj_t* root = nullptr;
+    lv_obj_t* label = nullptr;
+    lv_obj_t* fill = nullptr;
+    lv_obj_t* thumb = nullptr;
+    lv_obj_t* badges[2]{};
+    int indices[2] = {-1, -1};
+    lv_coord_t bar_width = 0;
+};
+
+static BookHomeProgressWidgets home_progress;
+
+static constexpr lv_coord_t kHomeBarInset = 2;
+
+static bool UpdateContinueProgress(const HomeStats& stats);
+
 void RenderReadingHome() {
     auto& st = Book_State();
     if (st.shelf.list_body == nullptr) {
         return;
     }
-    CancelListCoverFill();
+    home_progress = {};
+    home_progress.root = st.shelf.list_scr;
     lv_obj_set_style_layout(st.shelf.list_body, LV_LAYOUT_FLEX, 0);
     lv_obj_set_flex_flow(st.shelf.list_body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(st.shelf.list_body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
@@ -63,6 +78,7 @@ void RenderReadingHome() {
         lv_obj_add_flag(st.shelf.list_footer, LV_OBJ_FLAG_HIDDEN);
     }
 
+    const auto week_stats = BookHomeSnapshotLoadWeekStats();
     const HomeStats stats = CollectHomeStats(st.shelf.books);
     const lv_coord_t content_w = Book_ContentWidth();
 
@@ -111,19 +127,6 @@ void RenderReadingHome() {
     lv_obj_clear_flag(cont, LV_OBJ_FLAG_CLICKABLE);
     Book_DisableScroll(cont);
 
-    char prog_txt[32];
-    int bar_pct = 0;
-    if (stats.continue_progress_x10 >= 0) {
-        bar_pct = std::clamp(stats.continue_progress_x10 / 10, 0, 100);
-        const char* fmt = LangString_BOOK_READ_PCT_FMT;
-        const char* pct = std::strchr(fmt, '%');
-        std::snprintf(prog_txt, sizeof(prog_txt), "%.*s %d%%", pct ? static_cast<int>(pct - fmt) : 0, fmt, bar_pct);
-    } else if (stats.continue_index >= 0) {
-        std::snprintf(prog_txt, sizeof(prog_txt), "%s", LangString_BOOK_START);
-    } else {
-        std::snprintf(prog_txt, sizeof(prog_txt), "%s", LangString_BOOK_NO_CONTINUE);
-    }
-
     // 百分比 + 进度条成组贴顶，避免 SPACE_BETWEEN 把条甩到中间
     lv_obj_t* top_block = lv_obj_create(cont);
     lv_obj_remove_style_all(top_block);
@@ -136,13 +139,14 @@ void RenderReadingHome() {
     Book_DisableScroll(top_block);
 
     lv_obj_t* cont_sub = lv_label_create(top_block);
-    lv_label_set_text(cont_sub, prog_txt);
+    home_progress.label = cont_sub;
     lv_obj_set_style_text_font(cont_sub, list_f, 0);
     lv_obj_set_style_text_color(cont_sub, UiColorBackground(), 0);
     lv_obj_set_width(cont_sub, cont_w - kContPad * 2);
     lv_obj_clear_flag(cont_sub, LV_OBJ_FLAG_CLICKABLE);
 
     const lv_coord_t bar_w = cont_w - kContPad * 2;
+    home_progress.bar_width = bar_w;
     lv_obj_t* bar_wrap = lv_obj_create(top_block);
     lv_obj_remove_style_all(bar_wrap);
     lv_obj_set_size(bar_wrap, bar_w, std::max(kHomeProgBarH, kHomeThumbW));
@@ -163,28 +167,19 @@ void RenderReadingHome() {
     Book_DisableScroll(bar_track);
 
     // 白底轨道 + 黑色已读；内缩留白缝，避免黑填与卡面黑底糊边
-    constexpr lv_coord_t kBarInset = 2;
-    if (bar_pct > 0) {
-        const lv_coord_t inner_h = kHomeProgBarH - 2 * kBarInset;
-        lv_coord_t fg_w = static_cast<lv_coord_t>((bar_w - 2 * kBarInset) * bar_pct / 100);
-        if (fg_w < inner_h) {
-            fg_w = inner_h;
-        }
-        if (fg_w > bar_w - 2 * kBarInset) {
-            fg_w = bar_w - 2 * kBarInset;
-        }
-        lv_obj_t* bar_fg = lv_obj_create(bar_track);
-        lv_obj_remove_style_all(bar_fg);
-        lv_obj_set_size(bar_fg, fg_w, inner_h);
-        lv_obj_set_pos(bar_fg, kBarInset, kBarInset);
-        lv_obj_set_style_bg_color(bar_fg, UiColorForeground(), 0);
-        lv_obj_set_style_bg_opa(bar_fg, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(bar_fg, inner_h / 2, 0);
-        lv_obj_clear_flag(bar_fg, LV_OBJ_FLAG_CLICKABLE);
-        Book_DisableScroll(bar_fg);
-    }
+    auto* bar_fg = lv_obj_create(bar_track);
+    home_progress.fill = bar_fg;
+    lv_obj_remove_style_all(bar_fg);
+    lv_obj_set_height(bar_fg, kHomeProgBarH - 2 * kHomeBarInset);
+    lv_obj_set_pos(bar_fg, kHomeBarInset, kHomeBarInset);
+    lv_obj_set_style_bg_color(bar_fg, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(bar_fg, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(bar_fg, (kHomeProgBarH - 2 * kHomeBarInset) / 2, 0);
+    lv_obj_clear_flag(bar_fg, LV_OBJ_FLAG_CLICKABLE);
+    Book_DisableScroll(bar_fg);
 
     lv_obj_t* thumb = lv_obj_create(bar_wrap);
+    home_progress.thumb = thumb;
     lv_obj_remove_style_all(thumb);
     lv_obj_set_size(thumb, kHomeThumbW, kHomeThumbW);
     lv_obj_set_style_bg_color(thumb, UiColorBackground(), 0);
@@ -192,13 +187,10 @@ void RenderReadingHome() {
     lv_obj_set_style_radius(thumb, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(thumb, 2, 0);
     lv_obj_set_style_border_color(thumb, UiColorForeground(), 0);
-    lv_coord_t thumb_x = 0;
-    if (bar_pct > 0) {
-        thumb_x = static_cast<lv_coord_t>((bar_w - kHomeThumbW) * bar_pct / 100);
-    }
-    lv_obj_set_pos(thumb, thumb_x, (std::max(kHomeProgBarH, kHomeThumbW) - kHomeThumbW) / 2);
+    lv_obj_set_y(thumb, (std::max(kHomeProgBarH, kHomeThumbW) - kHomeThumbW) / 2);
     lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
     Book_DisableScroll(thumb);
+    UpdateContinueProgress(stats);
 
     lv_obj_t* cont_btn = lv_obj_create(cont);
     lv_obj_remove_style_all(cont_btn);
@@ -222,7 +214,6 @@ void RenderReadingHome() {
     lv_obj_center(cont_btn_lbl);
     lv_obj_clear_flag(cont_btn_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-    const auto week_stats = BookHomeSnapshotLoadWeekStats();
     constexpr uint32_t kDaySeconds = 24u * 60u * 60u;
     // 本地日历周，周一到周日；零时长使用淡灰基线。
     lv_obj_t* week = lv_obj_create(dash);
@@ -326,9 +317,7 @@ void RenderReadingHome() {
     char duration[24], weekly[24], finished[24];
     FormatHomeDurationShort(duration, sizeof(duration), stats.total_seconds);
     if (week_stats.valid) {
-        const bool hours = week_stats.total_seconds >= 3600;
-        std::snprintf(weekly, sizeof(weekly), "%.1f%s",
-                      static_cast<double>(week_stats.total_seconds) / (hours ? 3600.0 : 60.0), hours ? "h" : "m");
+        FormatHomeDurationShort(weekly, sizeof(weekly), week_stats.total_seconds);
     } else {
         std::snprintf(weekly, sizeof(weekly), "%.1fm", static_cast<double>(week_stats.undated_seconds) / 60.0);
     }
@@ -338,7 +327,8 @@ void RenderReadingHome() {
     make_stat_col(2, finished, LangString_BOOK_FINISHED);
     make_vgap(UiSy(24));
 
-    // 最近阅读：标题旁放置封面进度开关。
+    const lv_coord_t recent_cell_w = (content_w - kHomeGap) / 2;
+    // 最近阅读：进度开关紧邻标题，上传按钮与第二个封面左侧对齐。
     {
         lv_obj_t* recent_hdr = lv_obj_create(st.shelf.list_body);
         lv_obj_remove_style_all(recent_hdr);
@@ -356,38 +346,55 @@ void RenderReadingHome() {
         lv_obj_set_style_text_color(recent_lbl, UiColorForeground(), 0);
         lv_obj_clear_flag(recent_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-        const bool show_progress = BookReaderPrefsShowShelfProgress() != 0;
-        lv_obj_t* progress_button = lv_obj_create(recent_hdr);
-        lv_obj_remove_style_all(progress_button);
-        lv_obj_set_size(progress_button, LV_SIZE_CONTENT, kShelfViewBtnH);
-        lv_obj_set_style_pad_hor(progress_button, UiSx(12), 0);
-        lv_obj_set_style_border_width(progress_button, 2, 0);
-        lv_obj_set_style_border_color(progress_button, UiColorForeground(), 0);
-        lv_obj_set_style_radius(progress_button, UiSx(4), 0);
-        lv_obj_set_style_bg_color(progress_button, show_progress ? UiColorForeground() : UiColorBackground(), 0);
-        lv_obj_set_style_bg_opa(progress_button, LV_OPA_COVER, 0);
-        lv_obj_add_flag(progress_button, LV_OBJ_FLAG_CLICKABLE);
-        Book_DisableScroll(progress_button);
-        HapticAttachClick(progress_button);
-        lv_obj_add_event_cb(
-            progress_button,
-            [](lv_event_t* e) {
-                lv_event_stop_bubbling(e);
-                BookReaderPrefsSetShowShelfProgress(!BookReaderPrefsShowShelfProgress());
-                RenderReadingHome();
-            },
-            LV_EVENT_CLICKED, nullptr);
+        auto make_recent_button = [&](const char* text, bool selected, lv_event_cb_t click,
+                                      const char* icon_path = nullptr) {
+            auto* button = lv_obj_create(recent_hdr);
+            lv_obj_remove_style_all(button);
+            lv_obj_set_size(button, LV_SIZE_CONTENT, kShelfViewBtnH);
+            lv_obj_set_style_pad_hor(button, UiSx(12), 0);
+            lv_obj_set_style_border_width(button, 2, 0);
+            lv_obj_set_style_border_color(button, UiColorForeground(), 0);
+            lv_obj_set_style_radius(button, UiSx(4), 0);
+            lv_obj_set_style_bg_color(button, selected ? UiColorForeground() : UiColorBackground(), 0);
+            lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+            lv_obj_set_flex_flow(button, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(button, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+            Book_DisableScroll(button);
+            HapticAttachClick(button);
+            lv_obj_add_event_cb(button, click, LV_EVENT_CLICKED, nullptr);
 
-        lv_obj_t* progress_label = lv_label_create(progress_button);
-        lv_label_set_text(progress_label, LangString_BOOK_FOOTER_PROGRESS);
-        lv_obj_set_style_text_font(progress_label, item_f, 0);
-        lv_obj_set_style_text_color(progress_label, show_progress ? UiColorBackground() : UiColorForeground(), 0);
-        lv_obj_center(progress_label);
-        lv_obj_clear_flag(progress_label, LV_OBJ_FLAG_CLICKABLE);
+            if (icon_path != nullptr) {
+                lv_obj_set_style_pad_column(button, UiSx(6), 0);
+                auto* icon = lv_image_create(button);
+                lv_image_set_src(icon, HomeIconSource(icon_path));
+                lv_obj_set_size(icon, UiSx(20), UiSx(20));
+                lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+                lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
+                lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+                lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+            }
+
+            auto* label = lv_label_create(button);
+            lv_label_set_text(label, text);
+            lv_obj_set_style_text_font(label, item_f, 0);
+            lv_obj_set_style_text_color(label, selected ? UiColorBackground() : UiColorForeground(), 0);
+            lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
+            return button;
+        };
+        const bool show_progress = BookReaderPrefsShowShelfProgress() != 0;
+        make_recent_button(LangString_BOOK_FOOTER_PROGRESS, show_progress, [](lv_event_t* e) {
+            lv_event_stop_bubbling(e);
+            BookReaderPrefsSetShowShelfProgress(!BookReaderPrefsShowShelfProgress());
+            RequestRenderBookLibrary();
+        });
+        auto* sync_button = make_recent_button(LangString_BOOK_READING_SYNC, false, OnReadingSyncClicked,
+                                               "A:ic_app_home_cloud.spng");
+        lv_obj_add_flag(sync_button, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_align(sync_button, LV_ALIGN_LEFT_MID, recent_cell_w + kHomeGap, 0);
 
         make_vgap(8);
 
-        const lv_coord_t recent_cell_w = (content_w - kHomeGap) / 2;
         lv_obj_update_layout(st.shelf.list_body);
         const lv_coord_t available_h = lv_obj_get_content_height(st.shelf.list_body);
         const lv_coord_t reserved_h = dash_h + UiSy(34) + stats_block_h + UiSy(24) + kShelfViewToggleH + 8 +
@@ -411,8 +418,7 @@ void RenderReadingHome() {
             lv_obj_set_size(host, recent_cell_w, recent_cover_h);
             lv_obj_set_style_pad_all(host, kCoverFrameBorder, 0);
             lv_obj_set_style_bg_color(host, UiColorSurface(0xF0F0F0), 0);
-            lv_obj_set_style_bg_opa(host, LV_OPA_COVER, 0);
-            StyleBookCoverFrame(host);
+            StyleBookCoverFrame(host, false);
             lv_obj_clear_flag(host, LV_OBJ_FLAG_CLICKABLE);
             Book_DisableScroll(host);
 
@@ -431,8 +437,17 @@ void RenderReadingHome() {
         for (int k = 0; k < 2; ++k) {
             const int idx = stats.has_recent ? stats.recent_indices[k] : -1;
             if (idx >= 0 && idx < static_cast<int>(st.shelf.books.size())) {
-                CreateBookCoverCell(recent_row, st.shelf.books[static_cast<size_t>(idx)], idx, recent_cell_w,
-                                    recent_cover_h, st.shelf.recent_covers, false, kRecentTitleGap, true);
+                auto* cell = CreateBookCoverCell(recent_row, st.shelf.books[static_cast<size_t>(idx)], idx,
+                                                 recent_cell_w, recent_cover_h, st.shelf.recent_covers, false,
+                                                 kRecentTitleGap, true);
+                auto* host = lv_obj_get_child(cell, 0);
+                home_progress.indices[k] = idx;
+                if (show_progress) {
+                    auto* badge = lv_obj_get_child(host, -1);
+                    if (lv_obj_check_type(badge, &lv_obj_class)) {
+                        home_progress.badges[k] = badge;
+                    }
+                }
             } else {
                 make_empty_recent_slot(recent_row);
             }
@@ -441,26 +456,70 @@ void RenderReadingHome() {
         make_vgap(kHomeShelfTopGap);
     }
 
-    // —— 底部「我的书架 >」——
-    lv_obj_t* shelf_btn = lv_obj_create(st.shelf.list_body);
-    lv_obj_remove_style_all(shelf_btn);
-    lv_obj_set_size(shelf_btn, content_w, kHomeShelfBtnH);
-    lv_obj_set_style_bg_color(shelf_btn, UiColorForeground(), 0);
-    lv_obj_set_style_bg_opa(shelf_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(shelf_btn, kHomeShelfBtnRadius, 0);
-    lv_obj_add_flag(shelf_btn, LV_OBJ_FLAG_CLICKABLE);
-    Book_DisableScroll(shelf_btn);
-    HapticAttachClick(shelf_btn);
-    lv_obj_add_event_cb(shelf_btn, OnOpenShelfClicked, LV_EVENT_CLICKED, nullptr);
+    auto* button = lv_obj_create(st.shelf.list_body);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, content_w, kHomeShelfBtnH);
+    lv_obj_set_style_bg_color(button, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(button, kHomeShelfBtnRadius, 0);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    Book_DisableScroll(button);
+    HapticAttachClick(button);
+    lv_obj_add_event_cb(button, OnOpenShelfClicked, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t* shelf_lbl = lv_label_create(shelf_btn);
-    char shelf_txt[64];
-    std::snprintf(shelf_txt, sizeof(shelf_txt), "%s  >", LangString_BOOK_SHELF_TITLE);
-    lv_label_set_text(shelf_lbl, shelf_txt);
-    lv_obj_set_style_text_font(shelf_lbl, list_f, 0);
-    lv_obj_set_style_text_color(shelf_lbl, UiColorBackground(), 0);
-    lv_obj_center(shelf_lbl);
-    lv_obj_clear_flag(shelf_lbl, LV_OBJ_FLAG_CLICKABLE);
+    auto* label = lv_label_create(button);
+    lv_obj_set_width(label, lv_pct(100));
+    lv_obj_set_style_text_font(label, list_f, 0);
+    lv_obj_set_style_text_color(label, UiColorBackground(), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_label_set_text_fmt(label, "%s  >", LangString_BOOK_SHELF_TITLE);
+    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(label);
+}
 
-    ScheduleListCoverFill();
+static bool UpdateContinueProgress(const HomeStats& stats) {
+    const int percent = std::clamp(stats.continue_progress_x10 / 10, 0, 100);
+    char text[32];
+    if (stats.continue_progress_x10 >= 0) {
+        const char* format = LangString_BOOK_READ_PCT_FMT;
+        const char* marker = std::strchr(format, '%');
+        const int prefix = marker ? static_cast<int>(marker - format) : 0;
+        std::snprintf(text, sizeof(text), "%.*s %d%%", prefix, format, percent);
+    } else {
+        std::snprintf(text, sizeof(text), "%s", stats.continue_index >= 0 ? LangString_BOOK_START
+                                                                        : LangString_BOOK_NO_CONTINUE);
+    }
+    if (std::strcmp(lv_label_get_text(home_progress.label), text) == 0) {
+        return false;
+    }
+    lv_label_set_text(home_progress.label, text);
+    const auto inner_width = home_progress.bar_width - 2 * kHomeBarInset;
+    const auto inner_height = kHomeProgBarH - 2 * kHomeBarInset;
+    const auto fill = std::min<int>(inner_width, std::max<int>(inner_height, inner_width * percent / 100));
+    lv_obj_set_width(home_progress.fill, fill);
+    if (percent) {
+        lv_obj_remove_flag(home_progress.fill, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(home_progress.fill, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_x(home_progress.thumb, (home_progress.bar_width - kHomeThumbW) * percent / 100);
+    return true;
+}
+
+bool RefreshReadingHomeProgress() {
+    const auto& shelf = Book_State().shelf;
+    if (home_progress.root != lv_screen_active() || home_progress.root != shelf.list_scr ||
+        shelf.back_root != BookUiState::NavRoot::kHome) {
+        return false;
+    }
+    bool changed = UpdateContinueProgress(CollectHomeStats(shelf.books));
+    for (int i = 0; i < 2; ++i) {
+        const int index = home_progress.indices[i];
+        if (home_progress.badges[i] && index >= 0 && index < static_cast<int>(shelf.books.size())) {
+            changed |= Book_UpdateProgressPctBadge(home_progress.badges[i],
+                                                   Book_CachedProgressX10OrZero(shelf.books[index].path.c_str()));
+        }
+    }
+    return changed;
 }

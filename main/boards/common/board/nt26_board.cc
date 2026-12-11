@@ -271,6 +271,14 @@ bool Nt26Board::StartOrRestartModem(int timeout_ms, bool resume) {
                         break;
                 }
             });
+        modem_->SetUrcCallback([this, my_epoch](const std::string& urc) {
+            if (powered_.load(std::memory_order_acquire) &&
+                my_epoch == lifecycle_epoch_.load(std::memory_order_acquire)) {
+                if (auto callback = voice_urc_callback_.load(std::memory_order_acquire)) {
+                    callback(urc);
+                }
+            }
+        });
         started = modem_;
     }
 
@@ -559,6 +567,10 @@ esp_err_t Nt26Board::DisableRadioLocked() {
         ESP_LOGW(TAG, "operation=cell_radio stage=offline code=%d", int(error));
     }
     return error;
+}
+
+void Nt26Board::SetVoiceUrcCallback(void (*callback)(const std::string&)) {
+    voice_urc_callback_.store(callback, std::memory_order_release);
 }
 
 esp_err_t Nt26Board::PauseNetwork() {

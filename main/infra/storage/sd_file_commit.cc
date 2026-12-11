@@ -5,9 +5,7 @@
 #include <unistd.h>
 #include <esp_log.h>
 #include "sd_file_commit.h"
-#ifndef EBOOK_EMULATOR
 #include "boards/common/storage/sd_access.h"
-#endif
 
 static std::mutex s_commit_mutex;
 
@@ -24,7 +22,6 @@ SdCommitResult SdCommitFile(const std::string& temporary, const std::string& tar
     if (error) {
         *error = {};
     }
-    #ifndef EBOOK_EMULATOR
     SdAccessTransaction transaction;
     if (!transaction) {
         if (error) {
@@ -33,7 +30,6 @@ SdCommitResult SdCommitFile(const std::string& temporary, const std::string& tar
         LogStorageError("SdCommit", transaction.Error());
         return SdCommitResult::IoError;
     }
-    #endif
     const std::string backup = backup_path.empty() ? target + ".cloud-backup" : backup_path;
     if (temporary.empty() || target.empty() || temporary == target || backup == target || backup == temporary) {
         errno = EINVAL;

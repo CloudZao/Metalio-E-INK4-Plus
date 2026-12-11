@@ -96,7 +96,6 @@ private:
     bool ApplyLocalTtsEnabled(bool enabled);
     bool RejectUnactivatedListening();
     void OnAudioModeReady(uint32_t generation, bool ready);
-    void FlushPendingXiaozhiVoice();
     void EnsureProtocolReady();
     void TeardownProtocol();
     bool EnterContinuousListening();

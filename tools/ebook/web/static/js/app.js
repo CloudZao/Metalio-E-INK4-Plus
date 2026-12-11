@@ -1,19 +1,11 @@
-import { createEpdEmulator } from "./emulator.js";
-
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
-const emulator = createEpdEmulator({ canvasId: "epd-canvas", statusId: "epd-status" });
-
 const state = {
-  lastConvertedId: null,
-  readingBookId: null,
-  readingBookMeta: null,
   uploadId: null,
   pages: 0,
   format: "",
   maxUploadMb: 512,
-  efFont: "misans_25_2.ef",
 };
 
   async function fetchJson(url, options = {}, { failOnHttpError = true } = {}) {
@@ -44,139 +36,10 @@ const state = {
     localStorage.setItem("ebook-theme", cur);
   });
 
-  function scrollToZone(id) {
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
-
-  function highlightActiveBook(bookId) {
-    state.readingBookId = bookId || null;
-    $$(".book-card").forEach((c) => c.classList.toggle("active", c.dataset.id === bookId));
-  }
-
   function updateLibraryCount(n) {
     const el = $("#library-count");
     if (el) el.textContent = n != null ? `书库 ${n} 本` : "书库 —";
   }
-
-  async function renderTocPanel(bookMeta) {
-    const panel = $("#epd-toc-panel");
-    const list = $("#epd-toc-list");
-    const meta = $("#epd-toc-meta");
-    if (!panel || !list) return;
-
-    const items = emulator.getToc();
-    if (!items.length) {
-      panel.hidden = true;
-      list.innerHTML = "";
-      if (meta) meta.textContent = "";
-      return;
-    }
-
-    panel.hidden = false;
-    const cur = emulator.currentTocIndex();
-    if (meta) {
-      const bookTitle = bookMeta?.title ? String(bookMeta.title) : "";
-      meta.textContent = bookTitle ? `${bookTitle} · ${items.length} 章` : `${items.length} 章`;
-    }
-
-    list.innerHTML = items
-      .map(
-        (it) =>
-          `<button type="button" class="toc-item${it.index === cur ? " active" : ""}" data-idx="${it.index}">${escapeHtml(it.title)}</button>`
-      )
-      .join("");
-
-    list.querySelectorAll(".toc-item").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.idx);
-        emulator.goToToc(idx);
-        renderTocPanel(state.readingBookMeta);
-      });
-    });
-
-    const active = list.querySelector(".toc-item.active");
-    if (active) {
-      active.scrollIntoView({ block: "nearest" });
-    }
-  }
-
-  function hideTocPanel() {
-    const panel = $("#epd-toc-panel");
-    const list = $("#epd-toc-list");
-    const meta = $("#epd-toc-meta");
-    if (panel) panel.hidden = true;
-    if (list) list.innerHTML = "";
-    if (meta) meta.textContent = "";
-  }
-
-  async function openInEmulator(bookId) {
-    hideTocPanel();
-    state.readingBookMeta = null;
-    highlightActiveBook(bookId);
-    try {
-      try {
-        state.readingBookMeta = await fetchJson(`/api/book/${encodeURIComponent(bookId)}`);
-      } catch (_) {
-        /* optional */
-      }
-      const ok = await emulator.openBookId(bookId);
-      if (ok) {
-        await renderTocPanel(state.readingBookMeta);
-        scrollToZone("zone-reader");
-        const title = state.readingBookMeta?.title || bookId;
-        $("#epd-status").textContent = `阅读中 · ${title}`;
-      }
-    } catch (err) {
-      $("#epd-status").textContent = String(err.message || err);
-    }
-  }
-
-  async function loadEfFonts() {
-    const sel = $("#ef-font-select");
-    if (!sel) return;
-    try {
-      const data = await fetchJson("/api/fonts/ef");
-      sel.innerHTML = "";
-      for (const f of data.fonts || []) {
-        const o = document.createElement("option");
-        o.value = f.id;
-        o.textContent = `${f.name} (${Math.round(f.size / 1024)} KB)`;
-        sel.appendChild(o);
-      }
-      if (data.default) {
-        sel.value = data.default;
-        state.efFont = data.default;
-      }
-    } catch (_) {
-      sel.innerHTML = `<option value="">无 .ef 字体</option>`;
-    }
-  }
-
-  $("#ef-font-select")?.addEventListener("change", async (e) => {
-    state.efFont = e.target.value;
-    try {
-      await emulator.loadEfFont(state.efFont);
-      if (state.readingBookId) {
-        await renderTocPanel(state.readingBookMeta);
-        const title = state.readingBookMeta?.title || state.readingBookId;
-        $("#epd-status").textContent = `阅读中 · ${title} · ${state.efFont}`;
-      }
-    } catch (err) {
-      $("#epd-status").textContent = String(err.message || err);
-    }
-  });
-
-  $("#epd-prev")?.addEventListener("click", () => {
-    emulator.prevPage();
-    renderTocPanel(state.readingBookMeta);
-  });
-  $("#epd-next")?.addEventListener("click", () => {
-    emulator.nextPage();
-    renderTocPanel(state.readingBookMeta);
-  });
-
-  loadEfFonts();
-  emulator.init().catch(() => {});
 
   function syncBinarizeOpts() {
     const keepColor = $("#keep_color")?.checked;
@@ -202,7 +65,7 @@ const state = {
     const tip = $("#binarize-tip");
     if ($("#keep_color")?.checked && tip) {
       tip.textContent =
-        "已勾选保留彩色：文件内以 JPEG 存储；Web 阅读彩色显示；墨水屏设备阅读时仍按原生 EPUB 同款 Bayer 转黑白。";
+        "已勾选保留彩色：文件内以 JPEG 存储；墨水屏设备阅读时仍按原生 EPUB 同款 Bayer 转黑白。";
     }
   }
 
@@ -500,7 +363,6 @@ const state = {
         dl.setAttribute("download", result.file || `${result.id}.ebook`);
       }
       if (actions) actions.hidden = false;
-      state.lastConvertedId = result.id;
       refreshLibrary();
     } catch (err) {
       status.classList.add("err");
@@ -510,11 +372,6 @@ const state = {
     } finally {
       btn.disabled = false;
     }
-  });
-
-  $("#btn-goto-emulator")?.addEventListener("click", async () => {
-    if (!state.lastConvertedId) return;
-    await openInEmulator(state.lastConvertedId);
   });
 
   function sleep(ms) {
@@ -536,7 +393,6 @@ const state = {
       const card = document.createElement("div");
       card.className = "book-card";
       card.dataset.id = b.id;
-      if (b.id === state.readingBookId) card.classList.add("active");
       const mtime = b.mtime || 0;
       const thumb = b.has_cover
         ? `<div class="thumb"><img src="/api/book/${encodeURIComponent(b.id)}/cover?w=96&h=128&t=${mtime}" alt="" loading="lazy" width="48" height="64" /></div>`
@@ -552,7 +408,6 @@ const state = {
               : ""
           }
           <div class="actions">
-            <button class="btn primary" data-open="${escapeAttr(b.id)}" type="button">阅读</button>
             <button class="btn ghost" data-cover="${escapeAttr(b.id)}" type="button" title="替换或注入封面">封面</button>
             <a class="btn ghost" href="/api/book/${encodeURIComponent(b.id)}/download" download="${escapeAttr(b.file || b.id + ".ebook")}" title="下载">↓</a>
             <button class="btn ghost danger" data-del="${escapeAttr(b.id)}" type="button" title="删除">×</button>
@@ -560,9 +415,6 @@ const state = {
         </div>`;
       grid.appendChild(card);
     }
-    grid.querySelectorAll("[data-open]").forEach((btn) =>
-      btn.addEventListener("click", () => openInEmulator(btn.getAttribute("data-open")))
-    );
     grid.querySelectorAll("[data-cover]").forEach((btn) =>
       btn.addEventListener("click", () => pickAndSetCover(btn.getAttribute("data-cover")))
     );
@@ -570,10 +422,6 @@ const state = {
       btn.addEventListener("click", async () => {
         if (!confirm("删除这本书？")) return;
         await fetch(`/api/book/${encodeURIComponent(btn.getAttribute("data-del"))}`, { method: "DELETE" });
-        if (state.readingBookId === btn.getAttribute("data-del")) {
-          state.readingBookId = null;
-          hideTocPanel();
-        }
         refreshLibrary();
       })
     );
@@ -612,9 +460,6 @@ const state = {
     try {
       const data = await fetchJson("/api/library", { method: "DELETE" });
       if (!data.ok) throw new Error(data.error || "清空失败");
-      if (state.lastConvertedId) {
-        state.lastConvertedId = null;
-      }
       await refreshLibrary();
       alert(`已删除 ${data.removed ?? 0} 本`);
     } catch (err) {
@@ -635,7 +480,6 @@ const state = {
     const data = await fetchJson("/api/library/open", { method: "POST", body: fd });
     if (!data.ok) throw new Error(data.error || "打开失败");
     await refreshLibrary();
-    await openInEmulator(data.id);
     if (hint) hint.textContent = `已导入 ${file.name}`;
   }
 

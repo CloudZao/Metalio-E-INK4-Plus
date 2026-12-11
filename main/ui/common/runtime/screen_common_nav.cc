@@ -37,6 +37,7 @@ static int ScreenCommon_back_depth = 0;
 enum class ScreenCommonNavigationKind {
     None,  // 无待处理导航
     To,    // 打开指定页面
+    Replace, // 替换当前页面
     Home,  // 返回首页
     Back,  // 返回上一页面
 };
@@ -77,6 +78,10 @@ static void GoHomeNow() {
 
 static void ExecuteNavigation(const ScreenCommonPendingNavigation& target) {
     PowerCpuWorkHold cpu_work;
+    if (target.kind == ScreenCommonNavigationKind::Replace) {
+        ScreenLoadReplace(target.factory());
+        return;
+    }
     if (s_navigation.prepare != nullptr) {
         s_navigation.prepare();
     }
@@ -203,10 +208,11 @@ void ScreenCommon_GoHomeAsync(void* /*user_data*/) {
     ScreenGoHome();
 }
 
-void ScreenCommon_NavigateBackAsync(void* /*user_data*/) {
-    RequestNavigation(ScreenCommonNavigationKind::Back);
+void ScreenNavigateReplace(ScreenFactory create) {
+    if (create) {
+        RequestNavigation(ScreenCommonNavigationKind::Replace, create);
+    }
 }
-
 
 void ScreenNavigateTo(lv_obj_t* (*create)(), lv_obj_t* (*return_to)()) {
     if (create != nullptr) {
@@ -248,13 +254,22 @@ bool ScreenIsHome() {
 }
 
 void ScreenLoadReplace(lv_obj_t* new_scr) {
+    if (!new_scr) {
+        EpdSetNavigationPending(false);
+        ESP_LOGE(TAG, "operation=load_page result=no_screen");
+        return;
+    }
+    lv_obj_t* old_scr = lv_screen_active();
+    if (old_scr == new_scr) {
+        EpdSetNavigationPending(false);
+        return;
+    }
     PowerCpuWorkHold cpu_work;
     ScreenFrontlightHide();
-    lv_obj_t* old_scr = lv_screen_active();
     EpdCancelPageTurn();
     EpdRequestScreenChange();
     lv_screen_load(new_scr);
-    if (old_scr != nullptr && old_scr != new_scr) {
+    if (old_scr != nullptr) {
         lv_obj_delete_delayed(old_scr, 1);
     }
     // 清掉跨页残留的 press/gesture，避免新页首击被当成旧拖拽吞掉
@@ -271,7 +286,7 @@ void ScreenPollPendingWork() {
         s_navigation.poll_navigation();
     }
     ScreenLvAsyncDrain();
-    UiPageLifecycle::Poll();
+    UiPageLifecycle::Poll(pending_navigation.kind != ScreenCommonNavigationKind::None);
     HapticRefreshZones();
     ScreenScrollbarPoll();
 }

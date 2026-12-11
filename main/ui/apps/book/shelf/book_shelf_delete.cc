@@ -160,7 +160,7 @@ static void ShelfDeleteTick(bool completed) try {
     shelf.selected = -1;
     ReloadShelfDirListing();
     RefreshShelfFooterMode();
-    RequestRenderBookshelfPage();
+    RequestRenderBookLibrary();
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "book batch delete result refresh failed stage=allocate");
     ScreenShowToast(LangString_BOOK_DELETE_FAILED);

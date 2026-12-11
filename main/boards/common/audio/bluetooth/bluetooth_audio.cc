@@ -468,25 +468,6 @@ esp_err_t BluetoothAudio_SetPa(bool on) {
     return s_config.set_pa ? s_config.set_pa(on) : ESP_ERR_INVALID_STATE;
 }
 
-int BluetoothAudio_InputRate() {
-    AudioCodec* codec = BluetoothAudio_GetCodec();
-    return codec != nullptr ? codec->input_sample_rate() : AUDIO_INPUT_SAMPLE_RATE;
-}
-
-int BluetoothAudio_ReadMic(int16_t* dest, int samples) {
-    if (dest == nullptr || samples <= 0 || !BluetoothAudio_EnsureStarted()) {
-        return -1;
-    }
-    AudioCodec* codec = BluetoothAudio_GetCodec();
-    std::vector<int16_t> buf(static_cast<size_t>(samples));
-    if (!codec->InputData(buf)) {
-        return 0;
-    }
-    int got = static_cast<int>(buf.size());
-    std::memcpy(dest, buf.data(), static_cast<size_t>(got) * sizeof(int16_t));
-    return got;
-}
-
 int BluetoothAudio_WriteSpk(const int16_t* data, int samples) {
     if (data == nullptr || samples <= 0 || !BluetoothAudio_EnsureStarted()) {
         return -1;

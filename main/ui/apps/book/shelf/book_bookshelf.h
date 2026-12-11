@@ -37,7 +37,7 @@ bool HandleShelfSearchKey(const char* key);
 lv_obj_t* CreateBookshelfScreen();
 
 /** @brief 渲染书架当前页 */
-void RenderBookshelfPage();
+bool RenderBookshelfPage();
 
 /** @brief 返回书架封面列宽，供显示与预取共用 */
 lv_coord_t ShelfBookWidth();

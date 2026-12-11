@@ -16,11 +16,8 @@
 #include "ui/common/widgets/screen_common.h"
 
 static constexpr lv_coord_t kPad = UiSx(14);
-static constexpr lv_coord_t kRowH = UiSy(66);
 static constexpr lv_coord_t kAvatar = UiSx(40);
 static constexpr lv_coord_t kCallBtn = UiSx(40);
-static constexpr lv_coord_t kBarTop = UiSy(12);
-static constexpr lv_coord_t kBarH = UiSy(40);
 static constexpr lv_coord_t kBarBorder = 2;
 static constexpr uint32_t kDeleteHoldMs = 800;     // 长于 LVGL 默认长按，避免点按稍慢就弹删除
 static constexpr lv_coord_t kHoldSlop = UiSx(12);  // 按住期间位移超过此值视为滑动，不再触发长按或点击
@@ -115,31 +112,31 @@ static void OnRowPressEvent(lv_event_t* e) {
 static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y) {
     const PhoneContact& c = (*s_all)[index];
     const lv_coord_t width = s_ui.list_w;
-    lv_obj_t* parent = PhoneCreateListRow(list, c.name, width, kRowH, row_y, kPad, kAvatar);
+    lv_obj_t* parent = PhoneCreateListRow(list, c.name, width, kPhoneListRowH, row_y, kPad, kAvatar);
 
     const lv_coord_t text_x = kPad + kAvatar + UiSx(10);
     const lv_coord_t text_w = width - text_x - kPad - kCallBtn - UiSx(8);
     const std::string formatted = PhoneFormatNumber(c.number);
     PhoneCreateListTitle(parent, c.name.empty() ? formatted.c_str() : c.name.c_str(),
-                         text_x, UiSy(8), text_w);
+                         text_x, kPhoneListTitleTop, text_w);
     lv_obj_t* number = lv_label_create(parent);
     lv_label_set_text(number, formatted.c_str());
     lv_obj_set_style_text_font(number, UiFont(UiFontRole::Caption), 0);
-    lv_obj_set_pos(number, text_x, kRowH / 2 + UiSy(4));
+    lv_obj_set_pos(number, text_x, kPhoneListRowH / 2 + UiSy(4));
 
     // 头像与姓名号码区域点击进入修改页、长按弹删除确认，覆盖在其上方，不含右侧拨号按钮
     lv_obj_t* hit = lv_obj_create(parent);
     lv_obj_remove_style_all(hit);
-    lv_obj_set_size(hit, text_x + text_w - kPad, kRowH);
+    lv_obj_set_size(hit, text_x + text_w - kPad, kPhoneListRowH);
     lv_obj_set_pos(hit, kPad, 0);
     lv_obj_clear_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
     HapticAttachClick(hit);
     lv_obj_add_event_cb(hit, OnRowPressEvent, LV_EVENT_ALL, reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
 
-    PhoneCreateListCallButton(parent, width - kPad - kCallBtn, (kRowH - kCallBtn) / 2, kCallBtn,
+    PhoneCreateListCallButton(parent, width - kPad - kCallBtn, (kPhoneListRowH - kCallBtn) / 2, kCallBtn,
                               OnCallClicked, reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
-    PhoneCreateListDivider(parent, kPad, kRowH - 1, width - 2 * kPad);
+    PhoneCreateListDivider(parent, kPad, kPhoneListRowH - 1, width - 2 * kPad);
 }
 
 // 姓名按子串匹配；号码忽略输入中的空格，便于按分组显示的格式输入
@@ -167,7 +164,7 @@ static void Rebuild() {
             continue;
         }
         CreateRow(s_ui.list, i, y);
-        y += kRowH;
+        y += kPhoneListRowH;
     }
     if (y == 0) {
         PhoneCreateEmptyHint(s_ui.list, LangString_PHONE_CONTACTS_SEARCH_EMPTY);
@@ -249,8 +246,8 @@ static void CreateSearchBar(lv_obj_t* parent, lv_coord_t width) {
     lv_obj_t* bar = lv_obj_create(parent);
     s_ui.bar = bar;
     lv_obj_remove_style_all(bar);
-    lv_obj_set_size(bar, width - 2 * kPad, kBarH);
-    lv_obj_set_pos(bar, kPad, kBarTop);
+    lv_obj_set_size(bar, width - 2 * kPad, kPhoneListBarH);
+    lv_obj_set_pos(bar, kPad, kPhoneListBarTop);
     lv_obj_set_style_bg_color(bar, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(bar, UiColorForeground(), 0);
@@ -277,7 +274,7 @@ static void CreateSearchBar(lv_obj_t* parent, lv_coord_t width) {
     lv_obj_set_style_text_font(search_icon, &font_awesome_30_1, 0);
     lv_obj_clear_flag(search_icon, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* input = PhoneCreateSingleLineInput(box, LangString_PHONE_CONTACTS_SEARCH_HINT, 0, kBarH - UiSy(8), 2);
+    lv_obj_t* input = PhoneCreateSingleLineInput(box, LangString_PHONE_CONTACTS_SEARCH_HINT, 0, kPhoneListBarH - UiSy(8), 2);
     s_ui.search_input = input;
     lv_obj_set_flex_grow(input, 1);
     lv_obj_add_event_cb(input, OpenSearchKeyboard, LV_EVENT_CLICKED, nullptr);
@@ -300,7 +297,7 @@ void ContactsViewCreate(const PhoneViewArea& area) {
 
     CreateSearchBar(area.root, area.width);
 
-    const lv_coord_t list_top = kBarTop + kBarH + UiSy(12);
+    const lv_coord_t list_top = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap;
     s_ui.list_w = area.width;
     s_ui.list = lv_obj_create(area.root);
     lv_obj_remove_style_all(s_ui.list);

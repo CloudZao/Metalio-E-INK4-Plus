@@ -11,6 +11,7 @@
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/fixed_footer.h"
 #include "ui/apps/app_store/app_store_screen.h"
+#include "ui/apps/settings/settings_common.h"
 #include "assets/lang_app_store.h"
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
@@ -74,8 +75,13 @@ struct AppStoreScreenPage {
     lv_obj_t* status = nullptr;                               // 仅显示空状态
     lv_obj_t* detail = nullptr;                               // 应用详情页面层
     bool detail_expanded[2] = {true, true};                   // 应用描述与更新说明分别保存展开状态
-    lv_obj_t* detail_buttons[3] = {};                         // 详情底部操作按钮
+    lv_obj_t* detail_buttons[4] = {};                         // 打开、检查更新、删除、反馈
     lv_obj_t* confirmation = nullptr;                         // 删除确认框
+    lv_obj_t* feedback = nullptr;                             // 反馈输入层
+    lv_obj_t* feedback_input = nullptr;                       // 反馈正文
+    lv_obj_t* feedback_keyboard = nullptr;                    // 反馈拼音键盘
+    lv_obj_t* feedback_footer = nullptr;                      // 键盘收起后的提交栏
+    UiModal feedback_modal;                                  // 反馈输入期间的按键与离页处理
     AppStoreScreenFilter filter = AppStoreScreenFilter::All;  // 当前生效条件
     AppStoreOperation pending_operation = AppStoreOperation::Scan;  // 当前工作类型
     bool expanded = false;    // 筛选是否展开
@@ -153,6 +159,15 @@ static const AppStoreItem* Find(const std::vector<AppStoreItem>& items, const st
     return nullptr;
 }
 
+static const AppStoreItem* AvailableUpdate(const AppStoreScreenPage* page, const std::string& id) {
+    const auto* local = Find(page->installed, id);
+    const auto* remote = Find(page->catalog, id);
+    if (!local || !remote || !AppStoreNewer(remote->version, local->version)) {
+        return nullptr;
+    }
+    return remote;
+}
+
 static bool ContainsIgnoreAsciiCase(const std::string& text, const std::string& query) {
     return query.empty() || std::search(text.begin(), text.end(), query.begin(), query.end(),
         [](unsigned char a, unsigned char b) {
@@ -222,7 +237,7 @@ static bool FlipStoreList(int direction);
 
 static bool ScrollStorePage(int direction) {
     auto* page = s_current;
-    if (!page || page->expanded || page->confirmation || page->search_panel) {
+    if (!page || page->expanded || page->confirmation || page->search_panel || page->feedback) {
         return false;
     }
     if (page->detail) {
@@ -251,6 +266,14 @@ static lv_obj_t* Title(lv_obj_t* parent, const char* text, int top) {
     lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(title, 24, top + 24);
     return title;
+}
+
+static void BackButton(lv_obj_t* parent, lv_obj_t* title, lv_event_cb_t callback, void* context) {
+    auto* back = SettingsCreateBackButton(parent, nullptr);
+    lv_obj_update_layout(title);
+    lv_obj_set_pos(back, UiSx(6), lv_obj_get_y(title) + (lv_obj_get_height(title) - UiSy(48)) / 2);
+    lv_obj_add_event_cb(back, callback, LV_EVENT_CLICKED, context);
+    lv_obj_move_foreground(back);
 }
 
 static lv_obj_t* Button(lv_obj_t* parent, const char* text, int width, int height, lv_event_cb_t callback,
@@ -398,7 +421,10 @@ static void ActionText(lv_obj_t* button, const AppStoreScreenPage* page, const s
     const bool queued = Queued(page, id);
     auto* label = lv_obj_get_child(button, 0);
     const auto status = InstallStatus(page, id);
-    lv_label_set_text(label, queued ? status.c_str() : installed ? LangString_STORE_RUN : LangString_STORE_INSTALL);
+    const bool update = AvailableUpdate(page, id) != nullptr;
+    lv_label_set_text(label, queued ? status.c_str()
+                           : update ? LangString_STORE_UPDATE
+                           : installed ? LangString_STORE_RUN : LangString_STORE_INSTALL);
     lv_obj_set_style_text_font(label, UiFont(queued ? UiFontRole::Caption : UiFontRole::Title), 0);
 }
 
@@ -534,40 +560,42 @@ static void Feedback(AppStoreScreenPage* page) {
         if (row) {
             auto* action = row->action;
             const bool queued = Queued(page, row->item.app_id);
+            const bool update = AvailableUpdate(page, row->item.app_id) != nullptr;
             ActionText(action, page, row->item.app_id, row->installed);
             SetBlocked(action, queued ? (CurrentInstall(page, row->item.app_id) && page->pending->cancelled.load())
-                               : row->installed ? !CanOpen(page)
-                                                : !CanInstall(page));
+                               : update || !row->installed ? !CanInstall(page)
+                                                           : !CanOpen(page));
         }
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         auto* button = page->detail_buttons[i];
         if (button) {
             if (i == 1) {
                 SetBlocked(button, Working(page) && !HasDownloads(page));
                 continue;
             }
-            const bool installed = Find(page->installed, page->selected.app_id);
-            const bool queued = Queued(page, page->selected.app_id);
-            if (i == 0) {
-                ActionText(button, page, page->selected.app_id, installed);
+            if (i != 0) {
+                SetBlocked(button, Working(page));
+                continue;
             }
-            SetBlocked(button,
-                       i == 0
-                           ? (queued ? (CurrentInstall(page, page->selected.app_id) && page->pending->cancelled.load())
-                              : installed ? !CanOpen(page)
-                                          : !CanInstall(page))
-                           : Working(page));
+            const bool installed = Find(page->installed, page->selected.app_id);
+            const bool update = AvailableUpdate(page, page->selected.app_id) != nullptr;
+            const bool queued = Queued(page, page->selected.app_id);
+            ActionText(button, page, page->selected.app_id, installed);
+            SetBlocked(button, queued ? (CurrentInstall(page, page->selected.app_id) && page->pending->cancelled.load())
+                              : update || !installed ? !CanInstall(page)
+                                                     : !CanOpen(page));
         }
     }
 }
 
 static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const AppStoreItem& item = {},
-                  size_t number = 1) {
+                  size_t number = 1, const std::string& message = {}) {
     if (page->pending || page->standby) {
         return false;
     }
     if (operation != AppStoreOperation::Scan && operation != AppStoreOperation::Remove &&
+        operation != AppStoreOperation::Feedback &&
         !AppStoreNormalizeServer(page->server)) {
         ESP_LOGW("AppStore", "operation=start stage=server_config result=invalid");
         Notice(page, LangString_STORE_SERVER_ERROR);
@@ -588,7 +616,7 @@ static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const A
     if (operation == AppStoreOperation::Refresh) {
         pagination = AppStoreCatalogPage{};
     }
-    auto result = AppStoreSubmit(operation, page->server, item, std::move(pagination));
+    auto result = AppStoreSubmit(operation, page->server, item, std::move(pagination), message);
     if (!result) {
         Notice(page, LangString_STORE_MEMORY_ERROR);
         return false;
@@ -606,6 +634,7 @@ static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const A
             ? LangString_STORE_FETCHING
         : operation == AppStoreOperation::CheckUpdate ? LangString_STORE_CHECKING
         : operation == AppStoreOperation::Remove      ? LangString_STORE_REMOVING
+        : operation == AppStoreOperation::Feedback    ? LangString_STORE_FEEDBACK_SENDING
                                                             : LangString_STORE_INSTALLING;
     // 事件回调内保留被点击按钮，只更新通知与可用状态。
     if (operation == AppStoreOperation::Install || operation == AppStoreOperation::Update) {
@@ -624,7 +653,9 @@ static void PumpQueue(AppStoreScreenPage* page) {
     }
     const AppStoreItem item = page->queue.front();
     page->queue.erase(page->queue.begin());
-    if (!Start(page, AppStoreOperation::Install, item)) {
+    const auto operation =
+        Find(page->installed, item.app_id) ? AppStoreOperation::Update : AppStoreOperation::Install;
+    if (!Start(page, operation, item)) {
         page->queue.clear();
         page->install_hold.reset();
     }
@@ -704,7 +735,159 @@ static void CloseConfirmation(AppStoreScreenPage* page) {
     page->update_candidate = {};
 }
 
+static void CloseFeedback(AppStoreScreenPage* page) {
+    if (!page || !page->feedback) {
+        return;
+    }
+    page->feedback_modal.Unbind();
+    DeferLayerDeletion(page->feedback);
+    page->feedback = nullptr;
+    page->feedback_input = nullptr;
+    page->feedback_keyboard = nullptr;
+    page->feedback_footer = nullptr;
+}
+
+static bool Inside(const lv_obj_t* object, const lv_obj_t* ancestor) {
+    while (object) {
+        if (object == ancestor) {
+            return true;
+        }
+        object = lv_obj_get_parent(object);
+    }
+    return false;
+}
+
+static void ShowFeedbackKeyboard(AppStoreScreenPage* page, bool show) {
+    if (!page->feedback_keyboard || !page->feedback_footer) {
+        return;
+    }
+    if (show) {
+        lv_obj_remove_flag(page->feedback_keyboard, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(page->feedback_footer, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_state(page->feedback_input, LV_STATE_FOCUSED);
+        lv_obj_set_style_opa(page->feedback_input, LV_OPA_COVER, LV_PART_CURSOR);
+    } else {
+        lv_obj_add_flag(page->feedback_keyboard, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(page->feedback_footer, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_state(page->feedback_input, LV_STATE_FOCUSED);
+        lv_obj_set_style_opa(page->feedback_input, LV_OPA_TRANSP, LV_PART_CURSOR);
+    }
+    EpdRequestScreenChange();
+    lv_obj_invalidate(page->root);
+}
+
+static void FeedbackOutsideClick(lv_event_t* event) {
+    auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
+    auto* target = lv_event_get_target_obj(event);
+    if (!page || !page->feedback_keyboard || Inside(target, page->feedback_keyboard)) {
+        return;
+    }
+    if (lv_obj_has_flag(page->feedback_keyboard, LV_OBJ_FLAG_HIDDEN)) {
+        if (Inside(target, page->feedback_input)) {
+            ShowFeedbackKeyboard(page, true);
+        }
+        return;
+    }
+    ShowFeedbackKeyboard(page, false);
+}
+
+static void SubmitFeedback(AppStoreScreenPage* page) {
+    if (!page || !page->feedback_input) {
+        return;
+    }
+    const char* text = lv_textarea_get_text(page->feedback_input);
+    if (!text || text[0] == '\0') {
+        ScreenShowToast(LangString_STORE_FEEDBACK_EMPTY);
+        return;
+    }
+    const auto* installed = Find(page->installed, page->selected.app_id);
+    if (!installed) {
+        return;
+    }
+    const std::string message = text;
+    if (Start(page, AppStoreOperation::Feedback, *installed, 1, message)) {
+        CloseFeedback(page);
+    }
+}
+
+static void OpenFeedback(lv_event_t* event) {
+    auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
+    if (!page || page->feedback || page->confirmation || Working(page) || !Find(page->installed, page->selected.app_id)) {
+        return;
+    }
+    auto* layer = Container(page->root);
+    lv_obj_set_pos(layer, 0, ScreenStatusBarHeight());
+    lv_obj_set_size(layer, LV_HOR_RES, LV_VER_RES - ScreenStatusBarHeight());
+    lv_obj_add_flag(layer, LV_OBJ_FLAG_CLICKABLE);
+    page->feedback = layer;
+    page->feedback_modal.Bind(layer, [](void* context) { CloseFeedback(static_cast<AppStoreScreenPage*>(context)); }, page);
+    auto* title = Title(layer, LangString_STORE_FEEDBACK_TITLE, 0);
+    BackButton(layer, title, [](lv_event_t* event) {
+        CloseFeedback(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
+    }, page);
+    const int shell_height = LV_VER_RES - ScreenStatusBarHeight() - 100;
+    ScreenFixedFooter frame;
+    frame.Create(layer, LV_HOR_RES - 40, shell_height, 200, UiColorForeground());
+    auto* shell = frame.Root();
+    lv_obj_set_pos(shell, 20, 84);
+    Frame(shell, 1, 2);
+    auto* footer = frame.Footer();
+    page->feedback_footer = footer;
+    lv_obj_set_height(footer, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(footer, 200, 0);
+    lv_obj_set_style_pad_top(footer, 16, 0);
+    lv_obj_set_style_pad_hor(footer, 16, 0);
+    lv_obj_set_style_border_width(footer, 1, 0);
+    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(footer, 14, 0);
+    lv_obj_update_layout(footer);
+    const int footer_width = lv_obj_get_content_width(footer);
+    auto* limit_row = Container(footer);
+    lv_obj_set_size(limit_row, LV_PCT(100), 72);
+    auto* limit = Label(limit_row, LangString_STORE_FEEDBACK_LIMIT, footer_width);
+    lv_obj_set_style_text_align(limit, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(limit, LV_ALIGN_CENTER, 0, 0);
+    Button(footer, LangString_STORE_FEEDBACK, footer_width, 72, [](lv_event_t* event) {
+        SubmitFeedback(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
+    }, page);
+    lv_obj_add_flag(footer, LV_OBJ_FLAG_HIDDEN);
+    auto* content = frame.Content();
+    lv_obj_set_style_pad_all(content, 16, 0);
+    auto* input = lv_textarea_create(content);
+    page->feedback_input = input;
+    lv_obj_remove_style_all(input);
+    lv_obj_set_size(input, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_text_font(input, UiFont(), 0);
+    lv_obj_set_style_text_color(input, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(input, LV_OPA_TRANSP, 0);
+    lv_textarea_set_max_length(input, 300);
+    lv_textarea_set_placeholder_text(input, LangString_STORE_FEEDBACK_HINT);
+    lv_obj_set_style_border_color(input, UiColorForeground(), LV_PART_CURSOR);
+    lv_obj_set_style_border_width(input, 2, LV_PART_CURSOR);
+    lv_obj_set_style_border_side(input, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+    lv_obj_set_style_pad_left(input, -2, LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(input, 0, LV_PART_CURSOR);
+    auto* keyboard = ScreenPinyinInputCreate(layer, input, nullptr);
+    if (!keyboard) {
+        CloseFeedback(page);
+        ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+        return;
+    }
+    page->feedback_keyboard = keyboard;
+    for (lv_obj_t* object : {title, shell, content, footer, input}) {
+        lv_obj_add_flag(object, LV_OBJ_FLAG_EVENT_BUBBLE);
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(input); ++i) {
+        lv_obj_add_flag(lv_obj_get_child(input, i), LV_OBJ_FLAG_EVENT_BUBBLE);
+    }
+    lv_obj_add_event_cb(layer, FeedbackOutsideClick, LV_EVENT_CLICKED, page);
+    lv_obj_add_state(input, LV_STATE_FOCUSED);
+    EpdRequestScreenChange();
+    lv_obj_invalidate(page->root);
+}
+
 static void CloseDetails(AppStoreScreenPage* page) {
+    CloseFeedback(page);
     CloseConfirmation(page);
     if (page->detail) {
         EpdRequestScreenChange();
@@ -939,7 +1122,7 @@ static void Metadata(lv_obj_t* parent, const char* title, const std::string& val
 }
 
 static void Details(AppStoreScreenPage* page) {
-    if (page->confirmation) {
+    if (page->confirmation || page->feedback) {
         return;
     }
     const bool entering = page->detail == nullptr;
@@ -952,6 +1135,9 @@ static void Details(AppStoreScreenPage* page) {
     lv_obj_set_size(page->detail, LV_HOR_RES, LV_VER_RES - ScreenStatusBarHeight());
     lv_obj_add_flag(page->detail, LV_OBJ_FLAG_CLICKABLE);
     page->detail_title = Title(page->detail, LangString_STORE_DETAILS, 0);
+    BackButton(page->detail, page->detail_title, [](lv_event_t* event) {
+        CloseDetails(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
+    }, page);
     const bool installed = Find(page->installed, page->selected.app_id) != nullptr;
     const int actions_height = installed ? 200 : 112;
     const int shell_height = LV_VER_RES - ScreenStatusBarHeight() - 100;
@@ -1009,25 +1195,31 @@ static void Details(AppStoreScreenPage* page) {
     lv_obj_set_style_pad_row(actions, 14, 0);
     lv_obj_update_layout(actions);
     const int content_width = lv_obj_get_content_width(actions);
-    auto* primary = Button(actions, installed ? LangString_STORE_RUN : LangString_STORE_INSTALL, content_width, 78,
-                           installed ? Run : Install, page, true);
-    page->detail_buttons[0] = primary;
-    if (installed ? !CanOpen(page) : !CanInstall(page)) {
-        lv_obj_add_state(primary, LV_STATE_DISABLED);
+    const int half = (content_width - 16) / 2;
+    const bool has_update = AvailableUpdate(page, page->selected.app_id) != nullptr;
+    lv_obj_t* primary = nullptr;
+    if (installed) {
+        auto* primary_row = Container(actions);
+        lv_obj_set_size(primary_row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(primary_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(primary_row, 16, 0);
+        auto* feedback = Button(primary_row, LangString_STORE_FEEDBACK, half, 72, OpenFeedback, page);
+        primary = Button(primary_row, has_update ? LangString_STORE_UPDATE : LangString_STORE_RUN, half, 72,
+                         has_update ? Install : Run, page, true);
+        page->detail_buttons[3] = feedback;
+    } else {
+        primary = Button(actions, LangString_STORE_INSTALL, content_width, 72, Install, page, true);
     }
+    page->detail_buttons[0] = primary;
     if (installed) {
         auto* row = Container(actions);
         lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_style_pad_column(row, 16, 0);
-        auto* update = Button(row, LangString_STORE_CHECK_UPDATE, (content_width - 16) / 2, 72, Update, page);
-        auto* remove = Button(row, LangString_STORE_REMOVE, (content_width - 16) / 2, 72, Remove, page);
+        auto* update = Button(row, LangString_STORE_CHECK_UPDATE, half, 72, Update, page);
+        auto* remove = Button(row, LangString_STORE_REMOVE, half, 72, Remove, page);
         page->detail_buttons[1] = update;
         page->detail_buttons[2] = remove;
-        if (Working(page)) {
-            lv_obj_add_state(update, LV_STATE_DISABLED);
-            lv_obj_add_state(remove, LV_STATE_DISABLED);
-        }
     }
     lv_obj_update_layout(actions);
     Feedback(page);
@@ -1061,11 +1253,14 @@ static void RowAction(lv_event_t* event) {
         Feedback(row->page);
         return;
     }
-    if (row->installed ? !CanOpen(row->page) : !CanInstall(row->page)) {
+    const AppStoreItem* remote = AvailableUpdate(row->page, row->item.app_id);
+    if (remote || !row->installed ? !CanInstall(row->page) : !CanOpen(row->page)) {
         return;
     }
     row->page->selected = row->item;
-    if (row->installed) {
+    if (remote) {
+        QueueInstall(row->page, *remote);
+    } else if (row->installed) {
         Launch(row->page, row->item);
     } else {
         QueueInstall(row->page, row->item);
@@ -1314,6 +1509,8 @@ static void Tick(AppStoreScreenPage* page) {
             Notice(page, LangString_STORE_CURRENT);
         } else if (catalog_op && !catalog_more) {
             Notice(page, page->scan_error.empty() ? LangString_STORE_REFRESHED : page->scan_error.c_str());
+        } else if (operation == AppStoreOperation::Feedback) {
+            Notice(page, LangString_STORE_FEEDBACK_DONE);
         } else if (operation == AppStoreOperation::CheckUpdate || operation == AppStoreOperation::Detail) {
             page->notice_sticky = false;
             lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
@@ -1580,6 +1777,7 @@ void AppStoreScreen::SetStandby(bool standby) {
         if (page->search_panel) {
             CloseStoreSearch(false);
         }
+        CloseFeedback(page);
         page->reload_on_wake = Working(page);
         if (page->pending) {
             page->pending->cancelled.store(true);

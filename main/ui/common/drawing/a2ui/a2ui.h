@@ -39,9 +39,6 @@ typedef struct {
  */
 esp_err_t a2ui_init(const a2ui_config_t* cfg);
 
-/** @brief 替换动作回调及其调用方上下文。 */
-void a2ui_set_action_cb(a2ui_action_cb_t cb, void* user_ctx);
-
 /**
  * @brief 指定后续内容更新的父容器；空指针恢复使用活动屏幕。
  * @note 调用方须持有 LVGL 显示锁。

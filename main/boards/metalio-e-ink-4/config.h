@@ -152,10 +152,10 @@
 
 #if CONFIG_PRODUCT_GLOBAL
 #define BOARD_DEFAULT_LANGUAGE "en-US"  // 未保存语言偏好时的默认语言
-#define BOARD_CHAT_PROVIDER_DEFAULT 2   // 默认对话云服务：0百问、1小智、2网易
+#define BOARD_CHAT_PROVIDER_DEFAULT 2   // 默认对话云服务：0百问、2网易
 #else
 #define BOARD_DEFAULT_LANGUAGE "zh-CN"  // 未保存语言偏好时的默认语言
-#define BOARD_CHAT_PROVIDER_DEFAULT 0   // 默认对话云服务：0百问、1小智、2网易
+#define BOARD_CHAT_PROVIDER_DEFAULT 0   // 默认对话云服务：0百问、2网易
 #endif
 
 #define BOARD_USB_MANUFACTURER "Metalio"  // USB 设备制造商标识

@@ -174,7 +174,7 @@ static void ApplyDeleteResult(const WallpaperResult& result) {
     Wallpaper_State().preview.idx = -1;
     ShowMode(UiMode::kList);
     RebuildListPage();
-    Wallpaper_RevealAfterWhite();
+    Wallpaper_RequestPageRefresh();
 }
 
 void OnEnableShutdownClicked(lv_event_t* /*e*/) {

@@ -1256,6 +1256,8 @@ static bool DeleteTree(char* path, size_t capacity, bool recursive, uint32_t* de
             }
             bool child = false, valid = true;
             const size_t len = std::strlen(path);
+            const bool books_directory = std::strcmp(path, SD_PATH_BOOKS) == 0 ||
+                                         std::strncmp(path, SD_PATH_BOOKS "/", sizeof(SD_PATH_BOOKS)) == 0;
             errno = 0;
             while (dirent* entry = readdir(dir)) {
                 if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
@@ -1266,8 +1268,7 @@ static bool DeleteTree(char* path, size_t capacity, bool recursive, uint32_t* de
                     valid = false;
                     break;
                 }
-                const bool book = std::strncmp(path, SD_PATH_BOOKS "/", sizeof(SD_PATH_BOOKS)) == 0 &&
-                                  DetectFormatByPath(entry->d_name) != BookFormat::kUnknown;
+                const bool book = books_directory && DetectFormatByPath(entry->d_name) != BookFormat::kUnknown;
                 if (!child || book) {
                     path[len] = '/';
                     std::memcpy(path + len + 1, entry->d_name, n + 1);
@@ -1303,8 +1304,11 @@ static bool DeleteTree(char* path, size_t capacity, bool recursive, uint32_t* de
             if (!WallpaperDeleteWallpaperFile(path)) {
                 return false;
             }
-        } else if (unlink(path)) {
-            return false;
+        } else {
+            bool preserved = false;
+            if (!SdDataPreserveOrphanBookSidecar(path, preserved) || (!preserved && unlink(path) != 0)) {
+                return false;
+            }
         }
         ++*deleted;
         if (std::strlen(path) == root_len) {
@@ -1385,12 +1389,12 @@ static esp_err_t HandleRename(httpd_req_t* req) {
     if (errno != ENOENT) {
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_ITEM_CHECK_FAILED);
     }
-    if (rename(from, to) != 0) {
-        return SendText(req, "500 Internal Server Error", LangString_TRANSFER_RENAME_FAILED);
-    }
-    if (!SdDataRelocate(from, to)) {
-        if (rename(to, from) != 0 || !SdDataRelocate(to, from)) {
-            ESP_LOGE(TAG, "auxiliary relocation rollback failed errno=%d", errno);
+    if (!BookSession::RelocateLibraryPath(from, to)) {
+        if (errno == EBUSY) {
+            return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
+        }
+        if (errno == EEXIST) {
+            return SendText(req, "409 Conflict", LangString_TRANSFER_EXISTS);
         }
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_RENAME_FAILED);
     }
@@ -1437,12 +1441,12 @@ static esp_err_t HandleMove(httpd_req_t* req) {
     if (errno != ENOENT) {
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_ITEM_CHECK_FAILED);
     }
-    if (rename(from, dest) != 0) {
-        return SendText(req, "500 Internal Server Error", LangString_TRANSFER_MOVE_FAILED);
-    }
-    if (!SdDataRelocate(from, dest)) {
-        if (rename(dest, from) != 0 || !SdDataRelocate(dest, from)) {
-            ESP_LOGE(TAG, "auxiliary relocation rollback failed errno=%d", errno);
+    if (!BookSession::RelocateLibraryPath(from, dest)) {
+        if (errno == EBUSY) {
+            return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
+        }
+        if (errno == EEXIST) {
+            return SendText(req, "409 Conflict", LangString_TRANSFER_DEST_EXISTS);
         }
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_MOVE_FAILED);
     }
@@ -1456,7 +1460,7 @@ struct ApTransferRequestRoute {
     esp_err_t (*handler)(httpd_req_t*);  // 原业务处理器
 };
 
-static esp_err_t ProcessFileRequest(httpd_req_t* req) {
+static esp_err_t ProcessFileRequest(httpd_req_t* req) try {
     const auto* route = static_cast<const ApTransferRequestRoute*>(req->user_ctx);
     if (s_http_stopping.load()) {
         return SendText(req, "503 Service Unavailable", LangString_TRANSFER_HOTSPOT_STOPPING);
@@ -1465,6 +1469,9 @@ static esp_err_t ProcessFileRequest(httpd_req_t* req) {
         return SendText(req, "503 Service Unavailable", LangString_TRANSFER_DOWNLOAD_BUSY);
     }
     return route->handler(req);
+} catch (const std::bad_alloc&) {
+    ESP_LOGE(TAG, "operation=file_request result=no_memory");
+    return SendText(req, "503 Service Unavailable", LangString_STORAGE_MEMORY);
 }
 
 static esp_err_t HandleRequest(httpd_req_t* req) {

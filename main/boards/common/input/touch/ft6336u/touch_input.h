@@ -17,13 +17,6 @@ typedef struct {
     uint32_t context; // 与该次按压对应的早震状态
 } touch_input_point_t;
 
-typedef struct {
-    bool ok;
-    uint32_t samples, read_errors, irqs;
-    int last_error, raw_x, raw_y, irq_level, pause_depth;
-} touch_input_stats_t;
-touch_input_stats_t touch_input_stats(void);
-
 typedef enum {
     TouchInputSampleReleased,  // 正常抬起
     TouchInputSamplePressed,   // 按下或移动，坐标有效
@@ -73,11 +66,6 @@ void touch_input_set_ui_suppress(bool suppress);
  * @note 保留已采样的 press/release；恢复后继续交付，避免刷屏吞掉点击
  */
 void touch_input_set_feed_paused(bool paused);
-
-/**
- * @brief 触控芯片是否已探测成功
- */
-bool touch_input_ok(void);
 
 #ifdef __cplusplus
 }

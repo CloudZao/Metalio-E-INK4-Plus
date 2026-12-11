@@ -163,13 +163,13 @@ static void ApplySetupResult(WifiSetupResult& result) {
                 std::snprintf(detail, sizeof(detail), "%s", result.timeout ? LangString_NETWORK_CONNECT_TIMEOUT_HINT
                                                                          : LangString_NETWORK_CONNECT_FAIL_REFRESH);
             }
-            ShowConnectionFailure(result.timeout ? LangString_NETWORK_CONNECT_TIMEOUT : LangString_NETWORK_CONNECT_FAIL, detail);
+            ShowConnectionFailure(result.timeout ? LangString_COMMON_CONNECT_TIMEOUT : LangString_NETWORK_CONNECT_FAIL, detail);
         }
         return;
     }
     state.saved_page = 0;
     Network_RebuildListPage();
-    Network_SetStatus(!result.ok ? (result.error[0] ? result.error : LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED)
+    Network_SetStatus(!result.ok ? (result.error[0] ? result.error : LangString_COMMON_SAVE_FAILED)
                       : result.operation == WifiSetupOperation::SetDefault ? LangString_NETWORK_SET_DEFAULT_OK
                       : result.operation == WifiSetupOperation::Remove ? LangString_NETWORK_DELETED_OK
                                                                       : LangString_NETWORK_CLEARED_OK);
@@ -324,6 +324,6 @@ void Network_ScheduleSavedChange(WifiSetupOperation operation, const std::string
     }
     s_request = WifiSetupSubmit(s_session, operation, ssid);
     if (!s_request) {
-        Network_SetStatus(LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+        Network_SetStatus(LangString_COMMON_SAVE_FAILED);
     }
 }

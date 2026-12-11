@@ -42,6 +42,9 @@ public:
     /** @brief 读取布尔配置，不存在或读取失败时返回默认值 */
     bool GetBool(const std::string& key, bool default_value = false);
 
+    /** @brief 当前句柄是否遇到打开或读取错误，命名空间或键不存在不算错误。 */
+    bool ReadFailed() const { return read_failed_; }
+
     /** @brief 写入布尔配置，成功暂存返回 true */
     bool SetBool(const std::string& key, bool value);
 
@@ -55,11 +58,13 @@ public:
     bool Commit();
 
 private:
+    void RecordReadFailure(const char* type, esp_err_t result);
     void MarkChanged(const char* key);
     std::string namespace_; // 配置镜像仅处理登记的用户字段
     bool changed_ = false; // 当前句柄存在已登记的配置修改
     nvs_handle_t nvs_handle_ = 0;  // 独占的配置句柄，打开失败时为零
     bool read_write_ = false;
+    bool read_failed_ = false; // 防止调用方用读取默认值覆盖未读出的配置
     bool dirty_ = false;
     bool write_failed_ = false;   // 本批次任一写入失败后，不将部分成功报告为整批成功
     bool commit_failed_ = false;  // 显式提交失败后由调用方决定重试，析构不重复提交

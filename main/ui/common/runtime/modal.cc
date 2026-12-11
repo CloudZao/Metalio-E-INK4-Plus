@@ -43,7 +43,8 @@ static bool ModalIsAbove(lv_obj_t* first, lv_obj_t* second) {
     return lv_obj_get_index(first) > lv_obj_get_index(second);
 }
 
-void UiModal::Bind(lv_obj_t* root, void (*cancel)(void*), void* context, UiModalPolicy policy, void (*leave)(void*)) {
+void UiModal::Bind(lv_obj_t* root, void (*cancel)(void*), void* context, UiModalPolicy policy, void (*leave)(void*),
+                   bool (*turn)(void*, int)) {
     Unbind();
     if (!root) {
         return;
@@ -52,6 +53,7 @@ void UiModal::Bind(lv_obj_t* root, void (*cancel)(void*), void* context, UiModal
     owner_ = lv_obj_get_screen(root);
     cancel_ = cancel;
     leave_ = leave;
+    turn_ = turn;
     context_ = context;
     policy_ = policy;
     lifecycle_.Bind(root, {}, true);
@@ -84,10 +86,11 @@ void UiModal::Unbind() {
     next_ = nullptr;
     cancel_ = nullptr;
     leave_ = nullptr;
+    turn_ = nullptr;
     context_ = nullptr;
 }
 
-bool UiModal::HandleInput(UiModalInput input) {
+bool UiModal::HandleInput(UiModalInput input, int direction) {
     UiModal* top = nullptr;
     for (auto* modal = s_modals; modal; modal = modal->next_) {
         if (modal->lifecycle_.IsCurrent(modal->lifecycle_.Generation()) && lv_obj_is_visible(modal->root_) &&
@@ -97,6 +100,9 @@ bool UiModal::HandleInput(UiModalInput input) {
     }
     if (!top) {
         return false;
+    }
+    if (direction != 0 && top->turn_ && top->turn_(top->context_, direction)) {
+        return true;
     }
     if (input == UiModalInput::Back && top->policy_ == UiModalPolicy::Dismissible) {
         top->Close();

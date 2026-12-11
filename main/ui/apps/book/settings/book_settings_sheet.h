@@ -43,9 +43,6 @@ bool SettingsSheetWidgetsReady();
 /** @brief 创建设置卡图标按钮 */
 lv_obj_t* MakeSheetIconBtn(lv_obj_t* parent, const char* txt, lv_event_cb_t cb, bool enabled);
 
-/** @brief 创建设置卡文字链 */
-lv_obj_t* MakeSheetTextLink(lv_obj_t* parent, const char* text, lv_event_cb_t cb);
-
 /** @brief 设置卡按钮使能 */
 void SetSheetBtnEnabled(lv_obj_t* btn, bool enabled);
 

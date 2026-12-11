@@ -61,9 +61,7 @@ static int64_t s_overflow_log_us;
 static bool s_ui_suppress = false;
 static volatile int s_feed_pause_depth = 0; // 待机及刷屏嵌套暂停
 static bool s_finger_down = false;
-static uint32_t s_samples, s_read_errors, s_irq_count;
-static int s_last_read_error;
-static int s_last_raw_x, s_last_raw_y;
+static uint32_t s_read_errors;
 static int64_t s_error_log_us; // 读失败日志限频
 
 static esp_err_t ft_read(uint8_t reg, uint8_t* buf, size_t n) {
@@ -118,7 +116,6 @@ static void map_to_logical(int raw_x, int raw_y, int* lx, int* ly) {
 }
 
 static void IRAM_ATTR touch_isr(void* /*arg*/) {
-    ++s_irq_count;
     if (s_feed_pause_depth > 0) {
         return;
     }
@@ -234,8 +231,6 @@ static void feed_one_sample(void) {
     if (read_result == ESP_ERR_INVALID_STATE) {
         return;  // Paused intentionally, not a touch-chip read failure.
     }
-    ++s_samples;
-    s_last_read_error = read_result;
     if (read_result != ESP_OK) {
         ++s_read_errors;
         const int64_t now = esp_timer_get_time();
@@ -261,8 +256,6 @@ static void feed_one_sample(void) {
 
     const int raw_x = ((buf[1] & 0x0F) << 8) | buf[2];
     const int raw_y = ((buf[3] & 0x0F) << 8) | buf[4];
-    s_last_raw_x = raw_x;
-    s_last_raw_y = raw_y;
     int lx = 0;
     int ly = 0;
     map_to_logical(raw_x, raw_y, &lx, &ly);
@@ -457,23 +450,4 @@ void touch_input_discard_pending(void) {
     clear_ui_press_locked();
     s_drop_until_release = held;
     portEXIT_CRITICAL(&s_mux);
-}
-
-bool touch_input_ok(void) {
-    return s_ok;
-}
-
-touch_input_stats_t touch_input_stats(void) {
-    touch_input_stats_t stats = {
-        .ok = s_ok,
-        .samples = s_samples,
-        .read_errors = s_read_errors,
-        .irqs = s_irq_count,
-        .last_error = s_last_read_error,
-        .raw_x = s_last_raw_x,
-        .raw_y = s_last_raw_y,
-        .irq_level = gpio_get_level(TOUCH_INT_PIN),
-        .pause_depth = s_feed_pause_depth,
-    };
-    return stats;
 }

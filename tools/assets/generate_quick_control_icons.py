@@ -13,7 +13,9 @@ def generate(assets, output):
              '#include "quick_control_icons.h"']
     for filename, symbol in [('cat_paw.png', 'kQuickCatPawImage'),
                              ('light.png', 'kQuickBrightnessMask'),
-                             ('color_temp.png', 'kQuickColorTempMask')]:
+                             ('color_temp.png', 'kQuickColorTempMask'),
+                             ('theme_day.png', 'kQuickThemeDayMask'),
+                             ('theme_night.png', 'kQuickThemeNightMask')]:
         with Image.open(assets / filename) as source:
             image = source.convert('RGBA')
             emit_a1(lines, symbol, image.getchannel('A').tobytes(), image.width, image.height, static=False)

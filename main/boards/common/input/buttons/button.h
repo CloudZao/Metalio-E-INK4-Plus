@@ -35,11 +35,7 @@ public:
     /** @brief 设置双击事件回调 */
     void OnDoubleClick(std::function<void()> callback);
 
-    /** @brief 设置指定连续点击次数的事件回调 */
-    void OnMultipleClick(std::function<void()> callback, uint8_t click_count = 3);
-
 protected:
-    gpio_num_t gpio_num_;
     button_handle_t button_handle_ = nullptr;
 
     std::function<void()> on_press_down_;
@@ -47,7 +43,6 @@ protected:
     std::function<void()> on_long_press_;
     std::function<void()> on_click_;
     std::function<void()> on_double_click_;
-    std::function<void()> on_multiple_click_;
 };
 
 #if CONFIG_SOC_ADC_SUPPORTED

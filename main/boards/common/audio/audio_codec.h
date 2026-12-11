@@ -23,6 +23,9 @@ public:
     /** @brief 发布输出音量并保存配置，派生类负责应用到硬件 */
     virtual void SetOutputVolume(int volume);
 
+    /** @brief 登记输出音量变更通知；回调在设置音量的任务执行，不得阻塞，空指针取消。 */
+    void SetOutputVolumeListener(void (*listener)(int));
+
     /** @brief 更新输入逻辑开关，派生类负责硬件切换 */
     virtual void EnableInput(bool enable);
 
@@ -73,17 +76,12 @@ public:
 
     /** @brief 获取输出通道数 */
     inline int output_channels() const {
-        return output_channels_;
+        return 1;
     }
 
     /** @brief 获取最近发布的输出音量 */
     inline int output_volume() const {
         return output_volume_.load();
-    }
-
-    /** @brief 获取最近发布的输入增益 */
-    inline float input_gain() const {
-        return input_gain_.load();
     }
 
     /** @brief 查询输入逻辑开关 */
@@ -107,8 +105,8 @@ protected:
     int input_sample_rate_ = 0;                // 输入采样率，单位为 Hz，初始化后只读
     int output_sample_rate_ = 0;               // 输出采样率，单位为 Hz，初始化后只读
     int input_channels_ = 1;                   // 输入通道数，初始化后只读
-    int output_channels_ = 1;                  // 输出通道数，初始化后只读
     std::atomic<int> output_volume_{70};       // 控制任务发布，输出任务按帧读取
+    std::atomic<void (*)(int)> output_volume_listener_{nullptr}; // 非阻塞发布音量变化
     std::atomic<float> input_gain_{0.0f};      // 控制任务发布，输入任务按帧读取
 
     /** @brief 从具体驱动读取 PCM，返回实际采样数 */

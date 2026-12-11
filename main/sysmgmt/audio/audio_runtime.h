@@ -76,9 +76,6 @@ public:
         return running_.load(std::memory_order_acquire);
     }
 
-    /** @brief 查询联网业务是否仍在占用或归还音频，供待机等待收尾 */
-    bool HasNetworkWork() const;
-
     /** @brief 查询全部音频占用、工作线程及在途释放，供待机排空 */
     bool HasWork() const;
 

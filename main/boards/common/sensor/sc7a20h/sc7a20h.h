@@ -30,16 +30,6 @@ public:
         return ready_;
     }
 
-    /** @brief 获取最近一次初始化使用的器件地址 */
-    uint8_t Addr() const {
-        return addr_;
-    }
-
-    /** @brief 获取最近一次探测读取的器件标识，用于诊断 */
-    uint8_t LastWhoAmI() const {
-        return last_who_am_i_;
-    }
-
     /** @brief 加速度，单位 mg */
     bool ReadAccelMg(int& ax, int& ay, int& az);
 
@@ -74,7 +64,6 @@ private:
     bool bus_valid_ = false;
     bool ready_ = false;
     uint8_t addr_ = kDefaultAddr;
-    uint8_t last_who_am_i_ = 0;
 };
 
 #endif  // SC7A20H_H

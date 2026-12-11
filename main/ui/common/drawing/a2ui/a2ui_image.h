@@ -26,12 +26,6 @@ void a2ui_image_set_http_origin(const char* origin);
 esp_err_t a2ui_image_load_async(lv_obj_t* img_obj, const char* url, int max_w, int max_h);
 
 /**
- * @brief 复制并登记本地图像数据，相同标识替换已有内容。
- * @note 优先使用 PSRAM；取消加载或清理显示缓冲区不会删除本地登记。
- */
-esp_err_t a2ui_image_put_local(const char* url, const uint8_t* a2i1, size_t len);
-
-/**
  * @brief 复制并登记 L8 像素为本地图像，像素值零为黑、255 为白。
  * @note 本地登记独立于显示缓冲区生命周期，可供翻页重新加载。
  */

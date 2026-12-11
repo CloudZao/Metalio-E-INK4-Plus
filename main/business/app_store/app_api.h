@@ -19,6 +19,11 @@ typedef enum {
 
 typedef void (*xz_app_layout_t)(void* context, int orientation, int width, int height); // 内容区布局通知
 typedef enum {
+    XZ_APP_KEYBOARD_PLAIN = 0, // 纯英数符号键盘，不查询词库
+    XZ_APP_KEYBOARD_IME = 1 // 中文拼音及英文候选输入法
+} xz_app_keyboard_mode_t;
+
+typedef enum {
     XZ_APP_ALIGN_LEFT,    // 左对齐
     XZ_APP_ALIGN_CENTER,  // 居中
     XZ_APP_ALIGN_RIGHT    // 右对齐
@@ -386,7 +391,7 @@ typedef struct {
     void* (*input)(void* parent, int x, int y, int width, int height, const char* text, uint32_t max_chars,
                    xz_app_click_t submit, void* context);            // 最多 256 字符，确认回调可为空
     int (*get_text)(void* widget, char* buffer, uint32_t capacity);  // 返回 UTF-8 字节数或负错误码，容量包含终止符
-    void* (*keyboard)(void* host, void* parent, void* input);        // 绑定系统键盘，每应用最多一个
+    void* (*keyboard)(void* host, void* parent, void* input);        // 绑定系统纯英数符号键盘，每应用最多一个
     int (*keyboard_close)(void* host);                               // 删除键盘并取消待处理确认
     void* (*progress)(void* parent, int x, int y, int width, int height);    // 创建 0—100 进度条
     void (*set_progress)(void* widget, uint32_t percent);                    // 无动画更新进度
@@ -448,6 +453,7 @@ typedef struct {
     int (*file_get_sd_path)(void* host, const char* path, char* buffer, uint32_t capacity); // 换算为 audio_play 等接口使用的产品根相对路径；返回字节数，不含终止符
     int (*file_close)(void* host, uint32_t id); // 取消并撤销文件任务句柄；后台自行收尾
     int (*download_start)(void* host, const xz_app_net_config_t* config, const char* path, int overwrite, uint32_t* id); // HTTP(S) GET 直接落盘；复用 network 状态、响应头和关闭接口
+    void* (*keyboard_ex)(void* host, void* parent, void* input, uint32_t mode); // xz_app_keyboard_mode_t；与 keyboard 共用单个键盘槽
 } xz_app_api_t;
 
 /**

@@ -11,9 +11,6 @@ public:
     /** @brief 查询系统运行以来的最小空闲堆容量，单位字节 */
     static size_t GetMinimumFreeHeapSize();
 
-    /** @brief 查询当前空闲堆容量，单位字节 */
-    static size_t GetFreeHeapSize();
-
     /** @brief 获取 Wi-Fi 站点 MAC 标识，读取失败返回空字符串 */
     static std::string GetMacAddress();
 

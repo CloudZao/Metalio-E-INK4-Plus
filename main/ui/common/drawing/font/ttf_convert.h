@@ -30,9 +30,6 @@ bool TtfConvertBusy();
 /** @brief 请求取消转换，由后台任务释放资源后退出。 */
 void TtfConvertCancel();
 
-/** @brief 获取源文件名去掉最后一个扩展名后的原始名称，保留中文、空格和标点。 */
-void TtfConvertFamilyFromPath(const char* ttf_path, char* out, size_t out_len);
-
 /**
  * @brief 写入输出文件名清单到 buf，每行一个（如 fam_25_2.ef）。
  * sizes 为空或 size_count<=0 时默认单档 25px。

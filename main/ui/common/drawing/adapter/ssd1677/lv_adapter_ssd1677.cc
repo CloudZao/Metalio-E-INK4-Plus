@@ -73,6 +73,7 @@
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
 
 
@@ -835,7 +836,6 @@ static bool IsMaintenanceRefreshDue(const EpdFlushCtx* ctx, uint32_t reserved_pa
 static EpdFlushCtx* s_refresh_ctx = nullptr;
 static std::atomic<uint32_t> s_submitted{0};
 static std::atomic<uint32_t> s_completed{0};
-static void (*s_after_submit)() = nullptr;
 static EpdEffect s_reader_effect = EpdEffect::None;
 
 uint8_t* EpdRenderBuffer() {
@@ -900,9 +900,9 @@ bool EpdTryBeginUiRender() {
     return !EpdGetStats().busy;
 }
 
-void EpdSetNavigationPending(bool pending) {
-    (void)pending;
-}
+void EpdSetNavigationPending(bool) {}
+
+void EpdRequestContentChange() {}
 
 // SPI 后端的渲染与合帧共用 LVGL 锁，不需要独立的渲染解锁。
 void EpdEndUiRender() {}
@@ -929,10 +929,6 @@ void EpdRequestBlackEqualization() {
     if (auto* display = LvAdapterSsd1677::Instance()) {
         display->RequestDualPlanePartial();
     }
-}
-
-void EpdAfterNextSubmit(void (*callback)()) {
-    s_after_submit = callback;
 }
 
 void EpdSetUiScrolling(bool scrolling) {
@@ -1533,7 +1529,6 @@ static void LogAaOffDualPlanePartialSeed() {
 
 static esp_err_t EpdLvglDrawBitmapImpl(lv_display_t* disp, esp_lcd_panel_handle_t panel, int x_start, int y_start,
                                        int x_end, int y_end, const void* color_map, void* user_ctx) {
-    (void)disp;
     auto* ctx = static_cast<EpdFlushCtx*>(user_ctx);
     if (!ctx || !color_map || !ctx->last_fb || !ctx->work_fb) {
         return ESP_ERR_INVALID_ARG;
@@ -1572,6 +1567,9 @@ static esp_err_t EpdLvglDrawBitmapImpl(lv_display_t* disp, esp_lcd_panel_handle_
             return ESP_OK;
         }
         ctx->coalesce_pending = true;
+        if (!ctx->defer_boot_paint && lv_display_flush_is_last(disp)) {
+            UiPageLifecycle::FrameSubmitted(lv_display_get_screen_active(disp), s_submitted.load());
+        }
         NotifyCoalescedFrame(ctx);
         lv_display_flush_ready(ctx->disp);
         return ESP_OK;
@@ -1612,6 +1610,7 @@ static esp_err_t EpdLvglDrawBitmapImpl(lv_display_t* disp, esp_lcd_panel_handle_
         return ESP_OK;
     }
 
+    UiPageLifecycle::FrameSubmitted(lv_display_get_screen_active(disp), s_submitted.load());
     if (!ctx->has_last) {
         EpdCancelReaderRipple();
         ctx->ripple_final_pending = false;
@@ -1980,14 +1979,7 @@ LvAdapterSsd1677::LvAdapterSsd1677(const esp_lcd_panel_handle_t panel, const esp
     lv_display_add_event_cb(disp, OnLvglRefrStart, LV_EVENT_REFR_START, nullptr);
     lv_display_add_event_cb(
         disp,
-        [](lv_event_t*) {
-            StandbyPresentation::NotifyFlushCompleted();
-            if (s_after_submit) {
-                const auto callback = s_after_submit;
-                s_after_submit = nullptr;
-                callback();
-            }
-        },
+        [](lv_event_t*) { StandbyPresentation::NotifyFlushCompleted(); },
         LV_EVENT_REFR_READY, nullptr);
     lv_timer_create(
         [](lv_timer_t*) {
@@ -2255,7 +2247,6 @@ LvAdapterSsd1677::~LvAdapterSsd1677() {
             vSemaphoreDelete(epd_flush_ctx_->done_sem);
         }
         s_refresh_ctx = nullptr;
-        s_after_submit = nullptr;
         delete epd_flush_ctx_;
         epd_flush_ctx_ = nullptr;
         esp_lv_adapter_unlock();
@@ -3147,7 +3138,7 @@ bool EpdRefreshInit() {
     return s_refresh_ctx && s_refresh_ctx->panel;
 }
 
-uint32_t EpdSubmit(bool full, bool, bool) {
+uint32_t EpdSubmit(bool full, bool, bool, bool) {
     auto* display = LvAdapterSsd1677::Instance();
     if (!display || !display->LockUi(1000)) {
         return 0;

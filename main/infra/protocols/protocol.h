@@ -42,11 +42,6 @@ public:
         return server_sample_rate_;
     }
 
-    /** @brief 获取服务端协商的音频帧时长，单位为毫秒 */
-    inline int server_frame_duration() const {
-        return server_frame_duration_;
-    }
-
     /** @brief 获取当前会话标识的只读引用 */
     inline const std::string& session_id() const {
         return session_id_;

@@ -26,11 +26,8 @@ void DetachRasterUsers();
 /** @brief 网格单元格：封面、启用状态角标和多选勾选框。 */
 lv_obj_t* CreateGridCell(lv_obj_t* parent, int index, lv_coord_t cell_w, lv_coord_t cover_h);
 
-/** @brief 按已缓存缩略图刷新一格：有图则填入，未解码显示加载中，解码失败显示失败文案。 */
-void PaintCellThumb(int index);
-
-/** @brief 重建列表页（内部） */
-void RebuildListPageInternal();
+/** @brief 按缩略图或加载状态刷新一个单元格，后台回填时可标记补充帧。 */
+void PaintCellThumb(int index, bool details = false);
 
 /** @brief 重建壁纸列表当前页 */
 void RebuildListPage();
@@ -38,8 +35,8 @@ void RebuildListPage();
 /** @brief 请求重建壁纸列表 */
 void RequestWallpaperListRebuild(bool screen_change = false);
 
-/** @brief 下一帧先推白再画出当前画面。缩略图回填不要调。 */
-void Wallpaper_RevealAfterWhite();
+/** @brief 提交壁纸应用的页面切换，面板按当前设置选择过渡。 */
+void Wallpaper_RequestPageRefresh();
 
 /** @brief 构建列表主体 */
 void BuildListBody(lv_obj_t* scr, lv_coord_t status_h);

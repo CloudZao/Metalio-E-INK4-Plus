@@ -18,6 +18,7 @@
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "book_delete.h"
+#include "infra/storage/sd_data_layout.h"
 
 static constexpr const char* TAG = "BookDelete";
 static std::mutex s_mutex;
@@ -104,7 +105,12 @@ static bool DeleteLibraryPathRecursive(const std::string& path, int depth, std::
             info.mtime = static_cast<int64_t>(st.st_mtime);
             return DeleteLibraryBookFile(info, err_out);
         }
-        if (unlink(path.c_str()) == 0 || errno == ENOENT) {
+        bool preserved = false;
+        if (!SdDataPreserveOrphanBookSidecar(path.c_str(), preserved)) {
+            err_out = LangString_BOOK_DELETE_FAILED;
+            return false;
+        }
+        if (preserved || unlink(path.c_str()) == 0 || errno == ENOENT) {
             return true;
         }
         ESP_LOGE(TAG, "library delete failed stage=unlink errno=%d", errno);
@@ -114,7 +120,7 @@ static bool DeleteLibraryPathRecursive(const std::string& path, int depth, std::
     if (!S_ISDIR(st.st_mode)) {
         return true;
     }
-    // 先处理当前目录的书籍，再处理子目录及辅助文件，避免先删进度导致统计基线丢失。
+    // 先处理当前目录的书籍，由单书删除流程保留配套记录。
     // 两遍顺序枚举不保存整目录路径；取消时只需关闭当前递归链的句柄。
     for (int pass = 0; pass < 2; ++pass) {
         if (ShelfDeleteShouldStop()) {

@@ -3,12 +3,17 @@
 #include <string>
 #include <string_view>
 #include <lvgl.h>
+#include "business/telephony/phone_contacts.h"
+#include "ui/common/drawing/ui_scale.h"
 
 LV_FONT_DECLARE(font_awesome_30_1);
 
 // 电话页面与各分栏共用的内部接口
-
-struct PhoneContact;
+constexpr lv_coord_t kPhoneListBarTop = UiSy(12); // 列表顶部工具栏上边距
+constexpr lv_coord_t kPhoneListBarH = UiSy(40); // 搜索栏与通话筛选按钮统一高度
+constexpr lv_coord_t kPhoneListBarGap = UiSy(12); // 顶部工具栏与列表间距
+constexpr lv_coord_t kPhoneListRowH = UiSy(76); // 联系人与通话记录统一行高
+constexpr lv_coord_t kPhoneListTitleTop = UiSy(10); // 列表姓名上边距
 
 struct PhoneViewArea {
     lv_obj_t* root = nullptr;  // 内容区，切页时清空
@@ -19,6 +24,55 @@ struct PhoneViewArea {
 // 共用控件
 /** @brief 创建电话页描边按钮并绑定触觉反馈，调用方保留各自尺寸与圆角。 */
 lv_obj_t* PhoneCreateOutlinedButton(lv_obj_t* parent, lv_coord_t width, lv_coord_t height, lv_coord_t radius);
+
+/** @brief 创建前景色实心按钮并绑定触觉反馈，子控件文字须使用背景色。 */
+lv_obj_t* PhoneCreateFilledButton(lv_obj_t* parent, lv_coord_t width, lv_coord_t height, lv_coord_t radius);
+
+/** @brief 创建拨号键盘使用的九宫格图标。 */
+void PhoneCreateGridGlyph(lv_obj_t* parent, lv_color_t color);
+
+/** @brief 圆形拨号键网格：等距单元格（横纵 pitch 相同），剩余空间作居中边距。 */
+struct PhoneDialGridLayout {
+    lv_coord_t key_size = 0;  // 圆形键直径
+    lv_coord_t gap = 0;       // 键间距（横纵相同）
+    lv_coord_t origin_x = 0;  // 相对可用区左上角
+    lv_coord_t origin_y = 0;
+    lv_coord_t grid_w = 0;
+    lv_coord_t grid_h = 0;
+};
+
+/**
+ * @brief 在 area_w×area_h 内按 rows 行×3 列等距单元格计算网格。
+ * @param rows 行数，拨号页含底部操作行时用 5，纯按键区用 4。
+ */
+PhoneDialGridLayout PhoneComputeDialGrid(lv_coord_t area_w, lv_coord_t area_h, int rows = 4);
+
+/** @brief 标准 4×3 拨号键表，拨号页与通话中 DTMF 共用。 */
+struct PhoneDialKey {
+    const char* digit;
+    const char* letters;
+    int row;
+    int col;
+};
+
+inline constexpr PhoneDialKey kPhoneDialKeys[] = {
+    {"1", "", 0, 0},     {"2", "ABC", 0, 1}, {"3", "DEF", 0, 2},  {"4", "GHI", 1, 0},
+    {"5", "JKL", 1, 1},  {"6", "MNO", 1, 2}, {"7", "PQRS", 2, 0}, {"8", "TUV", 2, 1},
+    {"9", "WXYZ", 2, 2}, {"*", "", 3, 0},    {"0", "+", 3, 1},    {"#", "", 3, 2},
+};
+
+/**
+ * @brief 创建圆形拨号键；数字用 LargeEmphasis，字母提示用 Caption。
+ * @param size 直径；letters 为空时只显示数字。
+ */
+lv_obj_t* PhoneCreateDialKey(lv_obj_t* parent, const char* digit, const char* letters, lv_coord_t size,
+                             lv_event_cb_t callback, void* user_data);
+
+/** @brief 忽略非数字字符比较两个号码的末 11 位，兼容国际前缀。 */
+bool PhoneNumbersMatch(std::string_view left, std::string_view right);
+
+/** @brief 在联系人快照中查找号码匹配且有姓名的联系人，未找到或快照为空时返回空指针。 */
+const PhoneContact* PhoneFindContact(const PhoneContactList& contacts, std::string_view number);
 
 /** @brief 创建圆角描边图标按钮并绑定触觉反馈。 */
 lv_obj_t* PhoneCreateIconButton(lv_obj_t* parent, const char* glyph, lv_coord_t size);
@@ -75,7 +129,7 @@ void PhoneShellShowContactForm(const PhoneContact* contact = nullptr);
 /** @brief 回到通讯录分栏；推迟到下一轮 UI 执行。 */
 void PhoneShellShowContacts();
 
-/** @brief 切到拨号键盘页、填入号码并立即拨出；推迟到下一轮 UI 执行，可在列表按钮事件里调用。 */
+/** @brief 直接拨号并打开整屏通话页（不经拨号键盘）；推迟到下一轮 UI 执行，可在列表按钮事件里调用。 */
 void PhoneShellDial(const std::string& number);
 
 // 拨号键盘
@@ -85,14 +139,21 @@ void DialpadViewCreate(const PhoneViewArea& area);
 /** @brief 按状态快照更新拨号键盘。 */
 void DialpadViewPoll();
 
-/** @brief 填入号码并请求拨号。 */
-void DialpadViewDial(const std::string& number);
-
 /** @brief 清空尚未拨出的号码。 */
 void DialpadViewClearNumber();
 
 /** @brief 释放拨号页借用的控件引用。 */
 void DialpadViewDestroy();
+
+// 通话页（来电振铃、去电、通话中）
+/** @brief 创建通话页：头像、姓名、号码与状态；振铃为拒接/接听，通话中为结束/拨号键盘。 */
+void IncomingViewCreate(const PhoneViewArea& area);
+
+/** @brief 按通话状态更新状态文案、计时和按钮，号码晚到或通讯录加载完成时更新姓名与号码。 */
+void IncomingViewPoll();
+
+/** @brief 释放通话页控件引用。 */
+void IncomingViewDestroy();
 
 // 通讯录
 /** @brief 创建通讯录并请求后台加载。 */

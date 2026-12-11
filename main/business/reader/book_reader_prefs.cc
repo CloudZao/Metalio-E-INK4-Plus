@@ -437,16 +437,6 @@ static int MarginValue(BookTextOption option, int preset_value) {
     return std::clamp(legacy >= 0 ? legacy : preset_value, BOARD_READER_MARGIN_MIN, BOARD_READER_MARGIN_MAX);
 }
 
-void BookReaderPrefsSetHideProgress(int hide) {
-    if (hide != 0) {
-        BookReaderPrefsSetFooterMask(0);
-        return;
-    }
-    if (BookReaderPrefsFooterMask() == 0) {
-        BookReaderPrefsSetFooterMask(kDefaultFooterMask);
-    }
-}
-
 static void SaveTextValues() {
     auto* arg = NewPersistArg(BookPrefsPersistKind::kTextValues);
     if (!arg) {

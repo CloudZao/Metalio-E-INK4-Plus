@@ -46,5 +46,8 @@ int Book_CachedProgressX10OrZero(const char* book_abs_path);
  */
 lv_obj_t* Book_CreateProgressPctBadge(lv_obj_t* parent, int pct_x10);
 
+/** @brief 更新现有进度徽标，内容改变时返回 true。 */
+bool Book_UpdateProgressPctBadge(lv_obj_t* badge, int pct_x10);
+
 /** @brief 文件名单行居中省略，保留首尾，按控件实际宽度显示。 */
 void Book_SetFilenameMiddle(lv_obj_t* label, const char* filename);

@@ -432,10 +432,6 @@ bool Home_OnVkKeyLongPress(const char* key) {
     return VkPageRepeatTryStart(key, HomePageRepeatStep);
 }
 
-bool Home_OnVkKeyPressUp(const char* key) {
-    return VkPageRepeatOnPressUp(key);
-}
-
 // BOOT 长按快捷进百问（仍按住则 hold-through 聆听）；短按进待机改走电源键
 bool Home_OnBootLongPress() {
     ESP_LOGI(TAG, "boot long -> assistant (hold-through PTT if still pressed)");
@@ -656,9 +652,8 @@ lv_obj_t* HomeScreen::Create() {
         lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
         ScreenSetIsHome(true);
         VkKey_AttachScreen(scr, kScreenId,
-                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr,
-                                           nullptr, Home_OnVkKeyLongPress, Home_OnVkKeyPressUp, nullptr, nullptr,
-                                           Home_OnPageKey});
+                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr, nullptr,
+                                           Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
         return scr;
     }
 
@@ -690,9 +685,8 @@ lv_obj_t* HomeScreen::Create() {
         lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
         ScreenSetIsHome(true);
         VkKey_AttachScreen(scr, kScreenId,
-                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr,
-                                           nullptr, Home_OnVkKeyLongPress, Home_OnVkKeyPressUp, nullptr, nullptr,
-                                           Home_OnPageKey});
+                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr, nullptr,
+                                           Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
         return scr;
     }
 
@@ -723,8 +717,7 @@ lv_obj_t* HomeScreen::Create() {
     lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
     ScreenSetIsHome(true);
     VkKey_AttachScreen(scr, kScreenId,
-                       VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr,
-                                       nullptr, Home_OnVkKeyLongPress, Home_OnVkKeyPressUp, nullptr, nullptr,
-                                       Home_OnPageKey});
+                       VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr, nullptr,
+                                       Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
     return scr;
 }

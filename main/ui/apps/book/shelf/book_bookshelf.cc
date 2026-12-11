@@ -20,6 +20,7 @@
 #include "ui/apps/book/book_font_runtime.h"
 #include "ui/apps/book/book_geom.h"
 #include "ui/apps/book/book_nav.h"
+#include "ui/apps/book/book_screen.h"
 #include "ui/apps/book/book_screen_priv.h"
 #include "ui/apps/book/book_text_util.h"
 #include "ui/apps/book/book_vk.h"
@@ -33,6 +34,7 @@
 #include "ui/apps/book/settings/book_settings_sheet.h"
 #include "ui/apps/book/settings/book_ttf_panel.h"
 #include "ui/apps/book/shelf/book_shelf_ops.h"
+#include "ui/apps/settings/settings_common.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/ime/zh_CN/screen_pinyin_input.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
@@ -77,7 +79,7 @@ static void ApplyShelfSearch(const char* query) {
     }
     CancelShelfDirectory();
     ReloadShelfDirListing();
-    RenderBookshelfPage();
+    RequestRenderBookLibrary();
 }
 
 static void CloseShelfSearch(bool apply) {
@@ -172,6 +174,7 @@ static std::vector<uint8_t> shelf_base_pixels;
 static lv_image_dsc_t shelf_base_image{};
 
 static void PrepareShelfBase(int width) {
+    static constexpr uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     lv_image_cache_drop(&shelf_base_image);
     const int front = ShelfBaseFrontHeight(), height = kShelfBaseTop + front;
     shelf_base_pixels.assign(size_t(width) * height * 2, 0);
@@ -184,15 +187,15 @@ static void PrepareShelfBase(int width) {
         const int face_right = width - kShelfBaseDepth - 1 + shift;
         for (int x = left; x < width - end_shift; ++x) {
             auto* pixel = &shelf_base_pixels[(size_t(y) * width + x) * 2];
-            if (BOARD_DISPLAY_GRAY_LEVELS <= 2) {
-                static constexpr uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-                const bool side = x > face_right;
+            const bool side = x > face_right;
+            const bool edge = x == left || x == width - end_shift - 1 || y == 0 || y == kShelfBaseTop ||
+                              y == height - 1 || (y >= kShelfBaseTop && x == face_right);
+            if constexpr (BOARD_DISPLAY_GRAY_LEVELS <= 2) {
                 const int density = side ? 12 : (y < kShelfBaseTop ? 8 : 2);
-                const bool edge = x == left || x == width - end_shift - 1 || y == 0 || y == kShelfBaseTop ||
-                                  y == height - 1 || (y >= kShelfBaseTop && x == face_right);
                 pixel[0] = edge || bayer[y & 3][x & 3] < density ? 0 : 255;
             } else {
-                pixel[0] = x > face_right ? 0 : (y < kShelfBaseTop ? 85 : 119);
+                const bool ink = ((x ^ y) & 1) != 0;
+                pixel[0] = side || y == kShelfBaseTop || ink ? 0 : 255;
             }
             pixel[1] = 255;
         }
@@ -210,7 +213,7 @@ static void PrepareShelfBase(int width) {
 static void CreateShelfBase(lv_obj_t* row, int cover_h) {
     auto* base = lv_image_create(row);
     lv_image_set_src(base, &shelf_base_image);
-    EpdSetContentRole(base, EpdContentRole::Shelf);
+    EpdSetContentRole(base, EpdContentRole::UiMonochrome);
     lv_obj_set_pos(base, 0, cover_h + UiSy(6) - kShelfBaseTop);
     lv_obj_clear_flag(base, LV_OBJ_FLAG_CLICKABLE);
 }
@@ -316,7 +319,7 @@ lv_obj_t* CreateBookshelfScreen() {
     Book_DisableScroll(body);
     lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
 
-    // 标题行：左「我的书架」/当前文件夹，右封面|列表切换
+    // 标题行：左返回箭头及当前文件夹，右封面|列表切换
     lv_obj_t* header = lv_obj_create(body);
     lv_obj_remove_style_all(header);
     lv_obj_set_size(header, Book_ContentWidth(), kShelfHeaderH);
@@ -326,6 +329,7 @@ lv_obj_t* CreateBookshelfScreen() {
     Book_DisableScroll(header);
     lv_obj_clear_flag(header, LV_OBJ_FLAG_CLICKABLE);
 
+    SettingsCreateBackButton(header, [](lv_event_t*) { BookScreen::OnVkKey("vk_home"); });
     lv_obj_t* title_lbl = lv_label_create(header);
     const lv_font_t* title_font = UiFont(UiFontRole::TitleEmphasis);  // 加粗
     if (title_font == nullptr) {
@@ -570,7 +574,6 @@ lv_obj_t* CreateBookshelfScreen() {
 
     if (st.shelf.shelf_view == kBookReaderShelfViewList) {
         ApplyShelfListPageSize();
-        ReloadShelfDirListing();
     } else {
         st.shelf.list_page_size = kShelfCols * kShelfRows;
     }
@@ -600,35 +603,32 @@ lv_obj_t* CreateBookshelfScreen() {
 
     // 当前目录按页加载，不依赖递归书库快照。
     ReloadShelfDirListing();
-    RenderBookshelfPage();
-
     BookBindPageLifecycle(scr);
+    RebuildBookLibrary();
     VkKey_AttachScreen(scr, kScreenBookshelf, BookAiLongPressDesc(CreateBookshelfScreen));
     return scr;
 }
 
-void RenderBookshelfPage() {
+bool RenderBookshelfPage() {
     auto& st = Book_State();
-    if (st.shelf.list_body == nullptr) {
-        return;
+    if (!st.shelf.list_body) {
+        return false;
     }
-    CancelListCoverFill();
-
-    if (!EnsureShelfDirectoryPage() || st.shelf.directory_failed) {
-        if (st.shelf.directory_loading && !st.shelf.shelf_entries.empty() &&
-            esp_timer_get_time() - st.shelf.directory_requested_us < 180000) {
-            return;
-        }
+    if (!EnsureShelfDirectoryPage() && st.shelf.directory_loading && !st.shelf.shelf_entries.empty() &&
+        esp_timer_get_time() - st.shelf.directory_requested_us < 180000) {
+        return false;
+    }
+    if (st.shelf.directory_loading || st.shelf.directory_failed || st.shelf.loaded_page != st.shelf.list_page) {
         lv_obj_clean(st.shelf.list_body);
         st.shelf.shelf_covers.clear();
         Book_ShowMessage(st.shelf.list_body,
                          st.shelf.directory_failed ? StorageErrorText(st.shelf.directory_error) : LangString_BOOK_LOADING,
                          Book_ListFont());
-        return;
+        return true;
     }
     if (st.shelf.shelf_view == kBookReaderShelfViewList) {
         RenderBookshelfListPage();
-        return;
+        return true;
     }
 
     lv_obj_set_style_layout(st.shelf.list_body, LV_LAYOUT_FLEX, 0);
@@ -651,7 +651,7 @@ void RenderBookshelfPage() {
             lv_label_set_text(st.shelf.list_footer, "1/1");
         }
         RefreshShelfFooterMode();
-        return;
+        return true;
     }
 
     const lv_coord_t content_w = Book_ContentWidth();
@@ -693,7 +693,7 @@ void RenderBookshelfPage() {
         lv_label_set_text(st.shelf.list_footer, foot);
     }
     RefreshShelfFooterMode();
-    EpdAfterNextSubmit(ScheduleListCoverFill);
+    return true;
 }
 
 lv_coord_t ShelfBookWidth() {

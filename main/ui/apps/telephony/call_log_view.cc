@@ -20,10 +20,7 @@
 #include "ui/common/widgets/weather_view.h"
 
 static constexpr lv_coord_t kPad = UiSx(14);
-static constexpr lv_coord_t kFilterTop = UiSy(12);
-static constexpr lv_coord_t kFilterH = UiSy(32);
 static constexpr lv_coord_t kFilterW = UiSx(76);
-static constexpr lv_coord_t kRowH = UiSy(76);
 static constexpr lv_coord_t kAvatar = UiSx(40);
 static constexpr lv_coord_t kCallBtn = UiSx(40);
 static constexpr lv_coord_t kArrow = UiSx(11);
@@ -41,34 +38,9 @@ static bool s_missed_only = false;
 static uint32_t s_seen_log = UINT32_MAX;
 static uint32_t s_seen_contacts = UINT32_MAX;
 
-// 忽略非数字字符，只比较末 11 位；不构造临时字符串。
-static bool PhoneNumbersMatch(std::string_view left, std::string_view right) {
-    size_t l = left.size();
-    size_t r = right.size();
-    for (unsigned digits = 0; digits < 11; ++digits) {
-        while (l && (left[l - 1] < '0' || left[l - 1] > '9')) {
-            --l;
-        }
-        while (r && (right[r - 1] < '0' || right[r - 1] > '9')) {
-            --r;
-        }
-        if (!l || !r) {
-            return l == r;
-        }
-        if (left[--l] != right[--r]) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static const char* NameFor(const char* number) {
-    for (const auto& contact : *s_contacts) {
-        if (!contact.name.empty() && PhoneNumbersMatch(contact.number, number)) {
-            return contact.name.c_str();
-        }
-    }
-    return "";
+    const PhoneContact* contact = PhoneFindContact(s_contacts, number);
+    return contact != nullptr ? contact->name.c_str() : "";
 }
 
 // 整次列表重建使用同一个本地日期分界。
@@ -133,11 +105,11 @@ static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y, int count,
     const CallLogEntry& entry = (*s_log)[index];
     const lv_coord_t width = s_ui.list_w;
     const char* name = NameFor(entry.number);
-    lv_obj_t* parent = PhoneCreateListRow(list, name, width, kRowH, row_y, kPad, kAvatar);
+    lv_obj_t* parent = PhoneCreateListRow(list, name, width, kPhoneListRowH, row_y, kPad, kAvatar);
 
     char time_text[32];
     FormatTime(entry.start_epoch, recent_start, time_text, sizeof(time_text));
-    lv_obj_t* call = PhoneCreateListCallButton(parent, width - kPad - kCallBtn, (kRowH - kCallBtn) / 2,
+    lv_obj_t* call = PhoneCreateListCallButton(parent, width - kPad - kCallBtn, (kPhoneListRowH - kCallBtn) / 2,
                                                kCallBtn, OnCallClicked,
                                                reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
     lv_obj_t* time_lbl = lv_label_create(parent);
@@ -149,9 +121,9 @@ static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y, int count,
     const lv_coord_t text_w = width - text_x - kPad - kCallBtn - UiSx(110);
     const bool missed = entry.direction == CallLogDirection::Missed;
     PhoneCreateListTitle(parent, *name == '\0' ? PhoneFormatNumber(entry.number).c_str() : name,
-                         text_x, UiSy(10), text_w);
+                         text_x, kPhoneListTitleTop, text_w);
 
-    const lv_coord_t sub_y = kRowH / 2 + UiSy(4);
+    const lv_coord_t sub_y = kPhoneListRowH / 2 + UiSy(4);
     char sub[32];
     if (missed) {
         CreateMissedTag(parent, text_x, sub_y);
@@ -178,7 +150,7 @@ static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y, int count,
         lv_obj_set_pos(label, text_x + kArrow + UiSx(10), sub_y);
     }
 
-    PhoneCreateListDivider(parent, kPad, kRowH - 1, width - 2 * kPad);
+    PhoneCreateListDivider(parent, kPad, kPhoneListRowH - 1, width - 2 * kPad);
 }
 
 static void RefreshFilters() {
@@ -217,7 +189,7 @@ static void Rebuild(bool reset_scroll) {
             }
             ++count;
         }
-        CreateRow(s_ui.list, index, static_cast<lv_coord_t>(row * kRowH), count, recent_start);
+        CreateRow(s_ui.list, index, static_cast<lv_coord_t>(row * kPhoneListRowH), count, recent_start);
         ++row;
         index = next;
     }
@@ -242,8 +214,8 @@ static void OnFilterClicked(lv_event_t* e) try {
 static lv_obj_t* CreateFilter(lv_obj_t* parent, const char* text, bool missed, lv_coord_t x) {
     lv_obj_t* btn = lv_obj_create(parent);
     lv_obj_remove_style_all(btn);
-    lv_obj_set_size(btn, kFilterW, kFilterH);
-    lv_obj_set_pos(btn, x, kFilterTop);
+    lv_obj_set_size(btn, kFilterW, kPhoneListBarH);
+    lv_obj_set_pos(btn, x, kPhoneListBarTop);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(btn, UiColorForeground(), 0);
     lv_obj_set_style_border_width(btn, 2, 0);
@@ -270,7 +242,7 @@ void CallLogViewCreate(const PhoneViewArea& area) {
     s_ui.filters[0] = CreateFilter(area.root, LangString_CLOUD_TAB_ALL, false, kPad);
     s_ui.filters[1] = CreateFilter(area.root, LangString_PHONE_FILTER_MISSED, true, kPad + kFilterW + UiSx(8));
     s_ui.list_w = area.width;
-    const lv_coord_t line_y = kFilterTop + kFilterH + UiSy(12);
+    const lv_coord_t line_y = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap - 1;
     PhoneCreateListDivider(area.root, kPad, line_y, s_ui.list_w - 2 * kPad);
     const lv_coord_t list_top = line_y + 1;
     s_ui.list = lv_obj_create(area.root);

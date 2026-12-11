@@ -27,7 +27,6 @@ set(BOARD_COMMON_SRCS
     "boards/common/board/uart_eth_modem.cc"
     "boards/common/board/wifi_board.cc"
     "boards/common/bus/flash_access.cc"
-    "boards/common/bus/i2c/i2c_device.cc"
     "boards/common/bus/i2c/power_i2c.c"
     "boards/common/display/backlight.cc"
     "boards/common/display/frontlight.cc"
@@ -453,7 +452,6 @@ idf_component_register(
         "ui/common/widgets/storage_error_text.cc"
         "infra/tasks/task_create.cc"
         "infra/image/image_geometry.cc"
-        "infra/image/image_tone.cc"
         "infra/image/jpeg/jpeg_to_image.c"
         "infra/image/jpeg/jpeg_memory.cc"
 

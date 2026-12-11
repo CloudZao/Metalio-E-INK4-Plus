@@ -18,9 +18,6 @@ bool SdAccessIsQuiescing();
 /** @brief 查询是否没有在途操作、事务及打开的文件或目录 */
 bool SdAccessIsIdle();
 
-/** @brief 返回待完成的访问计数 */
-unsigned SdAccessPending();
-
 /** @brief 更新本机文件系统可用状态，不改变待机访问限制 */
 void SdAccessSetMounted(bool mounted, StorageError unavailable = {});
 

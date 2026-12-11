@@ -23,6 +23,7 @@
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/apps/app_store/app_runtime_images.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/ime/zh_CN/screen_pinyin_input.h"
 #include "ui/common/widgets/screen_keyboard.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "sysmgmt/system_state.h"
@@ -312,11 +313,12 @@ static void InputDeleted(lv_event_t* event) {
     static_cast<AppRuntimeServicesKeyboardBinding*>(lv_event_get_user_data(event))->input = nullptr;
 }
 
-static void* Keyboard(void* host, void* parent, void* input) {
+static void* KeyboardEx(void* host, void* parent, void* input, uint32_t mode) {
     auto* state = Active(host);
     auto* target = static_cast<lv_obj_t*>(input);
     if (!state || state->closing || !parent || !target || state->keyboard ||
-        !lv_obj_check_type(target, &lv_textarea_class)) {
+        !lv_obj_check_type(target, &lv_textarea_class) ||
+        (mode != XZ_APP_KEYBOARD_PLAIN && mode != XZ_APP_KEYBOARD_IME)) {
         return nullptr;
     }
     auto* binding = new (std::nothrow) AppRuntimeServicesKeyboardBinding{state, target};
@@ -324,31 +326,39 @@ static void* Keyboard(void* host, void* parent, void* input) {
         ESP_LOGE(TAG, "operation=keyboard stage=allocate result=failed");
         return nullptr;
     }
-    auto* keyboard = ScreenKeyboardCreate(
-        static_cast<lv_obj_t*>(parent),
-        [](ScreenKeyboardEvent event, const char* text, void* context) {
-            auto* data = static_cast<AppRuntimeServicesKeyboardBinding*>(context);
-            if (!data->input || !data->state->open || data->state->closing || AppUiSuspended() ||
-                lv_obj_get_screen(data->state->root) != lv_screen_active()) {
-                return;
-            }
-            if (event == ScreenKeyboardEvent::kInsert) {
-                lv_textarea_add_text(data->input, text);
-            } else if (event == ScreenKeyboardEvent::kBackspace) {
-                lv_textarea_delete_char(data->input);
-            } else if (event == ScreenKeyboardEvent::kClear) {
-                lv_textarea_set_text(data->input, "");
-            } else if (event == ScreenKeyboardEvent::kConfirm) {
-                lv_obj_send_event(data->input, LV_EVENT_READY, nullptr);
-            }
-        },
-        binding);
+    const auto handle_event = [](ScreenKeyboardEvent event, const char* text, void* context) {
+        auto* data = static_cast<AppRuntimeServicesKeyboardBinding*>(context);
+        if (!data->input || !data->state->open || data->state->closing || AppUiSuspended() ||
+            lv_obj_get_screen(data->state->root) != lv_screen_active()) {
+            return;
+        }
+        if (event == ScreenKeyboardEvent::kInsert) {
+            lv_textarea_add_text(data->input, text);
+        } else if (event == ScreenKeyboardEvent::kBackspace) {
+            lv_textarea_delete_char(data->input);
+        } else if (event == ScreenKeyboardEvent::kClear) {
+            lv_textarea_set_text(data->input, "");
+        } else if (event == ScreenKeyboardEvent::kConfirm) {
+            lv_obj_send_event(data->input, LV_EVENT_READY, nullptr);
+        }
+    };
+    lv_obj_t* keyboard = nullptr;
+    if (mode == XZ_APP_KEYBOARD_IME) {
+        keyboard = ScreenPinyinInputCreate(static_cast<lv_obj_t*>(parent), target, [binding, handle_event]() {
+            handle_event(ScreenKeyboardEvent::kConfirm, "", binding);
+        });
+    } else {
+        keyboard = ScreenKeyboardCreate(static_cast<lv_obj_t*>(parent), handle_event, binding);
+    }
     if (!keyboard) {
         delete binding;
         ESP_LOGE(TAG, "operation=keyboard stage=create result=failed");
         return nullptr;
     }
     state->keyboard = keyboard;
+    if (mode == XZ_APP_KEYBOARD_PLAIN) {
+        ScreenKeyboardReset(keyboard);
+    }
     lv_obj_add_event_cb(target, InputDeleted, LV_EVENT_DELETE, binding);
     lv_obj_add_event_cb(
         keyboard,
@@ -361,11 +371,14 @@ static void* Keyboard(void* host, void* parent, void* input) {
             delete data;
         },
         LV_EVENT_DELETE, binding);
-    ScreenKeyboardReset(keyboard);
     lv_obj_update_layout(keyboard);
     lv_obj_move_foreground(keyboard);
     ESP_LOGI(TAG, "operation=keyboard result=opened");
     return keyboard;
+}
+
+static void* Keyboard(void* host, void* parent, void* input) {
+    return KeyboardEx(host, parent, input, XZ_APP_KEYBOARD_PLAIN);
 }
 
 static int CloseKeyboard(void* host) {
@@ -939,6 +952,7 @@ void AppRuntimeServicesBind(AppRuntimeServicesState& state, xz_app_api_t& api, l
     api.input = Input;
     api.get_text = GetText;
     api.keyboard = Keyboard;
+    api.keyboard_ex = KeyboardEx;
     api.keyboard_close = CloseKeyboard;
     api.progress = Progress;
     api.set_progress = SetProgress;

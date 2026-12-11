@@ -8,6 +8,7 @@
 #include "boards/common/display/frontlight.h"
 #include "business/conversation/conversation_controller.h"
 #include "business/conversation/conversation_presentation.h"
+#include "business/telephony/phone_call.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
@@ -20,6 +21,15 @@
 #include "ui/common/runtime/modal.h"
 #include "ui/common/runtime/screen_common_nav.h"
 
+struct BindingPendingCallAction {
+    BindingMask mask = 0; // 仅保留最新一次功能意图，不重放按下和松开事件
+    BindingKey key = BindingKey::Count; // 原始绑定来源
+    bool long_press = false; // 原始功能触发方式
+    uint32_t call_id = 0; // 防止上次来电的意图作用于下一次来电
+    lv_obj_t* origin = nullptr; // 仅比较页面身份，不解引用
+};
+
+static BindingPendingCallAction s_pending_call;
 static uint32_t s_held = 0;
 static uint32_t s_ptt = 0;
 static uint32_t s_long = 0;
@@ -68,6 +78,9 @@ static void Execute(BindingKey key, BindingMask mask, bool long_press) {
         }
     }
     if (Has(mask, BindingAction::Record) && IsAiPage()) {
+        if ((s_held & (uint32_t{1} << static_cast<unsigned>(key))) == 0) {
+            return;
+        }
         BeginBootGesture(key);
         BootKey_OnLongPress();
         return;
@@ -234,7 +247,38 @@ void BindingDispatch(BindingKey key, InputAction action) {
     if (reader_volume_key) {
         mask = BindingBit(key == BindingKey::VolumeUp ? BindingAction::Previous : BindingAction::Next);
     }
-    if (UiModal::HandleInput(Has(mask, BindingAction::Back) ? UiModalInput::Back : UiModalInput::Other)) {
+    const auto call = PhoneCallGetSnapshot();
+    if (call.incoming && call.phase != PhoneCallPhase::Idle &&
+        call.phase != PhoneCallPhase::Active && call.phase != PhoneCallPhase::Answering) {
+        if (call.phase == PhoneCallPhase::Incoming && Has(mask, BindingAction::RejectCall)) {
+            if (KeyBindingsRejectKeepsAwake()) {
+                s_pending_call = {};
+            } else {
+                s_pending_call = {BindingBit(BindingAction::Standby), key, false, call.call_id, lv_screen_active()};
+            }
+            PhoneCallReject();
+            return;
+        }
+        const BindingMask navigation = BindingBit(BindingAction::Back) | BindingBit(BindingAction::Home) |
+            BindingBit(BindingAction::Standby) | BindingBit(BindingAction::Shutdown);
+        const bool opens_ai = Has(mask, BindingAction::OpenAi) &&
+            (ScreenIsHome() || std::strncmp(VkKey_ActiveScreen(), "book", 4) == 0);
+        const bool opens_reader_settings = Has(mask, BindingAction::ReaderSettings) &&
+            std::strcmp(VkKey_ActiveScreen(), "book_read") == 0;
+        const bool starts_recording = Has(mask, BindingAction::Record) && IsAiPage();
+        if ((mask & navigation) || opens_ai || opens_reader_settings || starts_recording) {
+            s_pending_call = {mask, key, long_press, call.call_id, lv_screen_active()};
+            PhoneCallReject();
+            return;
+        }
+    }
+    int direction = 0;
+    if (Has(mask, BindingAction::Previous)) {
+        direction = -1;
+    } else if (Has(mask, BindingAction::Next)) {
+        direction = 1;
+    }
+    if (UiModal::HandleInput(Has(mask, BindingAction::Back) ? UiModalInput::Back : UiModalInput::Other, direction)) {
         return;
     }
     PowerPolicy::GetInstance().NotifyUserActivity();
@@ -249,7 +293,35 @@ void BindingDispatch(BindingKey key, InputAction action) {
     }
 }
 
+void BindingDispatchPoll() {
+    if (s_pending_call.mask == 0) {
+        return;
+    }
+    const auto call = PhoneCallGetSnapshot();
+    if (call.call_id != s_pending_call.call_id || UiInputNavigationBlocked() ||
+        call.phase == PhoneCallPhase::Active || call.phase == PhoneCallPhase::Answering) {
+        s_pending_call = {};
+        return;
+    }
+    if (call.phase != PhoneCallPhase::Idle) {
+        return;
+    }
+    auto pending = s_pending_call;
+    s_pending_call = {};
+    // 电话页已自动返回时，不再重复执行一次返回。
+    if (pending.origin != lv_screen_active() && Has(pending.mask, BindingAction::Back)) {
+        pending.mask &= ~(BindingBit(BindingAction::Back) | BindingBit(BindingAction::Previous));
+    }
+    if (pending.mask == 0 || UiModal::HandleInput(Has(pending.mask, BindingAction::Back)
+                                                   ? UiModalInput::Back : UiModalInput::Other)) {
+        return;
+    }
+    PowerCpuWorkHold cpu_work;
+    Execute(pending.key, pending.mask, pending.long_press);
+}
+
 void BindingDispatchCancelAll() {
+    s_pending_call = {};
     s_held = 0;
     s_long = 0;
     s_cancelled = UINT32_MAX;

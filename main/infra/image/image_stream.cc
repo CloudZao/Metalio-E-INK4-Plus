@@ -67,17 +67,6 @@ static void PngZfree(voidpf, voidpf) {
     // 单次 inflate 生命周期结束后整体释放固定工作区。
 }
 
-static uint8_t* AllocPs(size_t n) {
-    uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (p == nullptr) {
-        std::lock_guard<std::mutex> lock(firmware_internal_budget_mutex);
-        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= n) {
-            p = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_8BIT));
-        }
-    }
-    return p;
-}
-
 static bool AllocRasterL8(RasterImage& out, int w, int h) {
     out.Reset();
     if (w <= 0 || h <= 0) {
@@ -161,23 +150,29 @@ static UINT JpegOutFunc(JDEC* jd, void* bitmap, JRECT* rect) {
         }
         return 1;
     }
-    for (int y = rect->top; y <= rect->bottom; ++y) {
-        const int dy = y * ctx->out_h / ctx->dec_h;
-        if (dy < 0 || dy >= ctx->out_h) {
-            src += static_cast<size_t>(rw) * 3;
-            continue;
-        }
-        for (int x = rect->left; x <= rect->right; ++x) {
-            const int dx = x * ctx->out_w / ctx->dec_w;
-            const uint8_t r = src[0];
-            const uint8_t g = src[1];
-            const uint8_t b = src[2];
-            src += 3;
-            if (dx < 0 || dx >= ctx->out_w) {
-                continue;
+    // 保留源像素正向映射的最终覆盖结果，只采样每个目标位置的最后一个源像素。
+    const int top = int64_t(rect->top) * ctx->out_h / ctx->dec_h;
+    const int bottom = (int64_t(rect->bottom) + 1) * ctx->out_h / ctx->dec_h;
+    const int left = int64_t(rect->left) * ctx->out_w / ctx->dec_w;
+    const int right = (int64_t(rect->right) + 1) * ctx->out_w / ctx->dec_w;
+    const int x_step = ctx->dec_w / ctx->out_w;
+    const int x_remainder_step = ctx->dec_w % ctx->out_w;
+    const int64_t first_x = (int64_t(left) + 1) * ctx->dec_w - 1;
+    for (int y = top; y < bottom; ++y) {
+        const int sy = ((int64_t(y) + 1) * ctx->dec_h - 1) / ctx->out_h - rect->top;
+        int sx = first_x / ctx->out_w - rect->left;
+        int remainder = first_x % ctx->out_w;
+        const BYTE* row = src + size_t(sy) * rw * 3;
+        uint8_t* target = ctx->out->pixels.data() + size_t(y) * ctx->out_w;
+        for (int x = left; x < right; ++x) {
+            const BYTE* pixel = row + size_t(sx) * 3;
+            target[x] = (pixel[0] * 30 + pixel[1] * 59 + pixel[2] * 11) / 100;
+            sx += x_step;
+            remainder += x_remainder_step;
+            if (remainder >= ctx->out_w) {
+                remainder -= ctx->out_w;
+                ++sx;
             }
-            const uint8_t gray = static_cast<uint8_t>((r * 30 + g * 59 + b * 11) / 100);
-            ctx->out->pixels[static_cast<size_t>(dy) * ctx->out_w + dx] = gray;
         }
     }
     return 1;
@@ -185,15 +180,25 @@ static UINT JpegOutFunc(JDEC* jd, void* bitmap, JRECT* rect) {
 
 static bool DecodeJpegInput(ImageStreamJpegCtx& ctx, int max_w, int max_h, RasterImage& out) {
     constexpr size_t kPool = 32768;
+    constexpr size_t kInternalPoolThreshold = kPool + kPool / 2; // 申请前内部空闲量须超过工作区的 1.5 倍
     constexpr size_t kMemoryReserve = kFirmwarePsramReserveBytes;  // 文件解码保留的 PSRAM
     constexpr size_t kOutputLimit = 8 * 1024 * 1024;    // 文件解码的工作区与结果上限
-    if (ctx.file && heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < kMemoryReserve + kPool) {
+    if (ctx.file && heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < kMemoryReserve) {
         if (ctx.error) {
             *ctx.error = ImageDecodeError::kNoMemory;
         }
         return false;
     }
-    void* pool = ctx.file ? heap_caps_malloc(kPool, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : AllocPs(kPool);
+    void* pool = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(firmware_internal_budget_mutex);
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > kInternalPoolThreshold) {
+            pool = heap_caps_malloc(kPool, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+    }
+    if (!pool) {
+        pool = heap_caps_malloc(kPool, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     if (pool == nullptr) {
         if (ctx.error) {
             *ctx.error = ImageDecodeError::kNoMemory;

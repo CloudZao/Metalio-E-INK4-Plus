@@ -6,6 +6,7 @@
 #include <utility>
 #include <esp_log.h>
 #include "assets/lang_config.h"
+#include "assets/lang_cellular.h"
 #include "assets/lang_reader.h"
 #include "assets/lang_screen.h"
 #include "boards/common/storage/sd_access.h"
@@ -75,7 +76,9 @@ static const SettingsKeyActionText kActions[] = {
     {BindingAction::ReaderSettings, &LangString_BOOK_READING_SETTINGS,
      &LangString_SETTINGS_KEYS_HELP_SHOW_OR_HIDE_SETTINGS_WHILE_READING_A_BOOK},
     {BindingAction::Interrupt, &LangString_SETTINGS_KEYS_STOP_SPEAKING,
-     &LangString_SETTINGS_KEYS_HELP_STOP_ASSISTANT_SPEECH_AND_RETURN_TO_IDLE}
+     &LangString_SETTINGS_KEYS_HELP_STOP_ASSISTANT_SPEECH_AND_RETURN_TO_IDLE},
+    {BindingAction::RejectCall, &LangString_SETTINGS_KEYS_REJECT_CALL,
+     &LangString_SETTINGS_KEYS_HELP_REJECT_CALL}
 };
 static constexpr BindingKey kKeyOrder[] = {BindingKey::VolumeUp, BindingKey::VolumeDown, BindingKey::Boot,
                                            BindingKey::Power,    BindingKey::Previous,   BindingKey::Next,
@@ -337,10 +340,8 @@ static void BuildKeyHelp(lv_obj_t *content) {
     lv_obj_set_style_text_font(note, UiFont(UiFontRole::Caption), 0);
     lv_obj_set_style_text_line_space(note, UiSy(4), 0);
     for (bool local : {false, true}) {
-        auto *section_title = Text(content,
+        SettingsCreateHelpHeading(content,
              local ? LangString_SETTINGS_KEYS_PAGE_FUNCTIONS : LangString_SETTINGS_KEYS_GLOBAL_FUNCTIONS);
-        lv_obj_set_style_text_font(section_title, UiFont(UiFontRole::Emphasis), 0);
-        lv_obj_set_style_pad_top(section_title, UiSy(12), 0);
         unsigned index = 0;
         for (const auto &action : kActions) {
             const bool action_local = (BindingBit(action.action) & kBindingLocalActions) != 0;
@@ -349,16 +350,7 @@ static void BuildKeyHelp(lv_obj_t *content) {
             }
             char title[64];
             std::snprintf(title, sizeof(title), "%u. %s", ++index, *action.name);
-            auto *item = Container(content);
-            lv_obj_set_style_pad_ver(item, UiSy(10), 0);
-            lv_obj_set_style_border_width(item, UiSx(1), 0);
-            lv_obj_set_style_border_side(item, LV_BORDER_SIDE_BOTTOM, 0);
-            lv_obj_set_style_border_color(item, UiColorForeground(), 0);
-            lv_obj_set_style_border_opa(item, LV_OPA_COVER, 0);
-            auto *name = Text(item, title);
-            lv_obj_set_style_text_font(name, UiFont(UiFontRole::CaptionEmphasis), 0);
-            auto *description = Text(item, *action.description);
-            lv_obj_set_style_text_font(description, UiFont(UiFontRole::Caption), 0);
+            SettingsCreateHelpItem(content, title, *action.description);
         }
     }
 }

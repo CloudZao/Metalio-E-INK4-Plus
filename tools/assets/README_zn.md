@@ -10,7 +10,7 @@
 - `generate_quick_control_icons.py`：生成快捷控制图标数据，由同一 CMake 文件调用。
 - `compress_binary.py`：将二进制保存为长度与 zlib 数据，构建用于内置关机图。输入源文件和输出路径为两个位置参数。
 - `compress_lvgl_font.py`：将 LVGL `fmt_txt` 位图重编码为原生压缩格式，固件字体构建使用它；同时向像素字体生成器提供编码函数。
-- `gen_lang.py`：从 `main/assets/lang_home.cc` 导出编译期文案头，供固件和阅读模拟器构建使用；固件运行时语言表仍直接编译该源文件。
+- `gen_lang.py`：从 `main/assets/lang_home.cc` 导出编译期文案头，供固件构建使用；固件运行时语言表仍直接编译该源文件。
 - `pack_ap_fileman.py`：从同一文案源读取网页中英文翻译，将 HTML 中的资源标识替换为语言表后压缩打包；输入 HTML、文案源及输出目录由构建指定。
 - `attach_upgrade_resources.py`：固件构建后的资源附加步骤，由根 CMake 调用；它修改指定输出镜像，不修改原始图片。
 

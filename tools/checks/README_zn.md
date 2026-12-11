@@ -4,6 +4,8 @@
 
 `check_dependencies.py` 检查项目包含关系，`dependency_boundaries.json` 维护现有例外及其所有者。完整规则与覆盖限制由[模块边界](../../docs/hardware-adaptation_zn.md#模块边界)维护，不在这里复制。
 
+应用页面通过公共导航接口切屏。直接调用 LVGL 切屏函数限于公共导航实现及显示适配器。
+
 需要 Python 3.9+，在仓库根目录运行：
 
 ```sh

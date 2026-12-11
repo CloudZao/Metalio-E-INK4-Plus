@@ -116,6 +116,7 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_TELEPHONY SD_PATH_SYSTEM "/telephony"  // 通讯录与通话记录
 #define SD_PATH_PHONE_CONTACTS SD_PATH_TELEPHONY "/contacts.json"
 #define SD_PATH_CALL_LOG SD_PATH_TELEPHONY "/call_log.json"
+#define SD_PATH_RINGTONE_MUSIC SD_PATH_TELEPHONY "/RingtoneMusic"  // 来电铃声 MP3
 #define SD_PATH_LOGS SD_PATH_SYSTEM "/logs"
 #define SD_PATH_RUNTIME_LOG SD_PATH_LOGS "/metalio_logs.txt"
 #define SD_PATH_COREDUMP SD_PATH_LOGS "/metalio_coredump.elf"

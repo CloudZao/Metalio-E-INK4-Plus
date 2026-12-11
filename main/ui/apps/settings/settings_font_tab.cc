@@ -48,6 +48,7 @@ static lv_obj_t* s_viewport = nullptr;
 static int s_list_scroll = 0;
 static lv_obj_t* s_list = nullptr;
 static lv_obj_t* s_list_section = nullptr;
+static lv_obj_t* s_font_help = nullptr;
 static lv_obj_t* s_preview_page = nullptr;
 static unsigned s_view_generation = UINT32_MAX;
 static int s_requested_page = 0;
@@ -120,6 +121,7 @@ static void ShowPreview() {
     const auto name = s_selected.empty() ? std::string(LangString_SETTINGS_FONT_DEFAULT_FONT) : s_selected.substr(0, s_selected.find_last_of('.'));
     SettingsScreen::SetTitle(name.c_str());
     lv_obj_add_flag(s_list_section, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_font_help, LV_OBJ_FLAG_HIDDEN);
     s_preview_page = SettingsCreateSection(s_viewport);
     lv_obj_set_height(s_preview_page, lv_obj_get_content_height(s_viewport));
     lv_obj_scroll_to_y(s_viewport, 0, LV_ANIM_OFF);
@@ -233,26 +235,18 @@ static void FinishFontScan() {
     s_scan_loading = false;
     s_view_generation = SdAccessMountGeneration();
     s_shown_file = UiFontFile();
+    lv_obj_clear_flag(s_font_help, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_list_section, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_update_layout(s_viewport);
-    lv_obj_scroll_to_y(s_viewport, 0, LV_ANIM_OFF);
+    lv_obj_t* selected = nullptr;
     for (uint32_t i = 0; i < lv_obj_get_child_count(s_list); ++i) {
         auto* row = lv_obj_get_child(s_list, i);
         const auto* file = static_cast<const char*>(lv_obj_get_user_data(row));
         if (std::strcmp(UiFontFile(), file ? file : "") == 0) {
-            // 默认字体位于首行，保留顶部的分组标题。
-            if (!file || !file[0]) {
-                break;
-            }
-            lv_area_t viewport;
-            lv_area_t area;
-            lv_obj_get_content_coords(s_viewport, &viewport);
-            lv_obj_get_coords(row, &area);
-            const int maximum = std::max<int>(0, lv_obj_get_scroll_bottom(s_viewport));
-            lv_obj_scroll_to_y(s_viewport, std::clamp<int>(area.y1 - viewport.y1, 0, maximum), LV_ANIM_OFF);
+            selected = row;
             break;
         }
     }
+    SettingsScrollToListRow(s_viewport, selected);
     ScreenScrollbarShow(s_root);
 }
 
@@ -286,6 +280,7 @@ static void ShowFontList() {
     s_preview_resource.reset();
     SettingsScreen::SetTitle(LangString_SETTINGS_FONT_SYSTEM_FONT);
     if (s_list_section) {
+        lv_obj_clear_flag(s_font_help, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_list_section, LV_OBJ_FLAG_HIDDEN);
         UpdateFontRows();
         lv_obj_update_layout(s_viewport);
@@ -414,6 +409,7 @@ static void BuildFontList() {
     const int row_height = std::max<int>(1, lv_obj_get_height(lv_obj_get_child(s_list, 0)));
     s_font_batch = std::max<int>(1, lv_obj_get_content_height(s_viewport) / row_height);
     lv_obj_add_flag(s_list_section, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_font_help, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_y(s_viewport, 0, LV_ANIM_OFF);
     RequestFontPage(0);
 }
@@ -427,7 +423,13 @@ void SettingsFontTab_Build(lv_obj_t* page) {
     lv_obj_remove_style_all(s_viewport);
     lv_obj_set_size(s_viewport, lv_pct(100), lv_obj_get_content_height(page));
     lv_obj_set_flex_flow(s_viewport, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_viewport, kSettingsSectionGap, 0);
     ScreenConfigurePagedViewport(s_viewport, false, FontViewportGesture, nullptr, page);
+    s_font_help = SettingsCreateSection(s_viewport, LangString_SETTINGS_FONT_OFFICIAL_GUIDE);
+    auto* guide = SettingsCreateListGroup(s_font_help);
+    SettingsCreateListRow(guide, LangString_SETTINGS_FONT_OPERATION_HELP, "", [](lv_event_t* event) {
+        SettingsShowBookFontHelp(lv_obj_get_screen(lv_event_get_target_obj(event)));
+    });
     s_page.Bind(page, {PollFontPage, nullptr, SettingsFontTab_Reset, 100}, true);
     s_mount_generation = SdAccessMountGeneration();
     BuildFontList();
@@ -440,7 +442,7 @@ void SettingsFontTab_Reset() {
     }
     s_directory.Cancel();
     s_load.reset();
-    s_root = s_viewport = s_list = s_list_section = s_preview_page = nullptr;
+    s_root = s_viewport = s_list = s_list_section = s_font_help = s_preview_page = nullptr;
     s_scan_loading = s_memory_wait = false;
     s_preview = false;
     s_preview_pending = false;

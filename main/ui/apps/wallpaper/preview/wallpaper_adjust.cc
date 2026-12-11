@@ -21,10 +21,6 @@ void BindPreviewRasterToImg() {
     if (Wallpaper_State().preview.raster == nullptr || Wallpaper_State().ui.preview_img == nullptr) {
         return;
     }
-    if (!ScaleRasterToFit(*Wallpaper_State().preview.raster, FrameInner(kPreviewMaxW, kBorderW),
-                          FrameInner(kPreviewMaxH, kBorderW), *Wallpaper_State().preview.raster)) {
-        return;
-    }
     Wallpaper_State().preview.raster->BindDsc();
     lv_image_set_scale(Wallpaper_State().ui.preview_img, LV_SCALE_NONE);
     lv_image_set_src(Wallpaper_State().ui.preview_img, &Wallpaper_State().preview.raster->dsc);
@@ -34,9 +30,7 @@ void BindPreviewRasterToImg() {
     lv_obj_clear_flag(Wallpaper_State().ui.preview_img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_center(Wallpaper_State().ui.preview_img);
     lv_obj_invalidate(Wallpaper_State().ui.preview_img);
-    if (Wallpaper_State().ui.preview_img_host != nullptr) {
-        lv_obj_invalidate(Wallpaper_State().ui.preview_img_host);
-    }
+    UiPageLifecycle::MarkDetails(Wallpaper_State().ui.preview_img);
 }
 
 void RefreshPreviewFromBase() {
@@ -48,7 +42,10 @@ void RefreshPreviewFromBase() {
     }
     OrientRasterImage(*Wallpaper_State().preview.base, Wallpaper_State().preview.rot_cw,
                          Wallpaper_State().preview.mirror_h, *Wallpaper_State().preview.raster);
-    BindPreviewRasterToImg();
+    if (ScaleRasterToFit(*Wallpaper_State().preview.raster, FrameInner(kPreviewMaxW, kBorderW),
+                         FrameInner(kPreviewMaxH, kBorderW), *Wallpaper_State().preview.raster)) {
+        BindPreviewRasterToImg();
+    }
 }
 
 void UpdateAdjustUi() {

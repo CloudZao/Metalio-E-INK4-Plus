@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -26,6 +27,7 @@
 #include "boards/common/storage/sd_access.h"
 #include "infra/storage/sd_paths.h"
 #include "infra/network/http/api_http.h"
+#include "infra/network/endpoints/cloudzao_endpoints.h"
 #include "infra/network/http/http_download_file.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "infra/platform/system_info.h"
@@ -42,7 +44,7 @@ static const esp_elf_symbol_table_t kAppStoreRuntimeMath[] = {
 #undef XZ_APP_RUNTIME_MATH
     ESP_ELFSYM_END};
 constexpr const char* TAG = "AppStore";
-constexpr size_t kAppStoreMaxImage = 32 * 1024 * 1024;
+constexpr size_t kAppStoreMaxImage = LONG_MAX; // 文件读取使用 fseek，包长度须在 long 的寻址范围内
 constexpr size_t kAppStorePageSize = 16;
 using AppStoreJson = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
@@ -484,6 +486,7 @@ static bool AppStoreSafeToken(const std::string& value) {
 }
 
 static void AppStoreSetRequestHeaders(Http* http, bool binary = false) {
+    http->SetHeader("Device-Id", ApiDeviceId());
     char id[40];
     snprintf(id, sizeof(id), "%08lx-%08lx-%08lx", (unsigned long)esp_random(), (unsigned long)esp_random(),
              (unsigned long)esp_random());
@@ -676,7 +679,7 @@ static AppStoreJson AppStoreSendJsonRequestOnce(const std::string& server, const
         http->SetHeader("Content-Type", "application/json");
         http->SetContent(std::string(text.get()));
     }
-    bool opened = http->Open(get ? "GET" : "POST", server + "/" + route);
+    bool opened = http->Open(get ? "GET" : "POST", route[0] ? server + "/" + route : server);
     failure.status = opened ? http->GetStatusCode() : -1;
     failure.retry_after = AppStoreRetryAfter(http.get());
     std::string body;
@@ -741,9 +744,8 @@ static bool AppStoreParsePackageByteCount(const cJSON* value, size_t& size, size
         return false;
     }
     size_t result = 0;
-    size_t digits = 0;
     for (const char* cursor = value->valuestring; *cursor; ++cursor) {
-        if (++digits > 8 || *cursor < '0' || *cursor > '9') {
+        if (*cursor < '0' || *cursor > '9') {
             return false;
         }
         const size_t digit = static_cast<size_t>(*cursor - '0');
@@ -1531,6 +1533,25 @@ bool AppStoreCheckUpdate(const std::string& server, const AppStoreItem& current,
         available = true;
     }
     return true;
+}
+
+bool AppStoreSendFeedback(const AppStoreItem& item, const std::string& message,
+                          std::string& error, const std::atomic<bool>& cancelled) {
+    if (!AppStoreIsValidAppId(item.app_id)) {
+        ESP_LOGE(TAG, "operation=feedback stage=app_id result=invalid");
+        error = LangString_STORE_INVALID;
+        return false;
+    }
+    AppStoreJson request(cJSON_CreateObject(), cJSON_Delete);
+    if (!request || !cJSON_AddStringToObject(request.get(), "releaseId", item.id.c_str()) ||
+        !cJSON_AddStringToObject(request.get(), "content", message.c_str())) {
+        ESP_LOGE(TAG, "operation=feedback stage=request result=no_memory");
+        error = LangString_STORE_MEMORY_ERROR;
+        return false;
+    }
+    std::string url = cloudzao_app_store_bug_reports_url;
+    url.replace(url.find("%s"), 2, item.app_id);
+    return AppStoreSendJsonRequest(url, "", request.get(), error, cancelled) != nullptr;
 }
 
 bool AppStoreDetail(const std::string& server, AppStoreItem& item, std::string& error,

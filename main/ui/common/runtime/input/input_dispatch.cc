@@ -73,6 +73,7 @@ bool UiInputQuickPanelBlocked() {
 }
 
 void UiInputPoll() {
+    BindingDispatchPoll();
     if (!StandbyPresentation::IsActive()) {
         PollBindingsStorage();
     }

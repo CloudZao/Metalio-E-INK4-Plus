@@ -2,13 +2,11 @@
 #include <cstdio>
 #include <memory>
 #include <vector>
-#include <esp_log.h>
 #include "ui/apps/settings/settings_test/settings_test_camera.h"
 #include "assets/lang_cellular.h"
 #include "assets/lang_config.h"
 #include "business/reader/reader_types.h"
 #include "ui/apps/settings/settings_test/settings_test_common.h"
-#include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "business/diagnostics/camera_diagnostic.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/drawing/display_orient.h"
@@ -21,7 +19,6 @@
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
 
-static constexpr const char* kTag = "SettingsTestCam";
 static bool s_busy = false, s_need_detect = false;
 static lv_obj_t* s_mask = nullptr;
 static lv_obj_t* s_image = nullptr;
@@ -33,9 +30,6 @@ static UiPageLifecycle s_camera_lifecycle;
 static CameraDiagnosticRequest s_request, s_preview;
 
 static void CloseOverlay() {
-    if (s_mask && LVAdapterDisplay::Instance()) {
-        LVAdapterDisplay::Instance()->RequestFullOnNextCommit();
-    }
     if (s_image) {
         lv_image_set_src(s_image, static_cast<const void*>(nullptr));
     }
@@ -121,9 +115,6 @@ static void SetPhotoStatus(const char* text, bool busy) {
         lv_obj_remove_state(s_shot, LV_STATE_DISABLED);
         lv_obj_remove_state(s_close, LV_STATE_DISABLED);
     }
-    if (LVAdapterDisplay::Instance()) {
-        LVAdapterDisplay::Instance()->RequestFullOnNextCommit();
-    }
 }
 
 static void ShowOverlay(CameraDiagnosticRequest job) {
@@ -169,11 +160,7 @@ static void ShowOverlay(CameraDiagnosticRequest job) {
     lv_label_set_text_fmt(s_title, "%s  %u×%u", LangString_SETTINGS_TEST_CAMERA_RESULT, s_preview->raster.width,
                           s_preview->raster.height);
     LayoutPhoto();
-    ESP_LOGI(kTag, "photo overlay: image=%ux%u format=L8 bytes=%u", s_preview->raster.width, s_preview->raster.height,
-             unsigned(s_preview->raster.pixels.size()));
-    if (LVAdapterDisplay::Instance()) {
-        LVAdapterDisplay::Instance()->RequestFullOnNextCommit();
-    }
+    UiPageLifecycle::MarkDetails(s_image);
 }
 
 static void ApplyResult(CameraDiagnosticRequest job) {

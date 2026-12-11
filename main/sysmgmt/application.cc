@@ -20,6 +20,9 @@
 #include "business/conversation/chat_cloud.h"
 #include "business/conversation/conversation_controller.h"
 #include "business/mcp_tool/mcp_tools.h"
+#include "business/telephony/phone_call.h"
+#include "config.h"
+#include "sdkconfig.h"
 #include "business/weather/weather_cache.h"
 #include "business/yunxin_binding/yunxin_binding.h"
 #include "sysmgmt/audio/audio_runtime.h"
@@ -212,6 +215,10 @@ bool Application::Start() try {
     FirmwareUpdate::GetInstance().TrySdCard();
     BootStandbyCheckpoint();
 
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+    // 须在模组启动前注册，首次联网即可接收来电
+    PhoneCallInit();
+#endif
     /* 有已存 WiFi：等保网时长；失败不 SoftAP。无 SSID 跳过联网，到设置→网络机上配网 */
     board.StartNetwork();
     BootStandbyCheckpoint();
@@ -255,12 +262,11 @@ bool Application::Start() try {
     if (board.IsNetworkReady() && !board.IsWifiConfigMode()) {
         if (ApiHasHost()) {
             ChecklistSyncCache();
-            // 全库上报依赖完整扫描，按需目录浏览不在开机触发该操作。
         } else {
             ESP_LOGI(TAG, "skip boot checklist: cloud endpoints blank");
         }
     } else {
-        ESP_LOGW(TAG, "skip boot checklist/book sync: network not ready");
+        ESP_LOGW(TAG, "skip boot checklist: network not ready");
     }
 
     ESP_LOGI(TAG, "Boot background warmup complete");
@@ -308,6 +314,13 @@ void Application::DispatchClockTick() {
                 TaskDomain::Storage)) {
             storage_retry_queued_.store(false);
         }
+    }
+    // 定期触发补校与失败重试，校时服务统一判断开关、网络及重试间隔。
+    if (SystemState::GetInstance().IsReady() && tick % 10 == 0 && !StandbyPresentation::IsActive()) {
+        TimeServiceSyncNetwork();
+    }
+    if (SystemState::GetInstance().Phase() == SystemPhase::Running && !StandbyPresentation::IsActive()) {
+        UiTryStartBootReadingSync();
     }
     auto& conversation = ConversationController::GetInstance();
     auto& firmware = FirmwareUpdate::GetInstance();

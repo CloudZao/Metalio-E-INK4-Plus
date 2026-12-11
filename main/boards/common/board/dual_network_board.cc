@@ -54,7 +54,7 @@ void DualNetworkBoard::DetectNetworkHardware() try {
         ESP_LOGE(TAG, "operation=detect_hardware stage=gpio code=%d", int(gpio_error));
         return;
     }
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(3000));
     UartEthModem::Config config = {.uart_num = NT26_UART_PORT,
                                    .baud_rate = 2000000,
                                    .tx_pin = cellular_tx_pin_,

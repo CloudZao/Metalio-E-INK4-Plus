@@ -52,7 +52,16 @@ bool BookLvAsync(void (*cb)(void*), void* user_data = nullptr);
 void EnsureBookPaintFns();
 
 /** @brief 页码已同步改完后调用：序号合并，积压回调跳过已画过的序号。 */
-void RequestRenderBookshelfPage(bool screen_change = false);
+void RequestRenderBookLibrary(bool screen_change = false);
+
+/** @brief 在建页或收到目录结果时立即请求更新可见内容。 */
+void RebuildBookLibrary();
+
+/** @brief 首帧完成后启动阅读页面的补充加载。 */
+void DeferBookDetails(void (*load)(), void (*cancel)() = nullptr);
+
+/** @brief 作废当前阅读页面待启动和在飞的补充加载。 */
+void CancelBookDetails();
 
 /** @brief 上屏经 ScreenPaintCoalesce：有 pending 则等交完，连点跳到最终页再画 */
 void RequestRenderReaderPage();
@@ -74,12 +83,6 @@ void GoHomeFromBookAsync(void* user_data);
 
 /** @brief 异步打开百问（LVGL 任务） */
 void OpenAssistantFromReaderAsync(void* user_data);
-
-/** @brief 清空详情封面控件指针 */
-void ClearDetailCoverUiPtrs();
-
-/** @brief 详情 vk_home / vk_prev → 书架或阅读首页。 */
-void CancelDetailCoverLoad();
 
 /** @brief 作废列表/目录封面补全；须在清槽/离页前调用。 */
 void CancelListCoverFill();

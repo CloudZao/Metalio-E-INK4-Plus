@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <esp_log.h>
+#include "business/telephony/ringtone_preferences.h"
 #include "wifi_station.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/drawing/font/font_awesome.h"
@@ -19,6 +21,8 @@
 #include "assets/lang_cellular.h"
 #include "assets/lang_pixel.h"
 #include "ui/apps/settings/settings_font_tab.h"
+#include "ui/apps/settings/settings_datetime_tab.h"
+#include "ui/apps/settings/settings_incoming_tab.h"
 #include "ui/apps/settings/settings_test/settings_test_tab.h"
 #include "ui/apps/settings/settings_screen.h"
 #include "ui/apps/settings/settings_keys.h"
@@ -55,12 +59,14 @@ enum class SettingsTab : int {
     kTheme = 1,
     kLanguage = 2,
     kHaptic = 3,
+    kIncomingCall = 17,  // 来电铃声与震动
     kPower = 4,
     kFrontlight = 5,
     kConversation = 6,
     kBluetooth = 7,
     kPager = 12,  // BLE 翻页器
     kKeys = 13,   // 按键与手势
+    kDateTime = 11,  // 日期与时间
     kTest = 8,
     kLog = 9,
     kAbout = 10,     // 关于始终放最后
@@ -87,12 +93,16 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kTheme, &LangString_SETTINGS_TAB_THEME, SettingsThemeTab_Build, SettingsThemeTab_Reset},
     {SettingsTab::kLanguage, &LangString_SETTINGS_TAB_LANGUAGE, SettingsLanguageTab_Build, SettingsLanguageTab_Reset},
     {SettingsTab::kHaptic, &LangString_SETTINGS_TAB_HAPTIC, SettingsHapticTab_Build, SettingsHapticTab_Reset},
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+    {SettingsTab::kIncomingCall, &LangString_SETTINGS_TAB_INCOMING, SettingsIncomingTab_Build, SettingsIncomingTab_Reset},
+#endif
     {SettingsTab::kPower, &LangString_SETTINGS_TAB_POWER, SettingsPowerTab_Build, SettingsPowerTab_Reset},
     {SettingsTab::kFrontlight, &LangString_SETTINGS_TAB_FRONTLIGHT, SettingsFrontlightTab_Build, SettingsFrontlightTab_Reset},
     {SettingsTab::kConversation, &LangString_SETTINGS_TAB_CONVERSATION, SettingsConversationTab_Build, SettingsConversationTab_Reset},
     {SettingsTab::kBluetooth, &LangString_SETTINGS_TAB_BLUETOOTH, BluetoothScreen::BuildInto, BluetoothScreen::ResetUi},
     {SettingsTab::kPager, &LangString_SETTINGS_PAGER, SettingsPagerTab_Build, SettingsPagerTab_Reset},
     {SettingsTab::kKeys, &s_keys_tab_name, SettingsKeysBuild, nullptr},
+    {SettingsTab::kDateTime, &LangString_SETTINGS_TAB_DATETIME, SettingsDateTimeTab_Build, SettingsDateTimeTab_Reset},
     {SettingsTab::kTest, &LangString_SETTINGS_TAB_TEST, SettingsTestTab_Build, nullptr},
     {SettingsTab::kLog, &LangString_SETTINGS_TAB_LOG, SettingsLogTab_Build, SettingsLogTab_Reset},
     {SettingsTab::kAbout, &LangString_SETTINGS_TAB_ABOUT, SettingsAboutTab_Build, SettingsAboutTab_Reset},
@@ -281,10 +291,12 @@ static const char* TabIcon(SettingsTab id) {
         case SettingsTab::kFrontlight: return FONT_AWESOME_BRIGHTNESS;
         case SettingsTab::kScreen: return FONT_AWESOME_ARROWS_ROTATE;
         case SettingsTab::kHaptic: return FONT_AWESOME_BELL;
+        case SettingsTab::kIncomingCall: return FONT_AWESOME_PHONE;
         case SettingsTab::kKeys: return "";
         case SettingsTab::kConversation: return FONT_AWESOME_COMMENT;
         case SettingsTab::kPower: return FONT_AWESOME_POWER_OFF;
         case SettingsTab::kLanguage: return FONT_AWESOME_GLOBE;
+        case SettingsTab::kDateTime: return FONT_AWESOME_CLOCK;
         case SettingsTab::kTest: return FONT_AWESOME_MICROCHIP_AI;
         case SettingsTab::kLog: return FONT_AWESOME_PEN_TO_SQUARE;
         default: return FONT_AWESOME_CIRCLE_INFO;
@@ -398,6 +410,15 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
         case SettingsTab::kHaptic:
             std::snprintf(summary, sizeof(summary), "%s", HapticIsEnabled() ? LangString_SETTINGS_LOG_ON : LangString_SETTINGS_LOG_OFF);
             break;
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+        case SettingsTab::kIncomingCall: {
+            const std::string selected = RingtoneEffectiveSelected();
+            std::snprintf(summary, sizeof(summary), "%s",
+                          selected.empty() ? LangString_SETTINGS_INCOMING_NONE
+                                           : RingtoneDisplayName(selected).c_str());
+            break;
+        }
+#endif
         case SettingsTab::kLog:
             std::snprintf(summary, sizeof(summary), "%s", SdLogWriter_IsEnabled() ? LangString_SETTINGS_LOG_ON : LangString_SETTINGS_LOG_OFF);
             break;
@@ -439,13 +460,17 @@ static void ShowHome() {
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_PREFERENCES);
     auto* preferences = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {SettingsTab::kHaptic, SettingsTab::kKeys, SettingsTab::kConversation,
-                    SettingsTab::kPower, SettingsTab::kLanguage}) {
+    for (auto id : {
+             SettingsTab::kHaptic,
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+             SettingsTab::kIncomingCall,
+#endif
+             SettingsTab::kKeys, SettingsTab::kConversation, SettingsTab::kPower, SettingsTab::kLanguage}) {
         CreateHomeRow(preferences, id);
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
     auto* system = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {SettingsTab::kTest, SettingsTab::kLog, SettingsTab::kAbout}) {
+    for (auto id : {SettingsTab::kDateTime, SettingsTab::kTest, SettingsTab::kLog, SettingsTab::kAbout}) {
         CreateHomeRow(system, id);
     }
     for (auto* group : {connections, display, preferences, system}) {
@@ -477,6 +502,14 @@ static bool HandleSettingsBack() {
         if (SettingsFontTab_Back()) {
             return true;
         }
+        if (SettingsDateTimeTab_Back()) {
+            return true;
+        }
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+        if (SettingsIncomingTab_Back()) {
+            return true;
+        }
+#endif
         ShowHome();
         return true;
     }
@@ -641,9 +674,11 @@ lv_obj_t* SettingsScreen::CreateKeys() {
 }
 
 void SettingsScreen::ReloadAppearance() {
-    s_pending_tab = s_ui.active_tab < 0 ? SettingsTab::kHome : kTabs[s_ui.active_tab].id;
-    TearDownActiveTab();
-    ScreenLoadReplace(CreateInternal());
+    ScreenNavigateReplace([] {
+        s_pending_tab = s_ui.active_tab < 0 ? SettingsTab::kHome : kTabs[s_ui.active_tab].id;
+        TearDownActiveTab();
+        return CreateInternal();
+    });
 }
 
 void SettingsScreen::SetTitle(const char* title) {

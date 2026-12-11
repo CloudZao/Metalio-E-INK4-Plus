@@ -3,6 +3,7 @@
 #include <cstring>
 #include <esp_log.h>
 #include "assets/lang_config.h"
+#include "assets/lang_reader.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/common/drawing/ui_theme.h"
@@ -439,6 +440,25 @@ bool SettingsScrollPage(lv_obj_t* page, int direction) {
     return true;
 }
 
+void SettingsScrollToListRow(lv_obj_t* viewport, lv_obj_t* row) {
+    if (!viewport) {
+        return;
+    }
+    lv_obj_update_layout(viewport);
+    lv_obj_scroll_to_y(viewport, 0, LV_ANIM_OFF);
+    // 选中项位于首行时保留顶部的分组标题。
+    auto* parent = row ? lv_obj_get_parent(row) : nullptr;
+    if (!row || (parent && lv_obj_get_child(parent, 0) == row)) {
+        return;
+    }
+    lv_area_t viewport_area;
+    lv_area_t area;
+    lv_obj_get_content_coords(viewport, &viewport_area);
+    lv_obj_get_coords(row, &area);
+    const int maximum = std::max<int>(0, lv_obj_get_scroll_bottom(viewport));
+    lv_obj_scroll_to_y(viewport, std::clamp<int>(area.y1 - viewport_area.y1, 0, maximum), LV_ANIM_OFF);
+}
+
 void SettingsAttachPagedScroll(lv_obj_t* page) {
     ScreenConfigurePagedViewport(page, false);
     lv_obj_add_event_cb(page, PageGesture, LV_EVENT_GESTURE, nullptr);
@@ -527,6 +547,8 @@ lv_obj_t* SettingsCreateBackButton(lv_obj_t* parent, lv_event_cb_t callback) {
     auto* arrow = lv_label_create(button);
     lv_label_set_text(arrow, FONT_AWESOME_ANGLE_LEFT);
     lv_obj_set_style_text_font(arrow, &font_awesome_30_1, 0);
+    lv_obj_set_style_text_color(arrow, UiColorForeground(), 0);
+    lv_obj_clear_flag(arrow, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(arrow);
     if (callback) {
         lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
@@ -556,22 +578,45 @@ static lv_obj_t *SettingsHelpText(lv_obj_t *parent, const char *text, bool cente
     return label;
 }
 
+void SettingsCreateHelpHeading(lv_obj_t* parent, const char* title) {
+    auto* heading = SettingsHelpText(parent, title);
+    lv_obj_set_style_text_font(heading, UiFont(UiFontRole::Emphasis), 0);
+    lv_obj_set_style_pad_top(heading, UiSy(12), 0);
+}
+
+void SettingsCreateHelpItem(lv_obj_t* parent, const char* title, const char* body) {
+    auto* item = SettingsHelpContainer(parent);
+    lv_obj_set_style_pad_ver(item, UiSy(10), 0);
+    lv_obj_set_style_border_width(item, UiSx(1), 0);
+    lv_obj_set_style_border_side(item, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_color(item, UiColorForeground(), 0);
+    lv_obj_set_style_border_opa(item, LV_OPA_COVER, 0);
+    auto* name = SettingsHelpText(item, title);
+    lv_obj_set_style_text_font(name, UiFont(UiFontRole::CaptionEmphasis), 0);
+    auto* description = SettingsHelpText(item, body);
+    lv_obj_set_style_text_font(description, UiFont(UiFontRole::Caption), 0);
+}
+
 static void CloseSettingsHelp(void *) {
     if (s_help) {
         lv_obj_delete(lv_obj_get_parent(s_help));
     }
 }
 
-static void ChangeSettingsHelpPage(int direction) {
+static bool ChangeSettingsHelpPage(void*, int direction) {
+    if (direction < 0 && s_help_pages.page == 0) {
+        return false;
+    }
     ScreenScrollbarShow(s_help_pages.body);
     s_help_pages.page = std::clamp(s_help_pages.page + direction, 0, s_help_pages.count - 1);
     lv_obj_scroll_to_y(s_help_pages.body, s_help_pages.page * s_help_pages.stride, LV_ANIM_OFF);
     lv_obj_invalidate(s_help_pages.body);
+    return true;
 }
 
 static void SettingsHelpPageGesture(lv_event_t *event) {
-    ScreenHandlePagedGesture(event, [](void*, int direction) {
-        ChangeSettingsHelpPage(direction);
+    ScreenHandlePagedGesture(event, [](void* context, int direction) {
+        ChangeSettingsHelpPage(context, direction);
         return true;
     }, nullptr);
 }
@@ -618,7 +663,36 @@ static void PaginateSettingsHelp(lv_obj_t *content) {
     s_help_pages.count = std::max<int>(1, (y - UiSy(8) + s_help_pages.stride - 1) / s_help_pages.stride);
     lv_obj_set_height(content, s_help_pages.count * s_help_pages.stride);
     lv_obj_update_layout(s_help);
-    ChangeSettingsHelpPage(0);
+    ChangeSettingsHelpPage(nullptr, 0);
+}
+
+static void BuildBookFontHelp(lv_obj_t *content) {
+    struct Step {
+        const char *title; // 步骤标题
+        const char *body; // 操作说明
+    };
+    SettingsHelpText(content, LangString_BOOK_FONT_HELP_INTRO);
+    const Step groups[][4] = {
+        {{LangString_BOOK_FONT_HELP_USB_1_TITLE, LangString_BOOK_FONT_HELP_USB_1},
+         {LangString_BOOK_FONT_HELP_USB_2_TITLE, LangString_BOOK_FONT_HELP_USB_2},
+         {LangString_BOOK_FONT_HELP_USB_3_TITLE, LangString_BOOK_FONT_HELP_USB_3},
+         {LangString_BOOK_FONT_HELP_USB_4_TITLE, LangString_BOOK_FONT_HELP_USB_4}},
+        {{LangString_BOOK_FONT_HELP_AP_1_TITLE, LangString_BOOK_FONT_HELP_AP_1},
+         {LangString_BOOK_FONT_HELP_AP_2_TITLE, LangString_BOOK_FONT_HELP_AP_2},
+         {LangString_BOOK_FONT_HELP_AP_3_TITLE, LangString_BOOK_FONT_HELP_AP_3},
+         {LangString_BOOK_FONT_HELP_AP_4_TITLE, LangString_BOOK_FONT_HELP_AP_4}},
+    };
+    const char *headings[] = {LangString_BOOK_FONT_HELP_USB, LangString_BOOK_FONT_HELP_AP};
+    for (size_t group = 0; group < sizeof(headings) / sizeof(headings[0]); ++group) {
+        SettingsCreateHelpHeading(content, headings[group]);
+        for (const auto &step : groups[group]) {
+            SettingsCreateHelpItem(content, step.title, step.body);
+        }
+    }
+}
+
+void SettingsShowBookFontHelp(lv_obj_t *owner) {
+    SettingsShowFunctionHelp(owner, LangString_BOOK_FONT_HELP_TITLE, BuildBookFontHelp);
 }
 
 void SettingsShowFunctionHelp(lv_obj_t *owner, const char *title, void (*build_content)(lv_obj_t *)) {
@@ -649,7 +723,7 @@ void SettingsShowFunctionHelp(lv_obj_t *owner, const char *title, void (*build_c
         s_help = nullptr;
         s_help_pages = {};
     }, LV_EVENT_DELETE, nullptr);
-    s_help_modal.Bind(mask, CloseSettingsHelp, nullptr);
+    s_help_modal.Bind(mask, CloseSettingsHelp, nullptr, UiModalPolicy::Dismissible, nullptr, ChangeSettingsHelpPage);
     auto *head = SettingsHelpContainer(s_help);
     lv_obj_set_height(head, UiSy(44));
     lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);

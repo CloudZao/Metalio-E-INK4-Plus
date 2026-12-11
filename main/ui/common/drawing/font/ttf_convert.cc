@@ -663,14 +663,6 @@ void TtfConvertCancel() {
     s_cancel.store(true, std::memory_order_release);
 }
 
-void TtfConvertFamilyFromPath(const char* ttf_path, char* out, size_t out_len) {
-    if (out == nullptr || out_len == 0) {
-        return;
-    }
-    const std::string fam = FontStem(ttf_path);
-    std::snprintf(out, out_len, "%s", fam.c_str());
-}
-
 void TtfConvertFormatOutputFileList(const char* ttf_path, const uint16_t* sizes_px, int size_count, char* buf,
                                     size_t buf_len) {
     if (buf == nullptr || buf_len == 0) {

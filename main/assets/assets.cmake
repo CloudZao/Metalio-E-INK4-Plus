@@ -40,6 +40,7 @@ add_custom_command(OUTPUT "${_quick_icon_pixels}"
     DEPENDS "${PROJECT_DIR}/tools/assets/generate_quick_control_icons.py"
         "${PROJECT_DIR}/tools/assets/generate_home_icon_pixels.py"
         "${_quick_icon_dir}/cat_paw.png" "${_quick_icon_dir}/light.png" "${_quick_icon_dir}/color_temp.png"
+        "${_quick_icon_dir}/theme_day.png" "${_quick_icon_dir}/theme_night.png"
     VERBATIM)
 target_sources(${COMPONENT_LIB} PRIVATE "${_quick_icon_pixels}")
 

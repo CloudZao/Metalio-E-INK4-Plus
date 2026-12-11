@@ -54,8 +54,6 @@ struct VkKeyRegistryEntry {
     BootKeyAction on_boot_press_down = nullptr;
     BootKeyAction on_boot_press_up = nullptr;
     VkKeyHandler on_key_long_press = nullptr;
-    VkKeyHandler on_key_press_up = nullptr;
-    BootKeyAction on_boot_double_click = nullptr;
     bool (*volume_keys_turn_pages)() = nullptr;
     bool (*on_page_key)(const char*, bool) = nullptr;
 };
@@ -119,8 +117,6 @@ static void UpsertRegistry(const char* name, const VkKeyScreenDesc& desc) {
         e->on_boot_press_down = desc.on_boot_press_down;
         e->on_boot_press_up = desc.on_boot_press_up;
         e->on_key_long_press = desc.on_key_long_press;
-        e->on_key_press_up = desc.on_key_press_up;
-        e->on_boot_double_click = desc.on_boot_double_click;
         e->volume_keys_turn_pages = desc.volume_keys_turn_pages;
         e->on_page_key = desc.on_page_key;
         return;
@@ -137,8 +133,6 @@ static void UpsertRegistry(const char* name, const VkKeyScreenDesc& desc) {
                                                         desc.on_boot_press_down,
                                                         desc.on_boot_press_up,
                                                         desc.on_key_long_press,
-                                                        desc.on_key_press_up,
-                                                        desc.on_boot_double_click,
                                                         desc.volume_keys_turn_pages,
                                                         desc.on_page_key};
 }
@@ -248,13 +242,6 @@ BootKeyAction VkKey_GetBootPressUp(const char* name) {
     return nullptr;
 }
 
-BootKeyAction VkKey_GetBootDoubleClick(const char* name) {
-    if (auto* e = FindRegistry(name)) {
-        return e->on_boot_double_click;
-    }
-    return nullptr;
-}
-
 void VkKey_AttachScreen(lv_obj_t* scr, const char* name) {
     VkKey_AttachScreen(scr, name, VkKeyScreenDesc{});
 }
@@ -348,30 +335,6 @@ bool VkKey_OnLongPress(const char* key_name) {
         return true;
     }
     ESP_LOGD(TAG, "%s long-press no-op (screen=%s)", key_name, screen);
-    return false;
-}
-
-bool VkKey_OnPressUp(const char* key_name) {
-    if (key_name == nullptr) {
-        return false;
-    }
-    if (OtaUpgradeScreen::IsActive()) {
-        return true;
-    }
-    if (StandbyPresentation::IsActive()) {
-        return false;
-    }
-    if (UiModal::HandleInput(UiModalInput::Other)) {
-        return true;
-    }
-    const char* screen = StackTop();
-    ESP_LOGD(TAG, "%s press-up on screen=%s", key_name, screen);
-    if (auto* e = FindRegistry(screen)) {
-        if (e->on_key_press_up != nullptr && e->on_key_press_up(key_name)) {
-            ESP_LOGD(TAG, "%s press-up handled by screen=%s", key_name, screen);
-            return true;
-        }
-    }
     return false;
 }
 

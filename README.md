@@ -53,7 +53,7 @@ ELF apps install independently on SD and support host-managed HTTP/HTTPS, WebSoc
 | **MCU** | **ESP32-S31** (RISC-V; Flash **16 MB**, Octal PSRAM @ **200 MHz**) |
 | **Display** | 4.7" parallel e-paper, ED047TC2_1216; FT6336U touch; dual-channel frontlight |
 
-Product data lives under SD `metalio/e-ink/`. Cloud APIs use **ink-screen** push and library sync. The e-paper UI uses full / partial refresh; lists and the reader do not scroll.
+Product data lives under SD `metalio/e-ink/`. The device supports cloud content push and reading progress sync. The e-paper UI uses full / partial refresh; lists and the reader do not scroll.
 
 > Compared with [Metalio E-Ink 4](https://github.com/CloudZao/Metalio-E-INK4): Plus moves to **ESP32-S31**, a **larger parallel** panel + frontlight, and a different pin / USB architecture. Do not reuse the 397 SPI pin map.
 
@@ -497,7 +497,7 @@ See `main/ui/apps/assistant/README.md`.
 - Reading settings → Orientation: portrait, left landscape, right landscape, or auto; the selection is saved. Auto works in the reading page, reading settings, fonts, bookmarks, and contents. It uses the SC7A20H gravity readings and rotates after the detected orientation remains stable for 0.8 seconds. Ambiguous readings keep the current orientation; upside-down portrait is excluded from auto mode. While the new page layout is pending, a loading message replaces only the reading content, leaving menus, navigation, and standby available. The current page replaces the message when ready. Leaving the reader restores portrait.
 - Reading settings → Page turn settings: slide or white wipe; the selection is saved. White wipe runs right to left for the next page and left to right for the previous page in either orientation. Required cleaning uses a full refresh.
 - Reading settings → Page turn settings also offers Shake to turn (off by default). Rightward movement relative to the current screen orientation turns to the next page; leftward movement turns to the previous page. Each accepted gesture has a 0.6-second cooldown; vertical and out-of-plane movements are excluded. Sensitivity ranges from 1 to 5 (default 3), with higher levels requiring less movement. Both settings are saved. Shake detection pauses during menus, standby, touch input, and page updates.
-- Boot may sync progress via `library/sync`
+- Reading progress syncs automatically after the first connection following startup. You can also select **Sync progress** on the reading home page. See the [device guide](docs/device-guide.md#reading).
 - PC conversion: `tools/ebook/README.md`
 
 ### 11.4 Wallpaper and standby

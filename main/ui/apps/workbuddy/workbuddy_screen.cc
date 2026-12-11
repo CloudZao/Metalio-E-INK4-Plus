@@ -665,11 +665,6 @@ static bool OnBootUp() {
     return true;
 }
 
-/** @brief 消费BOOT单击和双击，避免触发其它应用；@return true。 */
-static bool OnBootConsumed() {
-    return true;
-}
-
 /**
  * @brief 输入任务只投递翻页或返回意图，避免与 LVGL 绘制并发修改控件树。
  * @param key 统一虚拟键名。
@@ -726,11 +721,6 @@ static bool OnKeyLongPress(const char* key) {
         return OnKey(key);
     }
     return VkPageRepeatTryStart(key, QueuePageRepeat);
-}
-
-/** @brief 盖板键松开后停止连翻。 */
-static bool OnKeyPressUp(const char* key) {
-    return VkPageRepeatOnPressUp(key);
 }
 
 /**
@@ -1399,12 +1389,9 @@ lv_obj_t* WorkBuddyScreen::Create() {
     keys.on_key = OnKey;
     keys.on_page_key = OnPageKey;
     keys.on_key_long_press = OnKeyLongPress;
-    keys.on_key_press_up = OnKeyPressUp;
     keys.on_boot_press_down = OnBootDown;
     keys.on_boot_press_up = OnBootUp;
-    keys.on_boot_click = OnBootConsumed;
     keys.on_boot_long_press = OnBootLong;
-    keys.on_boot_double_click = OnBootConsumed;
     VkKey_AttachScreen(page->root, "WorkBuddyScreen", keys);
     // 控件和固定队列准备完成后才接收输入；离页后同一代号立即失效。
     s_active_input_generation.store(page->input_generation, std::memory_order_release);
