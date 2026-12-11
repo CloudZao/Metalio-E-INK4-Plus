@@ -79,6 +79,7 @@ static int s_auto_turn_seconds = BOARD_READER_AUTO_TURN_SECONDS;
 static int s_writing_mode = kBookReaderWritingHorizontal;
 static int s_text_align = kBookReaderTextAlignJustify;
 static int s_inline_images = 1;
+static int s_hyphenation = 1;
 static int s_text_direction = kBookReaderTextLeftToRight;
 static int s_page_turn = BOARD_READER_PAGE_TURN_DEFAULT;
 static int s_shelf_view = kDefaultShelfView;
@@ -225,6 +226,7 @@ static void LoadFromNvs() {
     s_text_align = settings.GetInt(kNvsTextAlignKey, kBookReaderTextAlignJustify) == kBookReaderTextAlignLeft
                        ? kBookReaderTextAlignLeft : kBookReaderTextAlignJustify;
     s_inline_images = settings.GetInt("inline_images", 1) != 0;
+    s_hyphenation = settings.GetInt("hyphenation", 1) != 0;
     s_text_direction = settings.GetInt(kNvsTextDirectionKey, kBookReaderTextLeftToRight) == kBookReaderTextRightToLeft
                            ? kBookReaderTextRightToLeft
                            : kBookReaderTextLeftToRight;
@@ -275,6 +277,7 @@ enum class BookPrefsPersistKind : uint8_t {
     kInlineImages = 18,
     kFooterLayout = 19,
     kTextAlign = 20,
+    kHyphenation = 21,
     kCount,
 };
 
@@ -343,6 +346,9 @@ static void PersistOne(BookPrefsPersistArg* p) {
                 break;
             case BookPrefsPersistKind::kInlineImages:
                 settings.SetInt("inline_images", p->ival);
+                break;
+            case BookPrefsPersistKind::kHyphenation:
+                settings.SetInt("hyphenation", p->ival);
                 break;
             case BookPrefsPersistKind::kTextDirection:
                 settings.SetInt(kNvsTextDirectionKey, p->ival);
@@ -933,6 +939,26 @@ void BookReaderPrefsSetInlineImages(int value) {
     StartPersist(arg);
 }
 
+int BookReaderPrefsHyphenation() {
+    BookReaderPrefsEnsureLoaded();
+    return s_hyphenation;
+}
+
+void BookReaderPrefsSetHyphenation(int value) {
+    BookReaderPrefsEnsureLoaded();
+    value = value != 0;
+    if (s_hyphenation == value) {
+        return;
+    }
+    s_hyphenation = value;
+    auto* arg = NewPersistArg(BookPrefsPersistKind::kHyphenation);
+    if (!arg) {
+        return;
+    }
+    arg->ival = value;
+    StartPersist(arg);
+}
+
 int BookReaderPrefsShakeTurn() {
     BookReaderPrefsEnsureLoaded();
     return s_shake_turn;
@@ -1017,6 +1043,7 @@ TextStyle BookReaderPrefsTextStyle() {
     BookReaderPrefsEnsureLoaded();
     TextStyle style;
     style.inline_images = s_inline_images != 0;
+    style.hyphenation = s_hyphenation != 0;
     style.justify = s_text_align == kBookReaderTextAlignJustify;
     style.line_gap = s_text_values[2];
     style.letter_gap = s_text_values[1];
@@ -1043,6 +1070,7 @@ void BookReaderPrefsResetReading() {
     BookReaderPrefsSetWritingMode(kBookReaderWritingHorizontal);
     BookReaderPrefsSetTextAlign(kBookReaderTextAlignJustify);
     BookReaderPrefsSetInlineImages(1);
+    BookReaderPrefsSetHyphenation(1);
     BookReaderPrefsSetTextDirection(kBookReaderTextLeftToRight);
     BookReaderPrefsSetPageTurn(BOARD_READER_PAGE_TURN_DEFAULT);
     BookReaderPrefsSetShakeTurn(0);

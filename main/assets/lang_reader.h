@@ -26,6 +26,7 @@ extern const char* LangString_BOOK_TEXT_ALIGN;
 extern const char* LangString_BOOK_TEXT_ALIGN_LEFT;
 extern const char* LangString_BOOK_TEXT_ALIGN_JUSTIFY;
 extern const char* LangString_BOOK_INLINE_IMAGES;
+extern const char* LangString_BOOK_HYPHENATION;
 extern const char* LangString_BOOK_ILLUSTRATION;
 extern const char* LangString_BOOK_TEXT_DIRECTION;
 extern const char* LangString_BOOK_TEXT_LEFT_TO_RIGHT;
