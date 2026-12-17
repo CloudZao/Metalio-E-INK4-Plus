@@ -8,7 +8,7 @@ if(CMAKE_BUILD_EARLY_EXPANSION)
     else()
         message(FATAL_ERROR "Unsupported hardware target: ${IDF_TARGET}")
     endif()
-elseif(CONFIG_BOARD_TYPE_METALIO_E_INK_4 OR CONFIG_BOARD_TYPE_METALIO_E_INK_4_GLOBAL)
+elseif(CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE OR CONFIG_BOARD_TYPE_METALIO_E_INK_4 OR CONFIG_BOARD_TYPE_METALIO_E_INK_4_GLOBAL)
     set(_board_ssd1677 TRUE)
 elseif(CONFIG_BOARD_TYPE_METALIO_E_INK4_PLUS OR CONFIG_BOARD_TYPE_METALIO_E_INK4_PLUS_GLOBAL)
     set(_board_ssd1677 FALSE)
@@ -20,6 +20,7 @@ endif()
 set(BOARD_COMMON_SRCS
     "boards/common/audio/bluetooth/bt_audio_codec.cc"
     "boards/common/audio/bluetooth/bluetooth_audio.cc"
+    "boards/common/audio/bluetooth/bt_chip_ota.cc"
     "boards/common/bluetooth/ble_page_turner.cc"
     "boards/common/board/board.cc"
     "boards/common/board/dual_network_board.cc"
@@ -33,7 +34,8 @@ set(BOARD_COMMON_SRCS
     "boards/common/haptics/vibration.cc"
     "boards/common/input/input.cc"
     "boards/common/monitor/system_monitor.cc"
-    "boards/common/power/bq27220/bq27220_gauge.cc"
+    "boards/common/power/battery_gauge/battery_gauge.cc"
+    "boards/common/power/battery_gauge/bq27220_soc.cc"
     "boards/common/power/cx25601n/cx25601n.cc"
     "boards/common/power/cx25601n/charger_control.cc"
     "boards/common/power/power_hw.cc"
@@ -65,7 +67,7 @@ set(BOARD_INCLUDE_DIRS
     "boards/common/io"
     "boards/common/monitor"
     "boards/common/power"
-    "boards/common/power/bq27220"
+    "boards/common/power/battery_gauge"
     "boards/common/power/cx25601n"
     "boards/common/power/topology"
     "sysmgmt/power/policy"
@@ -81,8 +83,12 @@ set(BOARD_EMBED_FILES "")
 if(_board_ssd1677)
     # 397：SPI 显示、CST816S 触摸与 USB UVC 摄像头。
     set(BOARD_TARGET esp32s3)
-    set(BOARD_TYPE metalio-e-ink-4)
-    set(BOARD_CONFIG_DIR "${CMAKE_CURRENT_LIST_DIR}/boards/metalio-e-ink-4")
+    if(CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE)
+        set(BOARD_TYPE metalio-e-ink4-lite)
+    else()
+        set(BOARD_TYPE metalio-e-ink-4)
+    endif()
+    set(BOARD_CONFIG_DIR "${CMAKE_CURRENT_LIST_DIR}/boards/${BOARD_TYPE}")
     set(BOARD_SRCS
         "boards/common/bus/i2c/peripheral_i2c_bus.c"
         "boards/common/bus/i2c/i2c_device_adapters.c"
@@ -93,11 +99,21 @@ if(_board_ssd1677)
         "boards/common/display/ssd1677/epd_panel.cc"
         "boards/common/input/buttons/gpio/gpio_button_input.cc"
         "boards/common/input/touch/cst816s/touch_input.c"
-        "boards/common/io/tca95xx/io_expander_setup.cc"
-        "boards/common/power/topology/eink4_power_hw.cc"
         "infra/ota/resources_upgrade.cc"
-        "boards/metalio-e-ink-4/metalio_e_ink_4_board.cc"
     )
+    if(CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE)
+        list(APPEND BOARD_SRCS
+            "boards/common/io/uart_gpio/uart_gpio.cc"
+            "boards/metalio-e-ink4-lite/power_hw.cc"
+            "boards/metalio-e-ink4-lite/metalio_e_ink4_lite_board.cc"
+        )
+    else()
+        list(APPEND BOARD_SRCS
+            "boards/common/io/tca95xx/io_expander_setup.cc"
+            "boards/common/power/topology/eink4_power_hw.cc"
+            "boards/metalio-e-ink-4/metalio_e_ink_4_board.cc"
+        )
+    endif()
     list(APPEND BOARD_INCLUDE_DIRS
         "boards/common/camera/uvc"
         "boards/common/display/ssd1677"
@@ -106,7 +122,7 @@ if(_board_ssd1677)
         "boards/common/input/buttons/gpio"
         "boards/common/input/touch/cst816s"
         "boards/common/io/tca95xx"
-        "boards/metalio-e-ink-4"
+        "boards/${BOARD_TYPE}"
     )
     list(APPEND BOARD_SRCS
         boards/common/camera/uvc/usb_uvc_still.cc
@@ -185,6 +201,7 @@ else()
         "ui/common/drawing/rendering/panel_vcom_notice.cc"
         "boards/common/display/epdiy/render.c"
         "boards/common/display/epdiy/tps65185/tps65185.c"
+        "boards/common/display/epdiy/sy7636a/sy7636a.c"
         "boards/common/display/epdiy/waveforms/my_waveform.c"
         "boards/common/display/epdiy/waveforms/my_waveform_trim.c"
         "boards/common/input/buttons/io_expander/expander_button_input.cc"
@@ -257,7 +274,9 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     endif()
 endif()
 if(CONFIG_PRODUCT_GLOBAL)
-    if(_board_ssd1677)
+    if(CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE)
+        set(BOARD_TYPE metalio-e-ink4-lite-global)
+    elseif(_board_ssd1677)
         set(BOARD_TYPE metalio-e-ink4-global)
     else()
         set(BOARD_TYPE metalio-e-ink4-plus-global)
@@ -281,6 +300,7 @@ file(GLOB APP_STORE_SRCS ${APP_SOURCE_GLOB_FLAGS} "${CMAKE_CURRENT_SOURCE_DIR}/b
 file(GLOB HOME_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/pixel/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/reading/*.cc"
 )
 
 # Settings sources include manual log upload and its UI.
@@ -326,9 +346,11 @@ file(GLOB STANDBY_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/standby/*.cc"
 )
 
-file(GLOB PHONE_SRCS ${APP_SOURCE_GLOB_FLAGS}
+file(GLOB CELLULAR_APP_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/telephony/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/telephony/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/sms/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/sms/*.cc"
 )
 
 file(GLOB READER_SRCS ${APP_SOURCE_GLOB_FLAGS}
@@ -360,6 +382,7 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/transfer/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/wallpaper/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/audiobook/*.cc"
 )
 
 file(GLOB UI_COMMON_SRCS ${APP_SOURCE_GLOB_FLAGS}
@@ -386,6 +409,7 @@ idf_component_register(
         "sysmgmt/system_state.cc"
         "sysmgmt/system_control.cc"
         "sysmgmt/update/firmware_update.cc"
+        "sysmgmt/update/bt_chip_update.cc"
         "business/conversation/chat_activation.cc"
         "business/conversation/conversation_controller.cc"
         "business/conversation/conversation_settings.cc"
@@ -404,7 +428,6 @@ idf_component_register(
         "business/diagnostics/aging_test.cc"
         "business/diagnostics/cell_diagnostic.cc"
         "business/diagnostics/camera_diagnostic.cc"
-        "business/diagnostics/wifi_diagnostic.cc"
         "business/mcp_tool/mcp_tools.cc"
         "business/yunxin_binding/yunxin_binding.cc"
         "infra/storage/settings.cc"
@@ -458,6 +481,7 @@ idf_component_register(
         "business/conversation/vision/camera_vision.cc"
 
         "ui/apps/checklist/checklist_screen.cc"
+        "ui/apps/files/files_screen.cc"
         "boards/common/audio/audio_codec.cc"
         "infra/audio/audio_service.cc"
         "infra/audio/audio_service_capture.cc"
@@ -470,7 +494,7 @@ idf_component_register(
         ${CLOUD_SCREEN_SRCS}
         ${WALLPAPER_SCREEN_SRCS}
         ${STANDBY_SCREEN_SRCS}
-        ${PHONE_SRCS}
+        ${CELLULAR_APP_SRCS}
         ${READER_SRCS}
         ${OTA_UI_SRCS}
         ${HOME_SCREEN_SRCS}
@@ -523,6 +547,7 @@ idf_component_register(
         "ui/apps/standby"
         "ui/apps/update"
         "ui/apps/checklist"
+        "ui/apps/files"
         ${BOARD_INCLUDE_DIRS}
     REQUIRES
         lvgl esp_partition fatfs nvs_flash esp_mmap_assets esp_lvgl_adapter
@@ -548,6 +573,27 @@ if(TARGET freetype)
         FT_CONFIG_MODULES_H="${CMAKE_CURRENT_SOURCE_DIR}/ui/common/drawing/font/freetype_modules.h")
     # FreeType 在普通任务中执行；字形解释和栅格化可使用跳转表。
     target_compile_options(freetype PRIVATE -Os -fjump-tables -ftree-switch-conversion)
+    idf_component_get_property(_freetype_dir espressif__freetype COMPONENT_DIR)
+    set(_psnames_source "${_freetype_dir}/freetype/src/psnames")
+    set(_psnames_output "${CMAKE_CURRENT_BINARY_DIR}/freetype_psnames")
+    set(_psnames_generator "${PROJECT_DIR}/tools/assets/compress_freetype_names.py")
+    add_custom_command(OUTPUT "${_psnames_output}/psnames.c" "${_psnames_output}/psmodule.c"
+        "${_psnames_output}/pstables.h"
+        COMMAND ${PYTHON} "${_psnames_generator}"
+            --source-dir "${_psnames_source}" --output-dir "${_psnames_output}"
+        DEPENDS "${_psnames_generator}" "${_psnames_source}/psnames.c"
+            "${_psnames_source}/psmodule.c" "${_psnames_source}/pstables.h"
+        VERBATIM)
+    add_custom_target(compact_freetype_names DEPENDS "${_psnames_output}/psnames.c"
+        "${_psnames_output}/psmodule.c" "${_psnames_output}/pstables.h")
+    add_dependencies(freetype compact_freetype_names)
+    get_target_property(_freetype_sources freetype SOURCES)
+    if(NOT "src/psnames/psnames.c" IN_LIST _freetype_sources)
+        message(FATAL_ERROR "Unsupported FreeType psnames source layout")
+    endif()
+    list(REMOVE_ITEM _freetype_sources "src/psnames/psnames.c")
+    set_property(TARGET freetype PROPERTY SOURCES "${_freetype_sources};${_psnames_output}/psnames.c")
+    target_include_directories(freetype PRIVATE "${_psnames_source}")
 endif()
 # 设置页模拟 U 盘（TinyUSB MSC）；IDF 6.1/S31 无独立 idf::usb，依赖由 esp_tinyusb 带入
 if(TARGET idf::espressif__esp_tinyusb)

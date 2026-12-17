@@ -37,7 +37,7 @@ AT+MODE=1\r\n
 reply: SET MODE 1
 ```
 
-This mode provides amplifier playback and delivers microphone audio to the host. This is the boot default. After power settles, boot initialization waits up to 1000 ms for the mode acknowledgement and retries up to three times after the first failure. The settings mode-switch path does not implement the same acknowledgement timeout/retry policy.
+This mode provides amplifier playback and delivers microphone audio to the host. This is the boot default. After power settles, boot initialization waits up to 1000 ms for the mode acknowledgement on each attempt. Lite shares the UART with the GPIO expander and makes one attempt. If audio initialization fails, GPIO initialization continues without an automatic OTA abort. Other boards retry up to three times after the first failure. Mode changes in Settings follow a separate procedure.
 
 ### Mode 2: Bluetooth transmit
 
@@ -65,7 +65,7 @@ Integrated for receiving audio from phones or other sources. Lyrics and cover-ar
 
 Entry command: `AT+MODE=4\r`, reply: `SET MODE 4`. After entry, communication IO on the external MCU must be high impedance or low. Wake requires holding **ble_chip GPIO20** low for 700 ms. Post-wake mode, acknowledgement and full timing are unspecified.
 
-Mode 4 and its wake sequence are not integrated. The current reset action cycles shared power; it is distinct from this wake procedure. ble_chip GPIO20 must not be confused with ESP GPIO20.
+Lite requests mode 4 after switching off P10 in standby and pauses GPIO sampling. If a volume key is assigned to wake or shut down the device in standby, the Bluetooth chip stays active to detect key presses. On wake, ESP GPIO6 temporarily switches from I2S BCLK input to pull GPIO20 on the Bluetooth chip low. Lite restores the clock input and verifies the GPIO protocol before enabling P10. Audio mode 1 is reinitialized in the background.
 
 ### Mode 5: Bluetooth voice and HID
 

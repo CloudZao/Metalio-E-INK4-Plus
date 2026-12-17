@@ -10,6 +10,7 @@
 #include "business/app_store/app_files.h"
 #include "infra/tasks/task_create.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
+#include "business/network/network_settings.h"
 #include "business/network/wifi_setup.h"
 #include "business/app_store/app_camera_preview.h"
 #include "sysmgmt/system_state.h"
@@ -21,7 +22,8 @@
 #include "boards/common/board/board.h"
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/board/nt26_board.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/input/input.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/cx25601n.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/storage/sd_access.h"
@@ -59,7 +61,7 @@ static void NetworkPowerRestored(bool recover) {
     if (auto* cell = CellularBoard()) {
         cell->OnPowerRestored();
         if (recover) {
-            cell->RecoverAfterPowerOnAsync();
+            PowerLifecycleResumeCellular();
         }
     }
 }
@@ -159,6 +161,11 @@ void PowerLifecycleInit() {
 
 void PowerLifecycleResumeCellular() {
     if (auto* cell = CellularBoard()) {
+        // 手动切卡由切卡流程统一重连，避免先启动旧卡注册占用模组。
+        const auto request = NetworkSettingsCurrent();
+        if (request && request->operation == NetworkSettingsOperation::SwitchSim) {
+            return;
+        }
         cell->RecoverAfterPowerOnAsync();
     }
 }
@@ -210,6 +217,7 @@ bool PowerLifecycleIsStandby() {
 }
 
 void PowerLifecycleSetStandby(bool standby) {
+    InputSetStandby(standby);
     s_system_standby.store(standby, std::memory_order_release);
 }
 
@@ -250,8 +258,7 @@ void PowerLifecycleResumeStandbyActivities() {
     BlePageTurnerSetStandby(false);
     UiResumeStandbyApplications();
 
-    // 清除待机前电量，待唤醒负载稳定 3s 后重新校准。
-    Bq27220Gauge::GetInstance().ResetFilter();
+    BatteryGauge::GetInstance().ResumeFromStandby();
     if (auto* disp = LVAdapterDisplay::Instance()) {
         disp->UpdateStatusBar(true);
     }

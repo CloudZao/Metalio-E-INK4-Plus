@@ -1970,10 +1970,12 @@ bool AppStoreNormalizeServer(std::string& server) {
     if (authority.empty() || server.find_first_of("\\?#@ \r\n\t", begin) != std::string::npos) {
         return false;
     }
+    static constexpr char store_path[] = "/api/v1/device/app-store";
+    constexpr size_t path_length = sizeof(store_path) - 1;
     if (slash == std::string::npos) {
-        server += "/xiaozhi/api/v1/device/app-store";
-    } else if (server.substr(slash) != "/xiaozhi/api/v1/device/app-store" &&
-               server.substr(slash) != "/api/v1/device/app-store") {
+        server += store_path;
+    } else if (server.size() - slash < path_length ||
+               server.compare(server.size() - path_length, path_length, store_path) != 0) {
         return false;
     }
     return true;

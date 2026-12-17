@@ -1,4 +1,4 @@
-"""Native fault injection against the actual WiFi/render lifecycle functions.
+"""Native fault injection against the render lifecycle functions.
 
 Windows: python tools/tests/test_lifecycle_fixes.py
 Uses the installed MSVC compiler; no device or SDK runtime is required.
@@ -40,79 +40,6 @@ typedef int StaticSemaphore_t;
 static void* mutex_handle = (void*)99;
 static SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t*) { return mutex_handle; }
 static int xSemaphoreGive(SemaphoreHandle_t) { return 1; }
-'''
-
-wifi = (ROOT / "main/business/diagnostics/wifi_diagnostic.cc").read_text(encoding="utf-8")
-wifi_functions = function(wifi, "class WifiLifecycleLock") + ";\n" + "\n".join(
-    function(wifi, signature)
-    for signature in ("static bool WifiTeardownLocked()", "static bool WifiEnsureForScan()")
-)
-wifi_test = COMMON + r'''
-typedef int esp_err_t;
-typedef int wifi_mode_t;
-#define WIFI_MODE_NULL 0
-#define WIFI_MODE_STA 1
-#define ESP_OK 0
-#define ESP_ERR_WIFI_NOT_INIT 10
-#define ESP_ERR_INVALID_STATE 11
-struct wifi_init_config_t { bool nvs_enable; };
-#define WIFI_INIT_CONFIG_DEFAULT() wifi_init_config_t{}
-struct Ui { bool wifi_stack_owned; void* wifi_netif; } ui;
-struct Gen { unsigned value; unsigned load() { return value; } } s_scan_generation;
-static unsigned s_worker_generation;
-static bool live = true, initialized, foreign;
-static int mode, failure, init_calls, stops, deinits, destroys, creates;
-static bool deinit_failed;
-static bool user_enabled = true;
-struct WifiStation {
- static WifiStation& GetInstance() { static WifiStation instance; return instance; }
- bool IsUserEnabled() { return user_enabled; }
-};
-static Ui& WifiDiagnostic_State() { return ui; }
-static bool WifiDiagnostic_IsLive() { return live; }
-static int xSemaphoreTake(SemaphoreHandle_t, unsigned) { return 1; }
-static int esp_wifi_get_mode(wifi_mode_t* m) { *m=mode; return initialized ? ESP_OK : ESP_ERR_WIFI_NOT_INIT; }
-static int esp_netif_init() { return 0; }
-static int esp_event_loop_create_default() { return 0; }
-static void* esp_netif_get_handle_from_ifkey(const char*) { return foreign ? (void*)2 : nullptr; }
-static void* esp_netif_create_default_wifi_sta() { CHECK(!foreign); ++creates; return (void*)1; }
-static void esp_netif_destroy_default_wifi(void* p) { CHECK(p==(void*)1); ++destroys; }
-static int esp_wifi_init(wifi_init_config_t*) { ++init_calls; if(failure==1)return 20; initialized=true; return 0; }
-static int esp_wifi_set_mode(int m) { if(failure==2)return 20; mode=m; return 0; }
-static int esp_wifi_start() { return failure==3 ? 20 : 0; }
-static int esp_wifi_stop() { ++stops; return 0; }
-static int esp_wifi_scan_stop() { return 0; }
-static int esp_wifi_deinit() { ++deinits; if(deinit_failed)return 20; initialized=false; mode=0; return 0; }
-''' + wifi_functions + r'''
-static void reset() {
- ui={}; live=true; initialized=false; foreign=false; mode=0; failure=0; user_enabled=true;
- init_calls=stops=deinits=destroys=creates=0; deinit_failed=false;
- s_worker_generation=0; s_scan_generation.value=0;
-}
-int main() {
- reset(); user_enabled=false; CHECK(!WifiEnsureForScan()); CHECK(init_calls==0 && creates==0);
- // Each initialization failure must release the newly-created STA, including
- // init OOM before driver ownership. A later attempt must succeed.
- for(int stage=1; stage<=3; ++stage) {
-  reset(); failure=stage;
-  CHECK(!WifiEnsureForScan());
-  CHECK(!ui.wifi_stack_owned && !ui.wifi_netif && destroys==1);
-  CHECK(deinits==(stage==1 ? 0 : 1));
-  failure=0; CHECK(WifiEnsureForScan()); CHECK(ui.wifi_stack_owned);
-  { WifiLifecycleLock lock; esp_wifi_scan_stop(); WifiTeardownLocked(); } CHECK(destroys==2 && !initialized && !ui.wifi_netif);
-  { WifiLifecycleLock lock; esp_wifi_scan_stop(); WifiTeardownLocked(); } CHECK(destroys==2);
- }
- reset(); initialized=true; mode=1; CHECK(WifiEnsureForScan());
- { WifiLifecycleLock lock; esp_wifi_scan_stop(); WifiTeardownLocked(); } CHECK(initialized && deinits==0 && destroys==0 && creates==0);
- reset(); foreign=true; CHECK(!WifiEnsureForScan()); CHECK(creates==0 && destroys==0);
- reset(); initialized=true; CHECK(!WifiEnsureForScan()); CHECK(init_calls==0 && deinits==0);
- reset(); live=false; CHECK(!WifiEnsureForScan()); CHECK(creates==0);
- reset(); s_scan_generation.value=1; CHECK(!WifiEnsureForScan()); CHECK(creates==0);
- reset(); CHECK(WifiEnsureForScan()); deinit_failed=true; { WifiLifecycleLock lock; esp_wifi_scan_stop(); WifiTeardownLocked(); }
- CHECK(ui.wifi_stack_owned && ui.wifi_netif && destroys==0);
- deinit_failed=false; { WifiLifecycleLock lock; esp_wifi_scan_stop(); WifiTeardownLocked(); } CHECK(!ui.wifi_netif && destroys==1);
- return 0;
-}
 '''
 
 render = (ROOT / "main/boards/common/display/epdiy/output_lcd/render_lcd.c").read_text(encoding="utf-8")
@@ -217,7 +144,7 @@ int main() {
 
 with tempfile.TemporaryDirectory(prefix="metalio-lifecycle-") as output:
     OUT = Path(output)
-    for name, text in (("wifi", wifi_test), ("render", render_test)):
+    for name, text in (("render", render_test),):
         source = OUT / (name + ".cpp")
         source.write_text(text, encoding="utf-8")
         obj = OUT / (name + ".obj")

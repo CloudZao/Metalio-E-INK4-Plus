@@ -12,6 +12,7 @@ struct BluetoothAudioConfig {
     esp_err_t (*set_pa)(bool);                                    // 直接执行功放硬件控制，禁止回调本模块
     void (*on_uart_data)(const std::vector<uint8_t>&) = nullptr;  // 共享串口的附加接收处理
     const char* device_name = nullptr;                            // 新版模块使用的设备名称
+    bool shared_gpio_uart = false;                                // 与 GPIO 扩展器共用串口，由板级探测后启动音频
 };
 
 class AudioCodec;

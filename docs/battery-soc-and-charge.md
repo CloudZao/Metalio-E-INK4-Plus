@@ -1,10 +1,10 @@
 # 电池检测与电量显示策略
 
-本文描述板型 **metalio-e-ink4-plus**（与 397 同芯片）上 **电量计显示** 与 **充电芯片控制** 的分工与策略。二者独立：电量计只观测与显示；是否真充、何时停充由充电 IC 硬件 + 驱动策略决定。
+本文描述 470 与 397 的 **电量计显示** 与 **充电芯片控制** 的分工与策略。470 自动识别 BQ27220 或 CX2271；397 保留 BQ27220。二者独立：电量计只观测与显示；是否真充、何时停充由充电 IC 硬件 + 驱动策略决定。
 
 | 模块 | 芯片 | 代码 | 职责 |
 |------|------|------|------|
-| 电量计 | TI BQ27220 | `main/boards/common/power/bq27220/bq27220_gauge.{h,cc}` | 电压/电流采样、SOC 显示、UI 充电标志 |
+| 电量计 | BQ27220 / CX2271（470） | `main/boards/common/power/battery_gauge/battery_gauge.{h,cc}` | 电压/电流采样、SOC 显示、UI 充电标志 |
 | 充电 IC | CX25601N | `main/boards/common/power/cx25601n/cx25601n.{h,cc}` | VREG/ICHG/ITERM、EN_CHG/EN_TERM、再充 kick、欠压 BATFET |
 | 板级接入 | — | `charger_control.cc` | I2C1 + 总线锁上挂两芯片；默认 ICHG 1000mA |
 | 状态栏 | — | `Board::GetBatteryLevel()` | 电量图标 / 闪电图标（UI 就绪后接） |
@@ -16,7 +16,7 @@
 ```text
 USB 5V ──► CX25601N ──► 电池（BAT）
               │              │
-              │              └── BQ27220 测电压/电流（电量计）
+              │              └── 电量计测电压/电流
               └── 软件写寄存器：VREG / ICHG / EN_CHG / EN_TERM …
 ```
 
@@ -25,13 +25,29 @@ USB 5V ──► CX25601N ──► 电池（BAT）
 | 电池支路有没有充电电流 | **物理**（充电 IC + 通路）；电量计只读 mA |
 | 何时停充（充满终止） | **充电 IC 硬件**（CV + ITERM 等）；软件可改阈值 / 关 EN_TERM |
 | UI 显示几%、是否闪电图标 | **软件**（`GetBatteryLevel()`） |
-| USB 表总电流 vs 表计电流 | 不是一路：USB 表含整机耗电；BQ27220 只看电池支路 |
+| USB 表总电流 vs 表计电流 | 不是一路：USB 表含整机耗电；电量计只看电池支路 |
 
 **结论：** 不能靠改电量计参数「设成在充 / 设成满」。改充电行为要动 CX25601N 寄存器与再充逻辑。
 
 ---
 
+### 电量计识别与采样
+
+`BatteryGauge` 在绑定总线后识别电量计，采样与初始化共用互斥锁。优先探测旧 BQ27220，仅在明确无应答时尝试板级启用的 CX2271；总线错误不作为型号切换依据。CX2271 必须通过版本和状态检查后才能写入唤醒命令。唤醒遵循 V0.0.11 的四步顺序：`0x90=0x00`、`0x91=0x55`、`0x08=0x26`、`0x08=0x06`。Active（`0x08`）或厂家确认可正常计量的 Sleep（`0x10`）均允许继续采样，不反复唤醒；Shutdown（`0x02`）仍须重新初始化。就绪还须通过电压范围校验，后续电量显示必须成功读出电流。未就绪时每十秒最多重试一次，采样异常时不使用失败返回值更新显示。
+
+CX2271 的电压结果按 V0.0.11 的高字节在前、低 14 位有效格式换算，高两位保留，电流按有符号采样值和板级 `BOARD_CX2271_SENSE_MILLIOHM` 换算为毫安；BQ27220 保留原寄存器与小端读取方式。CX2271 只采集电压和电流，不写入电池参数。新硬件须核对电压、电流量程和充放电方向，并验证欠压保护与待机恢复。
+
+### 计算方式与回退
+
+397 和 470 的 `config.h` 默认设置 `BOARD_BATTERY_USE_CHIP_SOC=1`；Lite 默认设为 0，使用电压换算。识别到 BQ27220 时，`bq27220_soc.cc` 按 `BOARD_BATTERY_DESIGN_CAPACITY_MAH` 配置设计容量（397 为 1000 mAh，470 为 2000 mAh）。首次配置按出厂容量和初始化标记判断是否初始化满充容量 FCC，后续保留学习值。参数配置失败但采样正常时回退到电压换算。CX2271 使用电压换算。将开关设为 0 可强制使用软件算法，跳过 BQ27220 参数配置。未识别到电量计时没有有效电压来源，等待重新探测，不显示 0%。
+
+芯片模式校验电池存在、计量状态、电压、SOC 和 FCC。首次有效采样、待机恢复及电量上升时直接同步，下降时每 30 秒最多降低 1 个百分点。无效采样不触发电量耗尽关机。两种模式共用有效显示电量为 0% 的关机判断和独立欠压保护。
+
+电池测试页按实际算法显示数据。芯片模式显示芯片 SOC、设计容量、满充容量和剩余容量，软件模式显示电压换算的瞬时电量。两种模式均显示最终电量、电压、电流和充电状态。
+
 ## 2. 电压关键阈值
+
+下表中的电量换算与满电确认阈值仅适用于软件模式。
 
 | 名称 | 值 | 用途 |
 |------|-----|------|
@@ -48,15 +64,17 @@ While charging, voltage maps linearly between the empty-battery voltage and `BOA
 
 ---
 
-## 3. 电量显示策略（BQ27220）
+## 3. 电量显示策略
 
-入口：`Bq27220Gauge::GetBatteryLevel(level, charging, discharging)`。
+入口：`BatteryGauge::GetBatteryLevel(level, charging, discharging)`。
 
 系统监控任务约每秒采样并发布原子快照，监控日志仍约每三秒输出。`Board::GetBatteryLevel()` 和界面读取快照，不在 UI 锁内等待 I²C；采样失败或滤波重置时清除快照。
 
 The system monitor samples approximately once per second and publishes an atomic snapshot; monitoring logs retain their approximately three-second interval. `Board::GetBatteryLevel()` and UI code read the snapshot without waiting for I²C while holding the UI lock. Failed samples and filter resets invalidate the snapshot.
 
-**不用芯片 SOC 寄存器**（未标定易失真），按电流方向选择电压估算曲线。开机或退出待机后等待 **3 s**，首次有效调用才读取显示所需的电压、电流并初始化电量；等待期间隐藏电量图标和百分比，并清除旧显示缓存，不用 0% 代替。底层采样仍供充电控制和欠压保护使用。
+### 软件电量换算
+
+397 使用线性换算和 1% 步长，470 使用 5% 步长。下文以 470 为例，按电流方向选择电压估算曲线。开机或退出待机后等待 **3 s**，首次有效调用才读取显示所需的电压、电流并初始化电量；等待期间隐藏电量图标和百分比，并清除旧显示缓存，不用 0% 代替。底层采样仍供充电控制和欠压保护使用。
 
 未充电时采用 424860-2000 测试表的工步 6：约 1000mA 放电至 3.3V，以实际放出容量 1870.7mAh 归一化为 0～100%，每 10% 提取电压点并分段线性插值。权威取点表维护在所选板型 `config.h` 的 `BOARD_BATTERY_DISCHARGE_MV`，电池测试页复用同一换算函数。该曲线对应本次测试的带载可用容量，不等同于静置开路曲线；不同负载、温度及电芯差异仍需整机校准。
 
@@ -180,7 +198,7 @@ The system monitor samples approximately once per second and publishes an atomic
 
 | 参数 | 位置 |
 |------|------|
-| 开机延迟、滤波长度、步进及满电计时 | `bq27220_gauge.h` / `.cc` |
+| 开机延迟、滤波长度、步进及满电计时 | `battery_gauge.h` / `.cc` |
 | 满电确认/退出电压、显示步长及放电曲线 | 所选板型 `config.h` 的 `BOARD_BATTERY_*` |
 | VREG 4400、ITERM、再充 kick、EN_TERM、欠压 BATFET | `cx25601n.cc` |
 | 充电电流选项与默认值 | 所选板型 `config.h` 的 `BOARD_CHARGE_CURRENT_OPTIONS_MA` / `BOARD_CHARGE_CURRENT_DEFAULT_MA` |
@@ -190,8 +208,8 @@ The system monitor samples approximately once per second and publishes an atomic
 
 ## 7. 相关文件
 
-- `main/boards/common/power/bq27220/bq27220_gauge.h`
-- `main/boards/common/power/bq27220/bq27220_gauge.cc`
+- `main/boards/common/power/battery_gauge/battery_gauge.h`
+- `main/boards/common/power/battery_gauge/battery_gauge.cc`
 - `main/boards/common/power/cx25601n/cx25601n.h`
 - `main/boards/common/power/cx25601n/cx25601n.cc`
 - `main/boards/common/bus/i2c/power_i2c.h`

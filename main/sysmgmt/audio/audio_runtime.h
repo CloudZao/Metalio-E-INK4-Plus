@@ -12,6 +12,7 @@ enum class AudioClient : uint32_t {
     AgingTest = 4,    // 老化测试
     WorkBuddy = 8,    // WorkBuddy 独占录音
     AppPlayback = 16, // ELF 本地播放，由宿主工作任务持有
+    Audiobook = 32,   // 阅读听书 Opus 流式播放
 };
 
 class AudioRuntime {

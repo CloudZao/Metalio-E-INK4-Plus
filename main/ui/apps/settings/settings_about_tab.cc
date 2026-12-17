@@ -13,6 +13,7 @@
 #include <esp_psram.h>
 #include <freertos/FreeRTOS.h>
 #include <lvgl.h>
+#include "infra/storage/file_size.h"
 #include "sysmgmt/update/firmware_update.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "assets/lang_config.h"
@@ -25,6 +26,7 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "sysmgmt/update/update_presentation.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/widgets/screen_text.h"
 
 static constexpr const char* TAG = "SettingsAbout";
 
@@ -43,18 +45,6 @@ struct SettingsAboutTabCheckResultMsg {
     uint32_t gen = 0;            // 页面请求代次
     FirmwareCheckResult result;  // 领域查询结果，不截断下载地址
 };
-
-static void FormatBytes(char* out, size_t out_len, uint64_t bytes) {
-    if (bytes >= (1024ull * 1024ull * 1024ull)) {
-        std::snprintf(out, out_len, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-    } else if (bytes >= (1024ull * 1024ull)) {
-        std::snprintf(out, out_len, "%.1f MB", bytes / (1024.0 * 1024.0));
-    } else if (bytes >= 1024ull) {
-        std::snprintf(out, out_len, "%.0f KB", bytes / 1024.0);
-    } else {
-        std::snprintf(out, out_len, "%llu B", (unsigned long long)bytes);
-    }
-}
 
 static void CollectInfoItems(SettingsAboutTabSettingsAboutInfoItem* items, int* count) {
     const auto* app_desc = esp_app_get_description();
@@ -109,7 +99,7 @@ static void CollectInfoItems(SettingsAboutTabSettingsAboutInfoItem* items, int* 
     {
         uint32_t flash_size = 0;
         esp_flash_get_size(nullptr, &flash_size);
-        FormatBytes(items[idx].value, sizeof(items[idx].value), flash_size);
+        FormatFileSize(items[idx].value, sizeof(items[idx].value), flash_size, FileSizeStyle::Bytes);
     }
     ++idx;
 
@@ -119,7 +109,7 @@ static void CollectInfoItems(SettingsAboutTabSettingsAboutInfoItem* items, int* 
         if (psram_total == 0) {
             std::snprintf(items[idx].value, sizeof(items[idx].value), "%s", LangString_SETTINGS_ABOUT_NONE);
         } else {
-            FormatBytes(items[idx].value, sizeof(items[idx].value), psram_total);
+            FormatFileSize(items[idx].value, sizeof(items[idx].value), psram_total, FileSizeStyle::Bytes);
         }
     }
     ++idx;

@@ -10,20 +10,22 @@
 static constexpr const char* TAG = "GpioButtonInput";
 static std::atomic<bool> s_power_click{false};
 static std::atomic<bool> s_shutdown{false};
+static bool s_standby_gesture[InputKeyCount] = {}; // 仅按键采样任务访问，完整手势结束后清除
+
 bool InputTakePowerClick() {
     return s_power_click.exchange(false);
 }
+
 bool InputTakeShutdownRequest() {
     return s_shutdown.exchange(false);
 }
 
-// TCA9555 按键：iot_button 自定义驱动轮询 IOExpander（默认低有效）
+// 扩展按键默认低电平有效，采样和缓存由 IOExpander 驱动维护。
 struct ExpanderButtonDriver {
     button_driver_t base{};                            // iot_button 驱动基座
     IOExpander::Pin pin = IOExpander::Pin::kPinCount;  // 扩展器引脚
     InputKey key = InputKeyVolumeUp;                   // 失败时取消的逻辑按键
     bool read_failed = false;                          // 异常只交付一次取消事件
-    uint8_t active_level = 0;                          // 按下有效电平
 };
 
 static uint8_t ExpanderButton_GetKeyLevel(button_driver_t* button_driver) {
@@ -37,7 +39,7 @@ static uint8_t ExpanderButton_GetKeyLevel(button_driver_t* button_driver) {
         return 0;
     }
     self->read_failed = false;
-    return level == self->active_level ? 1 : 0;
+    return level == 0 ? 1 : 0;
 }
 
 static esp_err_t ExpanderButton_Delete(button_driver_t* button_driver) {
@@ -45,7 +47,7 @@ static esp_err_t ExpanderButton_Delete(button_driver_t* button_driver) {
     return ESP_OK;
 }
 
-static button_handle_t ExpanderButton_Create(IOExpander::Pin pin, InputKey key, bool active_high = false) {
+static button_handle_t ExpanderButton_Create(IOExpander::Pin pin, InputKey key) {
     auto* drv = new (std::nothrow) ExpanderButtonDriver();
     if (!drv) {
         ESP_LOGE(TAG, "operation=create_key stage=driver result=no_memory");
@@ -53,7 +55,6 @@ static button_handle_t ExpanderButton_Create(IOExpander::Pin pin, InputKey key, 
     }
     drv->pin = pin;
     drv->key = key;
-    drv->active_level = active_high ? 1 : 0;
     drv->base.enable_power_save = false;
     drv->base.get_key_level = ExpanderButton_GetKeyLevel;
     drv->base.enter_power_save = nullptr;
@@ -73,11 +74,27 @@ static button_handle_t ExpanderButton_Create(IOExpander::Pin pin, InputKey key, 
 }
 
 static void BindGestures(Button& button, InputKey key) {
-    button.OnPressDown([key]() { InputPostEvent(key, InputPressDown); });
+    button.OnPressDown([key]() {
+        s_standby_gesture[key] = s_standby_gesture[key] || InputIsStandby();
+        InputPostEvent(key, InputPressDown);
+    });
     button.OnPressUp([key]() { InputPostEvent(key, InputPressUp); });
-    button.OnClick([key]() { InputPostEvent(key, InputClick); });
-    button.OnDoubleClick([key]() { InputPostEvent(key, InputDoubleClick); });
-    button.OnLongPress([key]() { InputPostEvent(key, InputLongPress); });
+    button.OnPressEnd([key]() { s_standby_gesture[key] = false; });
+    button.OnClick([key]() {
+        if (!s_standby_gesture[key]) {
+            InputPostEvent(key, InputClick);
+        }
+    });
+    button.OnDoubleClick([key]() {
+        if (!s_standby_gesture[key]) {
+            InputPostEvent(key, InputDoubleClick);
+        }
+    });
+    button.OnLongPress([key]() {
+        if (!s_standby_gesture[key]) {
+            InputPostEvent(key, InputLongPress);
+        }
+    });
 }
 
 static std::unique_ptr<Button> CreateVolumeButton(IOExpander::Pin pin, InputKey key) {
@@ -100,6 +117,7 @@ void GpioButtonInput_Init(Button& boot, Button& power, std::unique_ptr<Button>& 
     power_key.swallow_click = false;
     BindGestures(boot, InputKeyBoot);
     power.OnPressDown([&power_key]() {
+        s_standby_gesture[InputKeyPower] = s_standby_gesture[InputKeyPower] || InputIsStandby();
         if (!power_key.suppress) {
             InputPostEvent(InputKeyPower, InputPressDown);
         }
@@ -111,6 +129,7 @@ void GpioButtonInput_Init(Button& boot, Button& power, std::unique_ptr<Button>& 
             power_key.swallow_click = true;
         }
     });
+    power.OnPressEnd([]() { s_standby_gesture[InputKeyPower] = false; });
     power.OnClick([&power_key]() {
         if (power_key.suppress) {
             return;
@@ -119,11 +138,13 @@ void GpioButtonInput_Init(Button& boot, Button& power, std::unique_ptr<Button>& 
             power_key.swallow_click = false;
             return;
         }
-        s_power_click.store(true);
+        if (!s_standby_gesture[InputKeyPower]) {
+            s_power_click = true;
+        }
     });
     power.OnLongPress([&power_key]() {
-        if (!power_key.suppress) {
-            s_shutdown.store(true);
+        if (!power_key.suppress && !s_standby_gesture[InputKeyPower]) {
+            s_shutdown = true;
         }
     });
     if (!IOExpander::getInstance().isInitialized()) {

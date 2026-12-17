@@ -12,6 +12,7 @@ See the [project README](../README.md) for features/getting started and the [too
 - [Keys and gestures](key-bindings.md)
 - [Wi-Fi configuration (Chinese)](wifi-config.md)
 - [Library search and dictionary](book-search.md)
+- [Audiobook playback and voice previews](audiobook-playback-controls.en.md)
 - [System fonts and extensions](ui-font-extension.md)
 - [BLE page turners](ble-pager.md)
 - [WorkBuddy](../main/business/workbuddy/README.en.md)

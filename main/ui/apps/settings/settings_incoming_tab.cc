@@ -1,5 +1,3 @@
-#include "ui/apps/settings/settings_incoming_tab.h"
-
 #include <memory>
 #include <new>
 #include <string>
@@ -10,9 +8,11 @@
 #include "business/app_store/app_audio_player.h"
 #include "business/app_store/app_store.h"
 #include "business/telephony/ringtone_preferences.h"
+#include "business/sms/sms_preferences.h"
 #include "infra/storage/key_bindings.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/apps/settings/settings_common.h"
+#include "ui/apps/settings/settings_incoming_tab.h"
 #include "ui/apps/settings/settings_screen.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/widgets/screen_common.h"
@@ -144,6 +144,18 @@ static void OnVibeChanged(lv_event_t* event) {
     RingtoneVibrationSetEnabled(enable);
 }
 
+static void OnSmsVibrationChanged(lv_event_t* event) {
+    auto* toggle = lv_event_get_current_target_obj(event);
+    const bool enable = lv_obj_has_state(toggle, LV_STATE_CHECKED);
+    if (SmsVibrationIsEnabled() == enable) {
+        return;
+    }
+    if (!SmsVibrationSetEnabled(enable)) {
+        ScreenShowToast(LangString_SETTINGS_KEYS_COULD_NOT_SAVE_CHECK_THE_SD_CARD);
+    }
+    lv_obj_set_state(toggle, LV_STATE_CHECKED, SmsVibrationIsEnabled());
+}
+
 static void OnOpenRingtoneList(lv_event_t*) {
     BuildRingtonePage();
 }
@@ -174,6 +186,13 @@ static void BuildMainPage() {
         selected.empty() ? LangString_SETTINGS_INCOMING_NONE : RingtoneDisplayName(selected);
     SettingsCreateListRow(group, LangString_SETTINGS_INCOMING_RINGTONE, summary.c_str(), OnOpenRingtoneList);
     lv_obj_set_style_border_width(lv_obj_get_child(group, -1), 0, 0);
+
+    section = SettingsCreateSection(s_ui.page, LangString_HOME_APP_SMS);
+    group = SettingsCreateListGroup(section);
+    auto* sms_toggle = SettingsCreateToggle(group, LangString_SETTINGS_SMS_VIBRATION, OnSmsVibrationChanged);
+    lv_obj_set_state(sms_toggle, LV_STATE_CHECKED, SmsVibrationIsEnabled());
+    lv_obj_set_style_border_width(lv_obj_get_child(group, -1), 0, 0);
+
 }
 
 static void BuildRingtonePage() {

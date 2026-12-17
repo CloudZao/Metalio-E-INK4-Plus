@@ -41,14 +41,15 @@ bool StartReaderPageWork(std::unique_ptr<ReaderPageResult> result) {
     work->rtl = BookReaderPrefsTextDirection() == kBookReaderTextRightToLeft;
     work->underline = BookReaderPrefsUnderlineMode();
     work->antialias = BookReaderPrefsAntialias() != 0;
-    work->background = st.reader.session->IsPageImagesMode() ? 0 : BookReaderPrefsBackground();
+    const int background = st.reader.session->IsPageImagesMode() ? 0 : BookReaderPrefsBackground();
+    work->result->background_mode = background;
     const auto background_area = ReadBackgroundArea();
     work->screen_width = lv_area_get_width(&background_area);
     work->screen_height = lv_area_get_height(&background_area);
     const auto area = ReadContentArea();
     work->text_left = area.x1;
     work->text_top = area.y1;
-    if (work->background && st.reader.background_mode == work->background &&
+    if (background && st.reader.background_mode == background &&
         st.reader.background_image &&
         st.reader.background_image->width == work->screen_width &&
         st.reader.background_image->height == work->screen_height) {

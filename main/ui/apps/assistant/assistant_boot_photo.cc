@@ -416,7 +416,7 @@ void AssistantPhoto_Create(lv_obj_t* screen) {
     lv_obj_remove_style_all(s_tray);
     lv_obj_add_flag(s_tray, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(s_tray, kThumbnailWidth, kThumbnailHeight);
-    lv_obj_align(s_tray, LV_ALIGN_BOTTOM_LEFT, kFooterInset + UiSx(6), -kFooterH - UiSy(4));
+    lv_obj_align(s_tray, LV_ALIGN_BOTTOM_LEFT, ScreenPageInset(kFooterInset) + UiSx(6), -kFooterH - UiSy(4));
     lv_obj_set_style_pad_all(s_tray, 0, 0);
     lv_obj_set_style_border_width(s_tray, 1, 0);
     lv_obj_set_style_border_color(s_tray, UiColorForeground(), 0);

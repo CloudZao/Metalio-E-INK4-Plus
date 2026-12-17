@@ -1,6 +1,7 @@
 // Copyright 2025 Terrence
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -12,6 +13,8 @@
 #include <esp_rom_sys.h>
 #include <hal/gpio_ll.h>
 #include <lwip/dns.h>
+#include <lwip/esp_netif_net_stack.h>
+#include <lwip/pbuf.h>
 #include <lwip/tcpip.h>
 #include "infra/tasks/task_create.h"
 #include "uart_eth_modem.h"
@@ -24,13 +27,6 @@ UartEthModem::UartEthModem(const Config& config) : config_(config) {
     // Generate MAC address
     esp_read_mac(mac_addr_, ESP_MAC_ETH);
     mac_addr_[5] ^= 0x01;  // Make unique
-
-    // Create event group
-    event_group_ = xEventGroupCreate();
-    if (!event_group_) {
-        ESP_LOGE(kTag, "Failed to create event group");
-        abort();  // Constructor cannot fail gracefully
-    }
 
     // Initialize driver structure
     driver_.name = "uart_eth";
@@ -113,6 +109,13 @@ esp_err_t UartEthModem::Start() {
     if (initialized_.load()) {
         ESP_LOGW(kTag, "Already started");
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!event_group_) {
+        event_group_ = xEventGroupCreate();
+        if (!event_group_) {
+            ESP_LOGE(kTag, "operation=modem_start stage=event_group result=no_memory");
+            return ESP_ERR_NO_MEM;
+        }
     }
     if (!srdy_ack_) {
         srdy_ack_ = xSemaphoreCreateBinary();
@@ -303,8 +306,24 @@ esp_err_t UartEthModem::Stop() {
     return ESP_OK;
 }
 
-esp_err_t UartEthModem::SendAt(const std::string& cmd, std::string& response, uint32_t timeout_ms) {
-    std::lock_guard<std::mutex> lock(at_mutex_);
+static TickType_t AtWaitTicks(uint32_t timeout_ms, int64_t deadline_us) {
+    if (deadline_us > 0) {
+        const int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
+        timeout_ms = std::clamp<int64_t>(left_ms, 0, timeout_ms);
+    }
+    return pdMS_TO_TICKS(timeout_ms);
+}
+
+esp_err_t UartEthModem::SendAt(const std::string& cmd, std::string& response, uint32_t timeout_ms,
+                               int64_t deadline_us) {
+    std::unique_lock<std::mutex> lock(at_mutex_, std::defer_lock);
+    if (deadline_us > 0) {
+        if (!lock.try_lock() || !AtWaitTicks(timeout_ms, deadline_us)) {
+            return ESP_ERR_TIMEOUT;
+        }
+    } else {
+        lock.lock();
+    }
 
     // Check again after acquiring mutex in case Stop() was called while waiting
     if (stop_flag_.load()) {
@@ -330,8 +349,8 @@ esp_err_t UartEthModem::SendAt(const std::string& cmd, std::string& response, ui
     }
 
     // Send AT command frame
-    esp_err_t ret =
-        SendFrame(reinterpret_cast<const uint8_t*>(cmd_with_cr.c_str()), cmd_with_cr.size(), FrameType::kAtCommand);
+    esp_err_t ret = SendFrame(reinterpret_cast<const uint8_t*>(cmd_with_cr.c_str()), cmd_with_cr.size(),
+                              FrameType::kAtCommand, deadline_us);
     if (ret != ESP_OK) {
         waiting_for_at_response_ = false;
         at_collect_until_done_ = false;
@@ -343,7 +362,7 @@ esp_err_t UartEthModem::SendAt(const std::string& cmd, std::string& response, ui
     EventBits_t bits = xEventGroupWaitBits(event_group_, kEventAtResponse | kEventStop,
                                            pdTRUE,   // Clear on exit
                                            pdFALSE,  // Wait for any bit
-                                           pdMS_TO_TICKS(timeout_ms));
+                                           AtWaitTicks(timeout_ms, deadline_us));
     if (bits & kEventStop) {
         waiting_for_at_response_ = false;
         at_collect_until_done_ = false;
@@ -432,6 +451,133 @@ esp_err_t UartEthModem::SendAtCollectUntil(const std::string& cmd, std::string& 
         (response.find("ERROR") != std::string::npos && response.find("OK") == std::string::npos)) {
         return ESP_FAIL;
     }
+    return ESP_OK;
+}
+
+esp_err_t UartEthModem::SendAtWithPayload(const std::string& cmd, const char* prompt, const uint8_t* payload,
+                                          size_t payload_len, std::string& response, uint32_t timeout_ms,
+                                          const char* done_marker) {
+    std::lock_guard<std::mutex> lock(at_mutex_);
+
+    if (stop_flag_.load()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!handshake_done_.load() && !initializing_.load() && !initialized_.load()) {
+        ESP_LOGE(kTag, "Failed to send AT command: not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (prompt == nullptr || prompt[0] == '\0' || done_marker == nullptr || done_marker[0] == '\0' ||
+        (payload_len > 0 && payload == nullptr)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    auto clear_wait = [this]() {
+        waiting_for_at_response_ = false;
+        at_collect_until_done_ = false;
+        at_until_marker_.clear();
+    };
+
+    at_command_response_.clear();
+    at_collect_until_done_ = true;
+    at_until_marker_ = prompt;
+    waiting_for_at_response_ = true;
+    xEventGroupClearBits(event_group_, kEventAtResponse);
+
+    std::string cmd_with_cr = cmd;
+    if (cmd_with_cr.empty() || cmd_with_cr.back() != '\r') {
+        cmd_with_cr += '\r';
+    }
+    esp_err_t ret =
+        SendFrame(reinterpret_cast<const uint8_t*>(cmd_with_cr.c_str()), cmd_with_cr.size(), FrameType::kAtCommand);
+    if (ret != ESP_OK) {
+        clear_wait();
+        return ret;
+    }
+
+    // CMGS/CMGW 的 '>' 常无换行；UHCI 侧若按行刷帧会永远等不到。提示符阶段用短超时，失败发 ESC 退出输入态。
+    const uint32_t prompt_timeout_ms = timeout_ms < 8000 ? timeout_ms : 8000;
+    EventBits_t bits = xEventGroupWaitBits(event_group_, kEventAtResponse | kEventStop, pdTRUE, pdFALSE,
+                                           pdMS_TO_TICKS(prompt_timeout_ms));
+    if (bits & kEventStop) {
+        clear_wait();
+        return ESP_ERR_INVALID_STATE;
+    }
+    std::string first = at_command_response_;
+    auto abort_prompt = [this, &clear_wait]() {
+        clear_wait();
+        const uint8_t esc = 0x1B;
+        const esp_err_t error = SendFrame(&esc, 1, FrameType::kAtCommand);
+        if (error != ESP_OK) {
+            ESP_LOGE(kTag, "operation=at_payload stage=abort code=%d", int(error));
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    };
+    if (!(bits & kEventAtResponse)) {
+        ESP_LOGW(kTag,
+                 "operation=at_payload stage=prompt result=timeout timeout_ms=%lu response_bytes=%u has_prompt=%d",
+                 static_cast<unsigned long>(prompt_timeout_ms), unsigned(first.size()),
+                 first.find(prompt) != std::string::npos ? 1 : 0);
+        abort_prompt();
+        response = first;
+        return ESP_ERR_TIMEOUT;
+    }
+    if (first.find("+CME ERROR") != std::string::npos || first.find("+CMS ERROR") != std::string::npos ||
+        (first.find("ERROR") != std::string::npos && first.find(prompt) == std::string::npos)) {
+        int at_err = -1;
+        size_t pos = first.find("+CMS ERROR:");
+        if (pos != std::string::npos) {
+            std::sscanf(first.c_str() + pos, "+CMS ERROR: %d", &at_err);
+        } else if ((pos = first.find("+CME ERROR:")) != std::string::npos) {
+            std::sscanf(first.c_str() + pos, "+CME ERROR: %d", &at_err);
+        }
+        ESP_LOGW(kTag, "operation=at_payload stage=prompt result=error response_bytes=%u at_err=%d",
+                 unsigned(first.size()), at_err);
+        clear_wait();
+        response = first;
+        return ESP_FAIL;
+    }
+    if (first.find(prompt) == std::string::npos) {
+        ESP_LOGE(kTag, "operation=at_payload stage=prompt result=invalid");
+        abort_prompt();
+        response = first;
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    ESP_LOGD(kTag, "operation=at_payload stage=prompt result=ok response_bytes=%u payload_bytes=%u",
+             unsigned(first.size()), unsigned(payload_len));
+
+    at_command_response_.clear();
+    at_collect_until_done_ = true;
+    at_until_marker_ = done_marker;
+    waiting_for_at_response_ = true;
+    xEventGroupClearBits(event_group_, kEventAtResponse);
+
+    if (payload_len > 0) {
+        ret = SendFrame(payload, payload_len, FrameType::kAtCommand);
+        if (ret != ESP_OK) {
+            ESP_LOGW(kTag, "operation=at_payload stage=payload code=%d", int(ret));
+            abort_prompt();
+            response = first;
+            return ret;
+        }
+    }
+
+    bits = xEventGroupWaitBits(event_group_, kEventAtResponse | kEventStop, pdTRUE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
+    response = first + at_command_response_;
+    clear_wait();
+    if (bits & kEventStop) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!(bits & kEventAtResponse)) {
+        ESP_LOGW(kTag, "operation=at_payload stage=done result=timeout timeout_ms=%lu response_bytes=%u",
+                 static_cast<unsigned long>(timeout_ms), unsigned(response.size()));
+        return ESP_ERR_TIMEOUT;
+    }
+    if (response.find("+CME ERROR") != std::string::npos || response.find("+CMS ERROR") != std::string::npos ||
+        (response.find("ERROR") != std::string::npos && response.find("OK") == std::string::npos)) {
+        ESP_LOGW(kTag, "operation=at_payload stage=done result=error response_bytes=%u", unsigned(response.size()));
+        return ESP_FAIL;
+    }
+    ESP_LOGD(kTag, "operation=at_payload stage=done result=ok response_bytes=%u", unsigned(response.size()));
     return ESP_OK;
 }
 
@@ -634,6 +780,28 @@ esp_err_t UartEthModem::InitGpio() {
     return ESP_OK;
 }
 
+// TCP 可能在切卡或关闭 4G 后才释放收包。直接从 DMA 缓冲区复制到 lwIP 自有内存，
+// 避免默认以太网 pbuf 在释放时回调已经销毁的网卡。
+static esp_err_t InputModemFrame(void* handle, void* data, size_t length, void*) {
+    auto* iface = static_cast<netif*>(handle);
+    if (!iface || !netif_is_up(iface)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!data || !length || length > UINT16_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const auto size = static_cast<uint16_t>(length);
+    auto* packet = pbuf_alloc(PBUF_RAW, size, PBUF_RAM);
+    if (!packet) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (pbuf_take(packet, data, size) != ERR_OK || iface->input(packet, iface) != ERR_OK) {
+        pbuf_free(packet);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 esp_err_t UartEthModem::InitIotEth() {
     // Install iot_eth driver
     // Local espressif/iot_eth ^0.1 uses user_data (upstream 0.6.1 targets
@@ -653,8 +821,11 @@ esp_err_t UartEthModem::InitIotEth() {
     esp_netif_inherent_config_t base_cfg = *netif_cfg.base;
     base_cfg.flags = static_cast<esp_netif_flags_t>(base_cfg.flags & ~ESP_NETIF_FLAG_GARP);
     netif_cfg.base = &base_cfg;
-    eth_netif_ = esp_netif_new(&netif_cfg);
-    if (!eth_netif_) {
+    auto stack = *netif_cfg.stack;
+    stack.lwip.input_fn = InputModemFrame;
+    netif_cfg.stack = &stack;
+    auto* netif = esp_netif_new(&netif_cfg);
+    if (!netif) {
         ESP_LOGE(kTag, "Failed to create netif");
         iot_eth_uninstall(eth_handle_);
         eth_handle_ = nullptr;
@@ -665,23 +836,21 @@ esp_err_t UartEthModem::InitIotEth() {
     glue_ = iot_eth_new_netif_glue(eth_handle_);
     if (!glue_) {
         ESP_LOGE(kTag, "Failed to create netif glue");
-        esp_netif_destroy(eth_netif_);
-        eth_netif_ = nullptr;
+        esp_netif_destroy(netif);
         iot_eth_uninstall(eth_handle_);
         eth_handle_ = nullptr;
         return ESP_ERR_NO_MEM;
     }
 
-    esp_netif_attach(eth_netif_, glue_);
-
-    // Start iot_eth
-    ret = iot_eth_start(eth_handle_);
+    ret = esp_netif_attach(netif, glue_);
+    if (ret == ESP_OK) {
+        ret = iot_eth_start(eth_handle_);
+    }
     if (ret != ESP_OK) {
-        ESP_LOGE(kTag, "Failed to start iot_eth");
+        ESP_LOGE(kTag, "operation=cell_netif stage=attach_or_start code=%d", int(ret));
         iot_eth_del_netif_glue(glue_);
         glue_ = nullptr;
-        esp_netif_destroy(eth_netif_);
-        eth_netif_ = nullptr;
+        esp_netif_destroy(netif);
         iot_eth_uninstall(eth_handle_);
         eth_handle_ = nullptr;
         return ret;
@@ -695,13 +864,13 @@ esp_err_t UartEthModem::InitIotEth() {
         iot_eth_stop(eth_handle_);
         iot_eth_del_netif_glue(glue_);
         glue_ = nullptr;
-        esp_netif_destroy(eth_netif_);
-        eth_netif_ = nullptr;
+        esp_netif_destroy(netif);
         iot_eth_uninstall(eth_handle_);
         eth_handle_ = nullptr;
         return ret;
     }
 
+    eth_netif_.store(netif);
     // Notify iot_eth of link state changes (critical for netif to work)
     // This triggers IOT_ETH_EVENT_CONNECTED which starts DHCP
     if (mediator_) {
@@ -760,13 +929,12 @@ void UartEthModem::DeinitIotEth() {
         iot_eth_del_netif_glue(glue_);
         glue_ = nullptr;
     }
-    if (eth_netif_) {
+    if (auto* netif = eth_netif_.exchange(nullptr)) {
         // Stop DHCP client first to prevent use-after-free in dhcp_fine_tmr
         // The DHCP timer runs periodically and accesses netif's DHCP data;
         // destroying netif without stopping DHCP causes crash.
-        esp_netif_dhcpc_stop(eth_netif_);
-        esp_netif_destroy(eth_netif_);
-        eth_netif_ = nullptr;
+        esp_netif_dhcpc_stop(netif);
+        esp_netif_destroy(netif);
     }
     if (eth_handle_) {
         iot_eth_uninstall(eth_handle_);
@@ -1356,7 +1524,7 @@ esp_err_t UartEthModem::EnqueueTxFrame(const uint8_t* buf, size_t len) {
 
 // Send frame (public interface): enqueue and wait for completion
 // All transmission goes through TxTaskRun to avoid resource contention.
-esp_err_t UartEthModem::SendFrame(const uint8_t* data, size_t length, FrameType type) {
+esp_err_t UartEthModem::SendFrame(const uint8_t* data, size_t length, FrameType type, int64_t deadline_us) {
     // Allocate frame with header (DMA compatible memory)
     size_t total_len = sizeof(FrameHeader) + length;
     uint8_t* buffer = static_cast<uint8_t*>(heap_caps_malloc(total_len, MALLOC_CAP_DMA));
@@ -1389,14 +1557,14 @@ esp_err_t UartEthModem::SendFrame(const uint8_t* data, size_t length, FrameType 
         return ESP_ERR_NO_MEM;
     }
     TxFrame frame = {.data = buffer, .length = total_len, .completion = completion};
-    if (xQueueSend(tx_queue_, &frame, pdMS_TO_TICKS(100)) != pdTRUE) {
+    if (xQueueSend(tx_queue_, &frame, AtWaitTicks(100, deadline_us)) != pdTRUE) {
         // The queue did not take ownership.
         ReleaseTxCompletion(completion);
         ReleaseTxCompletion(completion);
         free(buffer);
         return ESP_ERR_NO_MEM;
     }
-    const bool completed = xSemaphoreTake(completion->done, pdMS_TO_TICKS(2000)) == pdTRUE;
+    const bool completed = xSemaphoreTake(completion->done, AtWaitTicks(2000, deadline_us)) == pdTRUE;
     const esp_err_t result = completed ? completion->result : ESP_ERR_TIMEOUT;
     ReleaseTxCompletion(completion);
     return result;
@@ -1424,19 +1592,9 @@ void UartEthModem::ProcessReceivedFrame(uint8_t* data, size_t size) {
         return;
     }
 
-    // Get payload pointer (data is in DMA buffer, need to copy for ownership)
     uint8_t* payload = data + sizeof(FrameHeader);
-
-    // Handle frame based on type
     if (header->GetType() == FrameType::kEthernet) {
-        // For Ethernet frames, we need to copy data since HandleEthFrame takes ownership
-        uint8_t* payload_copy = static_cast<uint8_t*>(malloc(payload_len));
-        if (payload_copy) {
-            memcpy(payload_copy, payload, payload_len);
-            HandleEthFrame(payload_copy, payload_len);
-        } else {
-            ESP_LOGE(kTag, "Failed to allocate RX buffer");
-        }
+        HandleEthFrame(payload, payload_len);
     } else if (header->GetType() == FrameType::kAtCommand) {
         // For AT responses, we can use the data in place (it will be copied in HandleAtResponse)
         HandleAtResponse(reinterpret_cast<char*>(payload), payload_len);
@@ -1453,25 +1611,23 @@ void UartEthModem::HandleEthFrame(uint8_t* data, size_t length) {
             // Mark as initialized, but wait for IP_EVENT_ETH_GOT_IP for network ready
             initialized_ = true;
         }
-        free(data);
         return;
     }
 
-    // Forward to iot_eth stack
-    if (mediator_) {
-        // Note: mediator->stack_input takes ownership of data (frees it)
-        mediator_->stack_input(mediator_, data, length);
-    } else {
-        free(data);
+    if (auto* netif = eth_netif_.load()) {
+        const auto result = esp_netif_receive(netif, data, length, nullptr);
+        if (result != ESP_OK && result != ESP_ERR_INVALID_STATE && esp_timer_get_time() >= next_rx_warning_us_) {
+            next_rx_warning_us_ = esp_timer_get_time() + 5000000;
+            ESP_LOGW(kTag, "operation=cell_rx result=dropped code=%d", int(result));
+        }
     }
 }
 
 void UartEthModem::HandleAtResponse(const char* data, size_t length) {
     std::string response(data, length);
 
-    // 通话通知可能夹在其他命令的应答中，须在应答收集前转交
-    if (urc_callback_ && (response.find("RING") != std::string::npos || response.find("+CLIP:") != std::string::npos ||
-                          response.find("NO CARRIER") != std::string::npos)) {
+    // 主动通知由板级按完整应答行分流，在应答收集前交付。
+    if (urc_callback_) {
         urc_callback_(response);
     }
 

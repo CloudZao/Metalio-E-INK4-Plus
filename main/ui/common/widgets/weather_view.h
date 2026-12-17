@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <lvgl.h>
 #include "business/weather/weather_cache.h"
 
 struct WeatherUiView {
@@ -40,3 +41,17 @@ void WeatherView_Refresh();
 
 /** @brief 返回本地化星期短名，索引0为周日，越界返回空串。 */
 const char* WeatherView_WeekdayShortName(int day);
+
+struct WeatherDateRow {
+    lv_obj_t* row = nullptr; // 日期与天气区域的根容器
+    lv_obj_t* date_lbl = nullptr; // 日期
+    lv_obj_t* lunar_lbl = nullptr; // 农历或星期
+    lv_obj_t* meta_split = nullptr; // 日期与天气之间的分隔线
+    lv_obj_t* weather_row = nullptr; // 天气区域，初始隐藏
+    lv_obj_t* weather_icon = nullptr; // 天气图标
+    lv_obj_t* weather_text = nullptr; // 天气描述
+    lv_obj_t* weather_temp = nullptr; // 温度
+};
+
+/** @brief 创建经典日期、农历与天气控件，控件随父容器销毁，由页面维护显示状态。 */
+WeatherDateRow WeatherView_CreateDateRow(lv_obj_t* parent, const lv_font_t* font, const char* date_placeholder);

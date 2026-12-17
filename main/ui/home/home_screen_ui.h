@@ -14,7 +14,7 @@ bool Home_OnVkKey(const char* key);
 /** @brief BOOT 长按快捷进百问 */
 bool Home_OnBootLongPress();
 
-/** @brief 按方向循环切换一页应用，单页时返回 false */
+/** @brief 按方向切换一页应用，阅读主题在首尾停止，未翻页时返回 false。 */
 bool HomePageRepeatStep(int page_delta);
 
 /** @brief 首页删除事件：停 Hero */

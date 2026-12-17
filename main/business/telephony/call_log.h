@@ -26,6 +26,12 @@ void CallLogRequestLoad();
 /** @brief 追加一条记录并在后台写回 SD 卡，最多保留最近 100 条；可在任意任务调用。 */
 void CallLogAppend(const CallLogEntry& entry);
 
+/**
+ * @brief 按当前快照下标删除若干条记录并后台写回；下标可乱序，无效下标忽略。
+ * @return 至少删除一条时为 true。
+ */
+bool CallLogRemove(const size_t* indices, size_t count);
+
 /** @brief 获取记录快照，最新的在前。 */
 CallLogList CallLogGet();
 

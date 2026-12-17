@@ -90,7 +90,7 @@ void UiModal::Unbind() {
     context_ = nullptr;
 }
 
-bool UiModal::HandleInput(UiModalInput input, int direction) {
+UiModal* UiModal::Top() {
     UiModal* top = nullptr;
     for (auto* modal = s_modals; modal; modal = modal->next_) {
         if (modal->lifecycle_.IsCurrent(modal->lifecycle_.Generation()) && lv_obj_is_visible(modal->root_) &&
@@ -98,13 +98,27 @@ bool UiModal::HandleInput(UiModalInput input, int direction) {
             top = modal;
         }
     }
+    return top;
+}
+
+bool UiModal::IsTop(lv_obj_t* root) {
+    auto* top = Top();
+    return top && top->root_ == root;
+}
+
+bool UiModal::HandleInput(UiModalInput input, int direction) {
+    auto* top = Top();
     if (!top) {
         return false;
     }
     if (direction != 0 && top->turn_ && top->turn_(top->context_, direction)) {
         return true;
     }
-    if (input == UiModalInput::Back && top->policy_ == UiModalPolicy::Dismissible) {
+    if (input == UiModalInput::Home && top->policy_ == UiModalPolicy::DismissibleWithHome) {
+        top->Close(true);
+        return false;
+    }
+    if (input == UiModalInput::Back && top->policy_ != UiModalPolicy::Locked) {
         top->Close();
     }
     return true;

@@ -213,8 +213,12 @@ if ((api->capabilities & required) != required || !api->host_context ||
 - `keyboard`：等同于 `keyboard_ex(..., XZ_APP_KEYBOARD_PLAIN)`，显式绑定纯英数符号键盘，不查询词库、不显示候选栏或词库下载提示。输入框不会自动弹出键盘。
 - `keyboard_ex`：应用选择 `XZ_APP_KEYBOARD_PLAIN`（纯键盘）或 `XZ_APP_KEYBOARD_IME`（中文拼音及英文候选输入法）；其他模式返回空指针。两接口共用每应用一个键盘槽，切换前调用 `keyboard_close`。调用新增接口前检查 `api->struct_size >= offsetof(xz_app_api_t, keyboard_ex) + sizeof(api->keyboard_ex)` 且函数指针非空（`offsetof` 需包含 `<stddef.h>`）；旧宿主只能回退到纯键盘 `keyboard`。
   输入法支持“中 / abc / ABC”切换和候选词；中文及英文候选依赖系统 SD 词库，见[输入法说明](../../docs/book-search_zn.md)。词库缺失或损坏时显示提示和下载按钮，不自动下载。确认先提交当前中文候选，再调用输入框确认回调；应用用 `get_text` 读取 UTF-8 搜索词。宿主负责按键初始化。两种模式均贴父容器底部，候选栏和词库提示会增加高度，应用需预留空间，避免遮住输入框。
+- `input_bar(parent, input, height)`：将同一父容器下已有的 `input` 组合为底部输入栏；初始高度为 `height` 像素，正文自动换行、向上增高至四行，超出后随光标滚动。右侧箭头保持初始高度，触发创建 `input` 时注册的确认回调。返回输入栏句柄，原输入框句柄仍用于 `get_text`。
+- `keyboard_with_bar(host, parent, bar, content, mode)`：为输入栏打开纯键盘或输入法，与现有键盘接口共用单个键盘槽。`content` 必须是输入栏的直接父容器，`parent` 为键盘宿主容器，不能是 `content` 本身或其内部容器。公共层收缩 `content`，让输入栏位于键盘上方；收起后恢复原高度和底部位置，保留文字。输入栏不能放在键盘卡片内部。打开键盘仍由应用显式调用，关闭复用 `keyboard_close`。调用前分别检查 `struct_size >= offsetof(xz_app_api_t, input_bar) + sizeof(api->input_bar)`、`struct_size >= offsetof(xz_app_api_t, keyboard_with_bar) + sizeof(api->keyboard_with_bar)` 及对应非空指针；旧宿主保留普通输入框并回退已有键盘接口。
 - `keyboard_close`：取消待处理确认并删除键盘；之后可给其他输入框创建键盘。确认回调可读取文字并关闭键盘。输入框先删除不会留下可写入的悬空目标。
 - `progress`、`set_progress`：创建 0—100 进度条，超过 100 的值钳制到 100，不播放动画。它不自动显示百分比文本。
+
+键盘默认管理焦点、静态光标和占位提示，聚焦不加粗边框。点击输入框外或按返回优先收起键盘并保留文字，收起后再次返回才交给应用的返回回调；应用无需重复实现这些输入状态。
 
 ### 退出：`XZ_APP_CAP_EXIT`
 

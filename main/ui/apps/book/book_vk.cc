@@ -25,6 +25,7 @@
 #include "ui/apps/book/reader/book_reader_overlay.h"
 #include "business/reader/book_reader_prefs.h"
 #include "ui/apps/book/reader/book_toc_footer.h"
+#include "ui/apps/book/settings/book_audiobook_ctrl.h"
 #include "ui/apps/book/settings/book_font_multi.h"
 #include "ui/apps/book/settings/book_settings_sheet.h"
 #include "ui/apps/book/settings/book_ttf_actions.h"
@@ -57,6 +58,9 @@ static bool CancelBookBatchForKey(const char* key) {
     const char* screen = VkKey_ActiveScreen();
     const auto& st = Book_State();
     if (std::strcmp(screen, kScreenBookshelf) == 0 && (st.shelf.shelf_multi || ShelfDeleteBusy())) {
+        if (st.shelf.reading_layout && std::strcmp(key, "vk_prev") == 0) {
+            return false;
+        }
         BookLvAsync([](void*) { OnShelfMultiCancel(nullptr); });
         return true;
     }
@@ -112,9 +116,6 @@ bool BookScreen::OnVkKeyLongPress(const char* key_name) {
         }
         return true;
     }
-    if (std::strcmp(VkKey_ActiveScreen(), kScreenBookshelf) == 0 && HandleShelfSearchKey(key_name)) {
-        return true;
-    }
     if (BookmarkMessageVisible()) {
         return true;
     }
@@ -130,7 +131,7 @@ bool BookScreen::OnPageKey(const char* key_name, bool long_press) {
     if (!shelf && !reader) {
         return false;
     }
-    if (BookmarkMessageVisible() || (shelf && (st.shelf.shelf_multi || ShelfDeleteBusy()))) {
+    if (BookmarkMessageVisible() || (shelf && st.shelf.shelf_multi && !st.shelf.reading_layout)) {
         return true;
     }
     if (long_press) {
@@ -153,9 +154,6 @@ bool BookScreen::OnVkKey(const char* key_name) {
     if (CancelBookBatchForKey(key_name)) {
         return true;
     }
-    if (std::strcmp(VkKey_ActiveScreen(), kScreenBookshelf) == 0 && HandleShelfSearchKey(key_name)) {
-        return true;
-    }
     if (BookmarkMessageVisible()) {
         if (std::strcmp(key_name, "vk_prev") == 0 || std::strcmp(key_name, "vk_home") == 0) {
             BookLvAsync([](void*) { CloseBookmarkMessage(); });
@@ -170,8 +168,12 @@ bool BookScreen::OnVkKey(const char* key_name) {
         // 正文 vk_home 短按：设置/目录浮层→收起；长按经阅读退出清理回系统首页
         if (std::strcmp(key_name, "vk_home") == 0) {
             if (st.reader.read_chrome != BookUiState::ReadChrome::kReading) {
-                if (st.settings.reader_tab == 3 && st.settings.reader_settings_page != 0) {
-                    BookLvAsync([](void*) { SelectReadingSheetTab(3); });
+                if (st.settings.reader_tab == 2 && st.settings.audiobook_voice_picker) {
+                    BookLvAsync([](void*) { BookAudiobookCloseVoicePicker(); });
+                } else if (st.settings.reader_tab == 2 && st.settings.audiobook_custom_timer_picker) {
+                    BookLvAsync([](void*) { BookAudiobookCloseCustomTimerPicker(); });
+                } else if (st.settings.reader_tab == 4 && st.settings.reader_settings_page != 0) {
+                    BookLvAsync([](void*) { SelectReadingSheetTab(4); });
                 } else {
                     BookLvAsync(AsyncHideReadChrome);
                 }
@@ -201,8 +203,12 @@ bool BookScreen::OnVkKey(const char* key_name) {
                             ReturnToTtfList();
                         }
                     });
-                } else if (st.settings.reader_tab == 3 && st.settings.reader_settings_page != 0) {
-                    BookLvAsync([](void*) { SelectReadingSheetTab(3); });
+                } else if (st.settings.reader_tab == 2 && st.settings.audiobook_voice_picker) {
+                    BookLvAsync([](void*) { BookAudiobookCloseVoicePicker(); });
+                } else if (st.settings.reader_tab == 2 && st.settings.audiobook_custom_timer_picker) {
+                    BookLvAsync([](void*) { BookAudiobookCloseCustomTimerPicker(); });
+                } else if (st.settings.reader_tab == 4 && st.settings.reader_settings_page != 0) {
+                    BookLvAsync([](void*) { SelectReadingSheetTab(4); });
                 } else {
                     BookLvAsync(AsyncHideReadChrome);
                 }
@@ -256,40 +262,14 @@ bool BookScreen::OnVkKey(const char* key_name) {
     }
 
     if (std::strcmp(screen, kScreenBookshelf) == 0) {
-        if (std::strcmp(key_name, "vk_home") == 0) {
-            if (!ShelfDirIsRoot()) {
-                st.shelf.shelf_dir = ShelfParentDir(st.shelf.shelf_dir);
-                st.shelf.list_page = 0;
-                BookLvAsync(ShelfReloadAndRenderAsync);
-            } else {
-                BookLvAsync(BackToReadingHomeAsync);
-            }
-            return true;
+        const bool previous = std::strcmp(key_name, "vk_prev") == 0;
+        if (previous && (st.shelf.list_page > 0 || st.shelf.shelf_multi || ShelfDeleteBusy())) {
+            BookPageRepeatStep(-1);
+        } else if (previous || std::strcmp(key_name, "vk_home") == 0) {
+            NavigateBackFromShelf();
+        } else if (std::strcmp(key_name, "vk_next") == 0) {
+            BookPageRepeatStep(1);
         }
-        if (std::strcmp(key_name, "vk_prev") == 0) {
-            if (st.shelf.list_page > 0) {
-                --st.shelf.list_page;
-                RequestRenderBookLibrary(true);
-                return true;
-            }
-            // 列表模式：子目录先退回上层（扫盘禁止在 touch_feed 同步做）
-            if (!ShelfDirIsRoot()) {
-                st.shelf.shelf_dir = ShelfParentDir(st.shelf.shelf_dir);
-                st.shelf.list_page = 0;
-                BookLvAsync(ShelfReloadAndRenderAsync);
-                return true;
-            }
-            BookLvAsync(BackToReadingHomeAsync);
-            return true;
-        }
-        if (std::strcmp(key_name, "vk_next") == 0) {
-            if (st.shelf.list_page + 1 < Book_ListPageCount()) {
-                ++st.shelf.list_page;
-                RequestRenderBookLibrary(true);
-            }
-            return true;
-        }
-        return true;
     }
     return true;
 }
@@ -298,6 +278,7 @@ static bool s_ttf_return_after_standby = false;                   // 导入页�
 static std::optional<SdAccessTransaction> s_reader_standby_hold;  // 资源收尾完成前阻止 SD 卸卡
 
 void BookScreen::OnEnterStandby() {
+    BookAudiobookLeaveReader();
     StopReaderAutoOrient();
     s_ttf_return_after_standby |= Book_State().ttf.ttf_mode != BookUiState::TtfMode::kNone;
     TtfPanelClose();
@@ -393,6 +374,7 @@ void BookScreen::PollStandbyWork() {
         }
         RequestSettingsSheetPaint();
     }
+    BookAudiobookMaybeResume();
 }
 
 void BookScreen::OnResumeFromStandby() {
@@ -419,7 +401,11 @@ bool BookPageRepeatStep(int page_delta) {
     }
 
     if (std::strcmp(screen, kScreenBookshelf) == 0) {
-        const int last = std::max(0, Book_ListPageCount() - 1);
+        if (ShelfDeleteBusy() || st.reader.opening.load()) {
+            return false;
+        }
+        // 恢复书架时目录计数可能尚未就绪，已知的当前页仍可逐页向前翻。
+        const int last = std::max(st.shelf.list_page, Book_ListPageCount() - 1);
         int next = st.shelf.list_page + page_delta;
         if (next < 0) {
             next = 0;

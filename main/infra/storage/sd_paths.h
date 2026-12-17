@@ -103,6 +103,7 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 
 #define SD_VENDOR_ROOT SD_MOUNT_POINT "/metalio"                        // 产品目录父级
 #define SD_PATH_OTA_FIRMWARE SD_MOUNT_POINT "/Metalio-E-Ink4-Plus.bin"  // 兼容本地升级文件
+#define SD_PATH_BT_OTA_FIRMWARE SD_MOUNT_POINT "/BH1098-dongle-ota.bin" // 蓝牙芯片 OTA 升级包
 #define SD_PATH_WALLPAPER_BACKUP SD_PATH_WALLPAPER_TEMP "/backup"       // 覆盖保存中断后的原图
 #define SD_PATH_IMAGE_WORK SD_PATH_TEMP "/image"                        // 公共图像解码工作文件
 
@@ -117,6 +118,7 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_PHONE_CONTACTS SD_PATH_TELEPHONY "/contacts.json"
 #define SD_PATH_CALL_LOG SD_PATH_TELEPHONY "/call_log.json"
 #define SD_PATH_RINGTONE_MUSIC SD_PATH_TELEPHONY "/RingtoneMusic"  // 来电铃声 MP3
+#define SD_PATH_SMS SD_PATH_SYSTEM "/sms"  // 按对方号码分目录保存短信
 #define SD_PATH_LOGS SD_PATH_SYSTEM "/logs"
 #define SD_PATH_RUNTIME_LOG SD_PATH_LOGS "/metalio_logs.txt"
 #define SD_PATH_COREDUMP SD_PATH_LOGS "/metalio_coredump.elf"

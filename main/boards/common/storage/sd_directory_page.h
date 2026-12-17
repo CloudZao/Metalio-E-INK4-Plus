@@ -12,6 +12,11 @@
 class SdDirectoryPage {
 public:
     using Filter = bool (*)(const char* path, bool directory);
+    enum class EntryPolicy {
+        Default,
+        FileManager, // 包含隐藏条目和目录，过滤器也决定是否进入子目录
+        SinglePage, // 仅枚举指定页，使用默认条目规则，不预取或统计总数
+    };
     struct Entry {
         std::string path;           // 当前页条目的绝对路径
         bool directory = false;     // 目录由文件系统类型字段识别
@@ -35,13 +40,15 @@ public:
      * @param name_query 文件名关键词，英文字母忽略大小写；空值不筛选
      * @param recursive 是否递归访问子目录，默认仅列出指定根目录
      * @param locate_path 非空时先按文件名定位所在页；未找到时使用传入页码
+     * @param policy 条目筛选和后续预取策略
      */
     void Request(std::vector<std::string> roots, Filter filter, int page, int size, bool refresh = false,
                  void (*enrich)(Entry&) = nullptr, bool names_only = false,
-                 const std::string& name_query = {}, bool recursive = false, const std::string& locate_path = {});
+                 const std::string& name_query = {}, bool recursive = false, const std::string& locate_path = {},
+                 EntryPolicy policy = EntryPolicy::Default);
 
-    /** @brief 推进请求并接收当前页结果；由界面线程周期调用 */
-    bool Poll(Result& result);
+    /** @brief 推进请求并接收当前页结果；若尚无结果，awaiting_result 可用于检测请求是否仍有效 */
+    bool Poll(Result& result, bool* awaiting_result = nullptr);
 
     /** @brief 取消请求并释放空闲目录句柄，在途任务逐项退出 */
     void Cancel();
@@ -71,7 +78,7 @@ private:
     void Remember(const Result& result, uint32_t reclaim_generation);
     bool Recall(int page, Result& result);
     static void Worker(void* arg);
-    bool Matches(const char* path, bool directory) const;
+    bool MatchesName(const char* path, bool directory) const;
     bool Next(Entry& entry, StorageError& error);
     bool NextDirectoryEntry(bool counting, Entry& entry, StorageError& error);
     void LocatePage(const std::string& path, int size, int& page, StorageError& error);
@@ -106,6 +113,8 @@ private:
     int count_so_far_ = 0;                   // 已计得的有效条目数
     bool cursor_recursive_ = false;         // 当前工作代次的递归快照
     bool recursive_ = false;                // 仅按请求递归枚举子目录
+    EntryPolicy cursor_policy_ = EntryPolicy::Default; // 与工作游标一致的条目规则
+    EntryPolicy policy_ = EntryPolicy::Default;        // 最近请求的条目规则
     std::string cursor_path_;              // 当前目录路径，不保存完整目录树
     std::string count_path_;               // 独立计数目录路径
     std::vector<long> cursor_parents_;     // 父目录位置，进入子目录前关闭父句柄

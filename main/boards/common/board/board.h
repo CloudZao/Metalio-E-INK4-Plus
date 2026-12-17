@@ -37,6 +37,7 @@ enum class NetworkPhase {
     Connecting,    // 正在连接或注册
     Ready,         // 网络已就绪
     Provisioning,  // 配网模式
+    Disabled,      // 用户关闭、策略暂停或网络硬件未供电
 };
 struct NetworkStatus {
     NetworkKind kind = NetworkKind::Wifi;     // 联网介质

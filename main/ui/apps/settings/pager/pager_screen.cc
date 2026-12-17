@@ -5,12 +5,14 @@
 #include <esp_timer.h>
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/apps/settings/pager/pager_screen.h"
+#include "ui/apps/settings/settings_common.h"
 #include "assets/lang_config.h"
 #include "boards/common/bluetooth/ble_page_turner.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/pager_key_handler.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/screen_layout.h"
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/screen_options.h"
@@ -253,13 +255,8 @@ static void Learn(lv_event_t* event) {
     Show(PagerScreenView::kLearn);
 }
 
-static void Save(lv_event_t*) {
-    const auto state = UiSnapshot();
-    if (!s_candidate || !SelectedConnected(state)) {
-        Error();
-        return;
-    }
-    if (!BlePageTurnerBind(s_action, s_candidate)) {
+static void SaveMapping(uint8_t key) {
+    if (s_view != PagerScreenView::kLearn || !SelectedConnected(UiSnapshot()) || !BlePageTurnerBind(s_action, key)) {
         Error();
         return;
     }
@@ -267,13 +264,18 @@ static void Save(lv_event_t*) {
     lv_obj_add_state(s_save, LV_STATE_DISABLED);
 }
 
-static void Clear(lv_event_t*) {
-    if (!SelectedConnected(UiSnapshot()) || !BlePageTurnerBind(s_action, 0)) {
+static void Save(lv_event_t*) {
+    if (!s_candidate) {
         Error();
         return;
     }
-    LearnText(LangString_PAGER_SAVING);
-    lv_obj_add_state(s_save, LV_STATE_DISABLED);
+    SaveMapping(s_candidate);
+}
+
+static void Clear(lv_event_t*) {
+    char title[96];
+    std::snprintf(title, sizeof(title), LangString_SETTINGS_PAGER_CLEAR_CONFIRM_FMT, ActionName());
+    ScreenConfirmDelete(s_modal, [] { SaveMapping(0); }, title);
 }
 
 static void RowClicked(lv_event_t* event) {
@@ -624,7 +626,7 @@ static void Show(PagerScreenView view) {
             Label(content, LangString_SETTINGS_PAGER_FORGET_HINT, top, height - top - row - s_gap, UiFontRole::Body);
             Button(content, LangString_COMMON_CANCEL, 0, height - row, half, row, Back);
             Button(
-                content, LangString_SETTINGS_PAGER_FORGET, half + s_gap, height - row, half, row,
+                content, LangString_COMMON_CONFIRM, half + s_gap, height - row, half, row,
                 [](lv_event_t*) {
                     if (!BlePageTurnerForget(s_device)) {
                         Error();
@@ -689,7 +691,7 @@ static void Refresh(lv_timer_t* timer) {
     }
     PollScan(state);
     if (s_view == PagerScreenView::kLearn) {
-        if (state.binding_pending) {
+        if (state.binding_pending || !UiModal::IsTop(s_modal)) {
             return;
         }
         if (state.operation_failed) {
@@ -785,17 +787,18 @@ lv_obj_t* PagerScreen::Create() {
     lv_obj_set_style_bg_color(root, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
     auto status = ScreenCreateStatusBar(root);
-    const int pad = UiSx(12);
-    s_gap = UiSy(8);
-    const int width = LV_HOR_RES - 2 * pad;
-    const int title_y = status.height + s_gap;
-    auto* heading =
-        Label(root, LangString_SETTINGS_PAGER_MANAGE, title_y, UiFont()->line_height + s_gap, UiFontRole::Body);
-    lv_obj_set_x(heading, pad);
-    lv_obj_set_width(heading, width);
-    const int top = title_y + UiFont()->line_height + 3 * s_gap;
-    s_body = Container(root, width, LV_VER_RES - top - pad);
-    lv_obj_set_pos(s_body, pad, top);
+    const int side = ScreenPageInset(UiSx(12));
+    s_gap = kScreenListGap;
+    const int width = LV_HOR_RES - 2 * side;
+    auto* header = ScreenCreatePageHeader(root, status.height);
+    auto* title = ScreenCreatePageTitle(header, LangString_SETTINGS_PAGER_MANAGE, side);
+    if (!UiThemeIsReading()) {
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_LEFT, 0);
+    }
+    const int top = status.height + kScreenListContentTop;
+    const int navigation = SettingsCreateNavigation(root);
+    s_body = Container(root, width, LV_VER_RES - top - UiSx(12) - navigation);
+    lv_obj_set_pos(s_body, side, top);
     lv_obj_add_event_cb(root, Deleted, LV_EVENT_DELETE, nullptr);
     lv_obj_add_event_cb(root, [](lv_event_t*) { StopScanning(); }, LV_EVENT_SCREEN_UNLOADED, nullptr);
     VkKeyScreenDesc keys{};

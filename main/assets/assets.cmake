@@ -5,7 +5,9 @@ set(AP_FILEMAN_EN_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman_en.html.gz")
 
 # 固定图标以 A1 位打包后压缩，解码缓冲随会话释放。
 file(GLOB _home_icon_pngs CONFIGURE_DEPENDS "${BOARD_ASSET_DIR}/ic_app_home_*.png"
-    "${BOARD_ASSET_DIR}/ic_s_standby_calendar.png")
+    "${BOARD_ASSET_DIR}/ic_s_standby_calendar.png"
+    "${BOARD_ASSET_DIR}/ic_app_test_pass.png"
+    "${BOARD_ASSET_DIR}/ic_app_test_fail.png")
 file(GLOB _home_icon_overrides CONFIGURE_DEPENDS "${PROJECT_DIR}/main/assets/embedded/ic_app_home_*.png")
 set(_pixel_icon_dir "${BOARD_PIXEL_DIR}")
 file(GLOB _pixel_icon_pngs CONFIGURE_DEPENDS "${_pixel_icon_dir}/ic_px_*.png")
@@ -43,6 +45,18 @@ add_custom_command(OUTPUT "${_quick_icon_pixels}"
         "${_quick_icon_dir}/theme_day.png" "${_quick_icon_dir}/theme_night.png"
     VERBATIM)
 target_sources(${COMPONENT_LIB} PRIVATE "${_quick_icon_pixels}")
+
+# 阅读主题只链接到应用镜像，独立于 BOARD_ASSET_DIR 和资源分区清单。
+set(_reading_dir "${PROJECT_DIR}/main/assets/embedded/reading")
+file(GLOB _reading_pngs CONFIGURE_DEPENDS "${_reading_dir}/*/*.png")
+set(_reading_pixels "${CMAKE_CURRENT_BINARY_DIR}/reading_icons.cc")
+add_custom_command(OUTPUT "${_reading_pixels}"
+    COMMAND ${PYTHON} "${PROJECT_DIR}/tools/assets/generate_reading_icons.py"
+        --assets ${_reading_pngs} --output "${_reading_pixels}" $<$<BOOL:${_board_ssd1677}>:--compact>
+    DEPENDS ${_reading_pngs} "${PROJECT_DIR}/tools/assets/generate_reading_icons.py"
+        "${PROJECT_DIR}/tools/assets/generate_home_icon_pixels.py"
+    COMMAND_EXPAND_LISTS VERBATIM)
+target_sources(${COMPONENT_LIB} PRIVATE "${_reading_pixels}")
 
 set(_resource_include_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 

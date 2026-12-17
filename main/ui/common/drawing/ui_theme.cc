@@ -15,6 +15,7 @@
 
 static_assert(BOARD_THEME_DARK_DEFAULT == 0 || BOARD_THEME_DARK_DEFAULT == 1);
 
+static bool s_reading = false; // 启动时初始化，切换主题时由 UI 线程更新
 static std::atomic<int> s_dark{-1};  // 首次读取后供绘制和工作任务共享
 static std::mutex s_persist_mutex;   // 保护保存快照与写入任务归属
 static int s_pending = -1;           // 最新待保存模式，成功提交后清空
@@ -121,6 +122,14 @@ bool UiThemeSetDark(bool dark) {
     }
     ESP_LOGI("UiTheme", "operation=switch mode=%s", dark ? "night" : "day");
     return true;
+}
+
+bool UiThemeIsReading() {
+    return s_reading;
+}
+
+void UiThemeSetReading(bool enabled) {
+    s_reading = BOARD_SUPPORTS_READING_THEME && enabled;
 }
 
 void UiThemeApply(lv_display_t* display) {

@@ -3,8 +3,9 @@
 #include <cstring>
 #include <string>
 #include <esp_log.h>
-#include "business/telephony/ringtone_preferences.h"
 #include "wifi_station.h"
+#include "ui/common/drawing/ui_scale.h"
+#include "business/telephony/ringtone_preferences.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/drawing/font/font_awesome.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
@@ -14,12 +15,10 @@
 #include "boards/common/storage/sd_log_writer.h"
 #include "business/bluetooth/bluetooth_control.h"
 #include "business/network/network_settings.h"
-#include "ui/home/home_screen.h"
 #include "infra/storage/sd_paths.h"
 #include "assets/lang_screen.h"
 #include "assets/lang_bluetooth.h"
 #include "assets/lang_cellular.h"
-#include "assets/lang_pixel.h"
 #include "ui/apps/settings/settings_font_tab.h"
 #include "ui/apps/settings/settings_datetime_tab.h"
 #include "ui/apps/settings/settings_incoming_tab.h"
@@ -39,7 +38,7 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/apps/settings/bluetooth/bluetooth_screen.h"
 #include "ui/common/widgets/screen_common.h"
-#include "ui/common/widgets/screen_text.h"
+#include "ui/common/widgets/screen_layout.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
@@ -59,7 +58,7 @@ enum class SettingsTab : int {
     kTheme = 1,
     kLanguage = 2,
     kHaptic = 3,
-    kIncomingCall = 17,  // 来电铃声与震动
+    kIncomingCall = 17,  // 来电与短信通知
     kPower = 4,
     kFrontlight = 5,
     kConversation = 6,
@@ -384,13 +383,9 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
                 ? BlePageTurnerModelName(pager.target_model) : LangString_SETTINGS_NOT_CONNECTED);
             break;
         }
-        case SettingsTab::kTheme: {
-            const char* names[] = {LangString_SETTINGS_THEME_WHITE, LangString_SETTINGS_THEME_GRAY,
-                LangString_SETTINGS_THEME_BORDER, LangString_SETTINGS_THEME_SLASH, LangString_SETTINGS_THEME_PIXEL};
-            const int style = HomeScreen::LoadCardStyle();
-            std::snprintf(summary, sizeof(summary), "%s", names[std::clamp(style, 0, 4)]);
+        case SettingsTab::kTheme:
+            std::snprintf(summary, sizeof(summary), "%s", SettingsThemeTab_CurrentName());
             break;
-        }
         case SettingsTab::kFont:
             std::snprintf(summary, sizeof(summary), "%s", UiFontFile()[0] ? UiFontFile() : LangString_SETTINGS_FONT_DEFAULT_FONT);
             break;
@@ -492,6 +487,7 @@ static void OnScreenDeleted(lv_event_t* e) {
 }
 
 static bool HandleSettingsBack() {
+    ScreenCommon_CancelPendingNavigation();
     if (BluetoothScreen::DismissOverlay()) {
         return true;
     }
@@ -531,12 +527,11 @@ static bool OnSettingsKey(const char* key) {
         SettingsFontTab_Scroll(std::strcmp(key, "vk_next") == 0 ? 1 : -1)) {
         return true;
     }
-    if (std::strcmp(key, "vk_prev") == 0) {
-        return SettingsScrollPage(s_ui.content_page, -1) || HandleSettingsBack();
-    }
-    if (std::strcmp(key, "vk_next") == 0) {
-        SettingsScrollPage(s_ui.content_page, 1);
+    if (SettingsHandleScrollKey(s_ui.content_page, key)) {
         return true;
+    }
+    if (std::strcmp(key, "vk_prev") == 0) {
+        return HandleSettingsBack();
     }
     return false;
 }
@@ -553,7 +548,7 @@ static bool OnSettingsPageKey(const char* key, bool long_press) {
         const int direction = std::strcmp(key, "vk_next") == 0 ? 1 : -1;
         if (s_ui.active_tab < 0 || kTabs[s_ui.active_tab].id != SettingsTab::kFont ||
             !SettingsFontTab_Scroll(direction)) {
-            SettingsScrollPage(s_ui.content_page, direction);
+            SettingsHandleScrollKey(s_ui.content_page, key, true);
         }
     }
     return true;
@@ -583,28 +578,22 @@ static lv_obj_t* CreateInternal() {
 
     EpdStatusBar status = ScreenCreateStatusBar(scr);
 
-    auto* header = lv_obj_create(scr);
-    lv_obj_remove_style_all(header);
-    lv_obj_set_size(header, LV_HOR_RES, UiSy(52));
-    lv_obj_set_pos(header, 0, status.height);
-    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-    s_ui.title = lv_label_create(header);
-    lv_obj_set_style_text_font(s_ui.title, UiFont(UiFontRole::TitleEmphasis), 0);
-    lv_obj_center(s_ui.title);
-    s_ui.back = SettingsCreateBackButton(header, nullptr);
-    lv_obj_align(s_ui.back, LV_ALIGN_LEFT_MID, UiSx(6), 0);
-    lv_obj_add_event_cb(s_ui.back, [](lv_event_t*) {
-        HandleSettingsBack();
-    }, LV_EVENT_CLICKED, nullptr);
+    auto* header = ScreenCreatePageHeader(scr, status.height);
+    const int back_inset = ScreenPageInset(UiSx(6));
+    s_ui.title = ScreenCreatePageTitle(header, "", back_inset + kScreenBackButtonWidth);
+    s_ui.back = ScreenCreateBackButton(header, [](lv_event_t*) { HandleSettingsBack(); });
+    lv_obj_align(s_ui.back, LV_ALIGN_LEFT_MID, back_inset, 0);
 
     auto* content = lv_obj_create(scr);
     lv_obj_remove_style_all(content);
-    const int top = status.height + UiSy(52);
+    const int top = status.height + kScreenListHeaderH;
     const int side_inset = UiSx(8);
     lv_obj_set_pos(content, side_inset, top);
-    lv_obj_set_size(content, LV_HOR_RES - 2 * side_inset, LV_VER_RES - top - UiSy(16));
-    lv_obj_set_style_pad_hor(content, UiSx(16) - 6, 0);
-    lv_obj_set_style_pad_ver(content, UiSy(16), 0);
+    const int navigation = SettingsCreateNavigation(scr);
+    lv_obj_set_size(content, LV_HOR_RES - 2 * side_inset, LV_VER_RES - top - UiSy(16) - navigation);
+    lv_obj_set_style_pad_hor(content, kScreenListSideInset - side_inset, 0);
+    lv_obj_set_style_pad_top(content, kScreenListGap, 0);
+    lv_obj_set_style_pad_bottom(content, UiSy(16), 0);
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(content, UiSy(8), 0);
     SettingsAttachPagedScroll(content);
@@ -673,19 +662,21 @@ lv_obj_t* SettingsScreen::CreateKeys() {
     return CreateInternal();
 }
 
-void SettingsScreen::ReloadAppearance() {
-    ScreenNavigateReplace([] {
-        s_pending_tab = s_ui.active_tab < 0 ? SettingsTab::kHome : kTabs[s_ui.active_tab].id;
-        TearDownActiveTab();
-        return CreateInternal();
-    });
+lv_obj_t* SettingsScreen::CreateCurrent() {
+    const auto home_offset = s_ui.home_offset;
+    const auto offset = lv_obj_get_scroll_y(s_ui.content_page);
+    s_pending_tab = s_ui.active_tab < 0 ? SettingsTab::kHome : kTabs[s_ui.active_tab].id;
+    TearDownActiveTab();
+    auto* screen = CreateInternal();
+    s_ui.home_offset = home_offset;
+    lv_obj_update_layout(s_ui.content_page);
+    lv_obj_scroll_to_y(s_ui.content_page, offset, LV_ANIM_OFF);
+    return screen;
 }
 
 void SettingsScreen::SetTitle(const char* title) {
     if (s_ui.title && title) {
         lv_label_set_text(s_ui.title, title);
-        ScreenFitLabel(s_ui.title, LV_HOR_RES - UiSx(120), UiSy(48), UiFont(UiFontRole::TitleEmphasis));
-        lv_obj_center(s_ui.title);
     }
 }
 

@@ -28,12 +28,13 @@ public:
     SimpleUart& operator=(const SimpleUart&) = delete;
 
     /** @brief 初始化串口驱动和接收任务，失败时释放已申请资源 */
-    bool begin(int txPin, int rxPin, int baudRate, uart_port_t uartNum = UART_NUM_1) {
+    bool begin(int txPin, int rxPin, int baudRate, uart_port_t uartNum = UART_NUM_1, bool shortReplies = false) {
         if (m_initialized) {
             return false;
         }
 
         m_uartNum = uartNum;
+        m_shortReplies = shortReplies;
         m_txPin = txPin;
         m_rxPin = rxPin;
         m_baudRate = baudRate;
@@ -86,10 +87,22 @@ public:
         m_callback = callback;
     }
 
+    /** @brief 注册二进制帧过滤器，剩余数据交给蓝牙协议和页面。 */
+    void registerReceiveFilter(void (*filter)(std::vector<uint8_t>&)) {
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        m_filter = filter;
+    }
+
     /** @brief 设置独立于页面回调的协议应答观察者，由串口接收任务调用 */
     void registerObserver(std::function<void(const std::vector<uint8_t>&)> observer) {
         std::lock_guard<std::mutex> lock(m_callbackMutex);
         m_observer = observer;
+    }
+
+    /** @brief 设置独占的原始字节接收者；设置期间不调用页面回调和协议观察者，传入空回调恢复 */
+    void setRawSink(std::function<void(const uint8_t*, size_t)> sink) {
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        m_rawSink = std::move(sink);
     }
 
     /** @brief 发送指定字节数的数据，返回是否完整写入串口 */
@@ -99,6 +112,14 @@ public:
             return false;
         }
         return uart_write_bytes(m_uartNum, reinterpret_cast<const char*>(data), length) == static_cast<int>(length);
+    }
+
+    /** @brief 等待已写入的数据从硬件发送完毕 */
+    bool waitTxDone(int timeout_ms) {
+        if (!m_initialized) {
+            return false;
+        }
+        return uart_wait_tx_done(m_uartNum, pdMS_TO_TICKS(timeout_ms)) == ESP_OK;
     }
 
     /** @brief 发送字符串内容 */
@@ -144,16 +165,38 @@ private:
         uint32_t allocation_failures = 0;
         uint32_t callback_failures = 0;
         while (true) {
-            int length = uart_read_bytes(uart->m_uartNum, buffer, RX_BUFFER_SIZE - 1, pdMS_TO_TICKS(100));
+            // 短应答只阻塞等待首字节，再读取已经到达的剩余数据。
+            const size_t requested = uart->m_shortReplies ? 1 : RX_BUFFER_SIZE - 1;
+            int length = uart_read_bytes(uart->m_uartNum, buffer, requested, pdMS_TO_TICKS(100));
+            if (length > 0 && uart->m_shortReplies) {
+                const int available = uart_read_bytes(uart->m_uartNum, buffer + length, RX_BUFFER_SIZE - length, 0);
+                if (available > 0) {
+                    length += available;
+                }
+            }
             if (length > 0) {
                 try {
-                    std::vector<uint8_t> data(buffer, buffer + length);
+                    std::function<void(const uint8_t*, size_t)> raw_sink;
                     std::function<void(const std::vector<uint8_t>&)> callback;
+                    void (*filter)(std::vector<uint8_t>&);
                     std::function<void(const std::vector<uint8_t>&)> observer;
                     {
                         std::lock_guard<std::mutex> lock(uart->m_callbackMutex);
+                        raw_sink = uart->m_rawSink;
                         callback = uart->m_callback;
                         observer = uart->m_observer;
+                        filter = uart->m_filter;
+                    }
+                    if (raw_sink) {
+                        raw_sink(buffer, size_t(length));
+                        continue;
+                    }
+                    std::vector<uint8_t> data(buffer, buffer + length);
+                    if (filter) {
+                        filter(data);
+                        if (data.empty()) {
+                            continue;
+                        }
                     }
                     if (observer) {
                         observer(data);
@@ -186,10 +229,13 @@ private:
     int m_rxPin = 0;
     int m_baudRate = 115200;
     bool m_initialized = false;
+    bool m_shortReplies = false;
     TaskHandle_t m_rxTaskHandle = nullptr;
     QueueHandle_t m_uartQueue = nullptr;
     std::function<void(const std::vector<uint8_t>&)> m_callback;  // 页面可替换的数据回调
     std::function<void(const std::vector<uint8_t>&)> m_observer;  // 持续处理协议应答的观察者
+    std::function<void(const uint8_t*, size_t)> m_rawSink;        // 设置期间独占全部接收字节
+    void (*m_filter)(std::vector<uint8_t>&) = nullptr;
     std::mutex m_callbackMutex;                                   // 保护回调注册与接收任务快照
     std::recursive_timed_mutex m_commandMutex;                    // 保证存储事务期间不插入其他命令或复位
 };

@@ -13,6 +13,7 @@
 struct CachedListThumbnail {
     std::string path;           // 文件标识，仅用于缓存匹配，不输出日志
     int width = 0, height = 0;  // 请求的解码边界
+    ThumbnailFit fit;           // 同尺寸的完整图和裁切图不能混用
     size_t bytes = 0;           // 文件版本：长度
     int64_t mtime = 0;          // 文件版本：修改时间
     uint64_t used = 0;          // 最近使用次序
@@ -60,7 +61,8 @@ static void ReclaimListThumbnails(void*) {
     }
 }
 
-bool GetListThumbnail(const char* path, int width, int height, size_t bytes, int64_t mtime, RasterImage& out) try {
+bool GetListThumbnail(const char* path, int width, int height, size_t bytes, int64_t mtime, RasterImage& out,
+                      ThumbnailFit fit) try {
     if (!path) {
         return false;
     }
@@ -69,8 +71,8 @@ bool GetListThumbnail(const char* path, int width, int height, size_t bytes, int
     CheckMediumLocked();
     TrimListThumbnails();
     for (auto& item : s_cache) {
-        if (item.path != path || item.width != width || item.height != height || item.bytes != bytes ||
-            item.mtime != mtime) {
+        if (item.path != path || item.width != width || item.height != height || item.fit != fit ||
+            item.bytes != bytes || item.mtime != mtime) {
             continue;
         }
         if (!FirmwarePsramCanAllocate(item.image.pixels.size())) {
@@ -102,7 +104,7 @@ bool ListThumbnailUnavailable(const char* path, size_t bytes, int64_t mtime) {
 }
 
 void CacheListThumbnail(const char* path, int width, int height, size_t bytes, int64_t mtime,
-                        const RasterImage& image) try {
+                        const RasterImage& image, ThumbnailFit fit) try {
     if (!path) {
         return;
     }
@@ -116,7 +118,7 @@ void CacheListThumbnail(const char* path, int width, int height, size_t bytes, i
     const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
     size_t used = 0;
     for (auto it = s_cache.begin(); it != s_cache.end();) {
-        if (it->path == path && it->width == width && it->height == height) {
+        if (it->path == path && it->width == width && it->height == height && it->fit == fit) {
             it = s_cache.erase(it);
         } else {
             used += it->image.pixels.capacity();
@@ -136,7 +138,7 @@ void CacheListThumbnail(const char* path, int width, int height, size_t bytes, i
     if (!prefetch.Valid()) {
         return;
     }
-    s_cache.push_back({path, width, height, bytes, mtime, ++s_used, image});
+    s_cache.push_back({path, width, height, fit, bytes, mtime, ++s_used, image});
     if (reclaim_generation != FirmwareMemoryReclaimGeneration()) {
         s_reclaim_pending.store(false);
         std::vector<CachedListThumbnail>().swap(s_cache);

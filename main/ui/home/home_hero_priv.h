@@ -16,13 +16,6 @@ constexpr const char* TAG = "HomeHero";
 constexpr lv_coord_t kHeroPadTop = UiSy(20);
 constexpr lv_coord_t kTimeDateGap = UiSy(24);
 constexpr lv_coord_t kSidePad = UiSx(28);
-constexpr lv_coord_t kMetaGap = UiSx(16);
-constexpr lv_coord_t kMetaSplitW = UiSx(2);
-constexpr lv_coord_t kWeatherIcon = UiSx(70);
-constexpr lv_coord_t kWeatherGap = UiSx(12);
-constexpr lv_coord_t kCalendarIconW = UiSx(62);
-constexpr lv_coord_t kCalendarIconH = UiSy(59);
-constexpr lv_coord_t kCalendarGap = UiSx(12);
 constexpr uint32_t kClockTickMs = 1000;
 
 constexpr lv_coord_t kSlashSidePad = UiSx(28);

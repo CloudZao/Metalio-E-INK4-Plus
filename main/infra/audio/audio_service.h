@@ -28,8 +28,8 @@
 // 其中 MIC/喇叭/处理器共用一组任务，Opus 编解码另用一组任务。
 
 #define MAX_ENCODE_TASKS_IN_QUEUE 2
-#define MAX_PLAYBACK_TASKS_IN_QUEUE 2
-#define MAX_DECODE_PACKETS_IN_QUEUE (2400 / kOpusFrameDurationMs)
+#define MAX_PLAYBACK_TASKS_IN_QUEUE 20 // 缓冲约 1.2 秒 PCM
+#define MAX_DECODE_PACKETS_IN_QUEUE (6000 / kOpusFrameDurationMs) // 缓冲约 6 秒 Opus
 #define MAX_SEND_PACKETS_IN_QUEUE (2400 / kOpusFrameDurationMs)
 #define AUDIO_TESTING_MAX_DURATION_MS 10000
 
@@ -59,6 +59,8 @@ struct AudioTask {
     AudioTaskType type;               // 处理方式及输出归属。
     uint32_t send_generation = 0;     // 所属发送队列代号，清队列后丢弃迟到编码结果。
     uint32_t capture_generation = 0;  // 独占 Opus 采集轮次，避免迟到结果串轮。
+    std::shared_ptr<AudioPlaybackContext> playback;
+    size_t text_offset = 0;
     std::vector<int16_t> pcm;         // 待处理的 PCM 采样。
 };
 

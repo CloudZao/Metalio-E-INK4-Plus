@@ -4,10 +4,12 @@
 
 enum class UiModalPolicy {
     Dismissible, // 返回交给取消回调，其余按键不传给下层
+    DismissibleWithHome, // 返回可取消，回主页时先放弃未确认的操作并继续系统导航
     Locked // 仅业务完成或失败后关闭，窗口内部控件仍可响应
 };
 enum class UiModalInput {
     Back, // 返回或 Home 短按
+    Home, // 直达系统主页
     Other // BOOT、长按、松手及无返回功能的翻页
 };
 
@@ -31,6 +33,9 @@ public:
     /** @brief 判断控件是否为登记窗口的根，供手势在窗口边界停止追溯底层页面 */
     static bool IsRoot(lv_obj_t* object);
 
+    /** @brief 判断窗口是否为当前最上层可见模态窗口，与按键分发使用相同顺序 */
+    static bool IsTop(lv_obj_t* root);
+
     /** @brief 创建未绑定窗口的控制器 */
     UiModal() = default;
 
@@ -40,6 +45,7 @@ public:
     UiModal& operator=(const UiModal&) = delete;
 
 private:
+    static UiModal* Top();
     static void OnEvent(lv_event_t* event);
     void Close(bool leaving = false);
     UiPageLifecycle lifecycle_;

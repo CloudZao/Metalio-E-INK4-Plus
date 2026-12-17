@@ -47,6 +47,7 @@ private:
     friend class Application;
     friend class ConversationController;
     friend class FirmwareUpdate;
+    friend class BtChipUpdate;
     friend bool SystemRequestReboot();
     SystemState() = default;
     bool PublishDevice(DeviceState state);

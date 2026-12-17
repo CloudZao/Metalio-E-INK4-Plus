@@ -1,8 +1,11 @@
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 #include <esp_log.h>
 #include "assets/lang_cellular.h"
 #include "assets/lang_config.h"
@@ -19,15 +22,21 @@
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/weather_view.h"
 
-static constexpr lv_coord_t kPad = UiSx(14);
-static constexpr lv_coord_t kFilterW = UiSx(76);
 static constexpr lv_coord_t kAvatar = UiSx(40);
 static constexpr lv_coord_t kCallBtn = UiSx(40);
 static constexpr lv_coord_t kArrow = UiSx(11);
+static constexpr uint32_t kDeleteHoldMs = 800;     // 与通讯录一致：长于 LVGL 默认长按，避免点按稍慢就弹删除
+static constexpr lv_coord_t kHoldSlop = UiSx(12);  // 按住期间位移超过此值视为滑动，不再触发长按或点击
+
+struct CallLogPress {
+    lv_point_t origin = {};   // 本次按下位置
+    uint32_t pressed_at = 0;  // 本次按下时刻
+    bool moved = false;       // 是否已进入拖动
+    bool held = false;        // 已弹出删除确认，本次按住不再重复触发
+};
 
 struct PhoneCallLogUi {
     lv_obj_t* list = nullptr;   // 通话记录分页视口
-    lv_obj_t* filters[2] = {};  // 通话记录筛选按钮
     lv_coord_t list_w = 0;      // 列表可用宽度
 };
 
@@ -37,6 +46,8 @@ static PhoneContactList s_contacts;  // 持有不可变联系人快照
 static bool s_missed_only = false;
 static uint32_t s_seen_log = UINT32_MAX;
 static uint32_t s_seen_contacts = UINT32_MAX;
+static CallLogPress s_press;
+static lv_obj_t* s_delete_mask = nullptr;  // 挂在屏幕上，切页由 CallLogViewCloseOverlay 关闭
 
 static const char* NameFor(const char* number) {
     const PhoneContact* contact = PhoneFindContact(s_contacts, number);
@@ -74,6 +85,118 @@ static void OnCallClicked(lv_event_t* e) {
     }
 }
 
+// 与列表重建相同的合并规则：收集当前行展示的一组记录下标
+static std::vector<size_t> CollectGroupIndices(size_t index) {
+    std::vector<size_t> indices;
+    if (!s_log || index >= s_log->size()) {
+        return indices;
+    }
+    const auto& entry = (*s_log)[index];
+    if (s_missed_only && entry.direction != CallLogDirection::Missed) {
+        return indices;
+    }
+    indices.push_back(index);
+    for (size_t next = index + 1; next < s_log->size(); ++next) {
+        const auto& candidate = (*s_log)[next];
+        if (s_missed_only && candidate.direction != CallLogDirection::Missed) {
+            continue;
+        }
+        if (candidate.direction != entry.direction || !PhoneNumbersMatch(entry.number, candidate.number)) {
+            break;
+        }
+        indices.push_back(next);
+    }
+    return indices;
+}
+
+static void ShowDeleteDialog(size_t index) try {
+    if (s_delete_mask || s_ui.list == nullptr || !s_log || index >= s_log->size()) {
+        return;
+    }
+    const CallLogEntry& entry = (*s_log)[index];
+    const char* name = NameFor(entry.number);
+    const std::string formatted = PhoneFormatNumber(entry.number);
+    const std::string title = std::string(LangString_COMMON_DELETE_CONFIRM) + "\n" +
+        (*name == '\0' ? formatted : std::string(name) + "\n" + formatted);
+    const std::vector<size_t> group = CollectGroupIndices(index);
+    if (group.empty()) {
+        return;
+    }
+    // 按记录内容匹配删除，避免确认期间有新通话插入导致按下标误删
+    std::vector<CallLogEntry> targets;
+    targets.reserve(group.size());
+    for (size_t i : group) {
+        targets.push_back((*s_log)[i]);
+    }
+    s_delete_mask = ScreenConfirmDelete(lv_obj_get_screen(s_ui.list), [targets = std::move(targets)] {
+        const CallLogList log = CallLogGet();
+        if (!log) {
+            ScreenShowToast(LangString_SETTINGS_KEYS_COULD_NOT_SAVE_CHECK_THE_SD_CARD);
+            return;
+        }
+        std::vector<uint8_t> used(targets.size(), 0);
+        std::vector<size_t> indices;
+        indices.reserve(targets.size());
+        for (size_t i = 0; i < log->size(); ++i) {
+            const CallLogEntry& candidate = (*log)[i];
+            for (size_t t = 0; t < targets.size(); ++t) {
+                if (used[t]) {
+                    continue;
+                }
+                const CallLogEntry& target = targets[t];
+                if (candidate.direction == target.direction && candidate.start_epoch == target.start_epoch &&
+                    candidate.duration_s == target.duration_s &&
+                    std::strcmp(candidate.number, target.number) == 0) {
+                    used[t] = 1;
+                    indices.push_back(i);
+                    break;
+                }
+            }
+        }
+        if (indices.empty() || !CallLogRemove(indices.data(), indices.size())) {
+            ScreenShowToast(LangString_SETTINGS_KEYS_COULD_NOT_SAVE_CHECK_THE_SD_CARD);
+        }
+    }, title.c_str());
+    if (s_delete_mask) {
+        lv_obj_null_on_delete(&s_delete_mask);
+    }
+} catch (const std::bad_alloc&) {
+    ESP_LOGE("PhoneCallLogUi", "operation=delete_dialog result=no_memory");
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+}
+
+// 自行计时长按：与通讯录一致，按住更久且手指基本不动才弹删除；滑动翻页不会误触
+static void OnRowPressEvent(lv_event_t* e) try {
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING) {
+        return;
+    }
+    const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(e));
+    lv_indev_t* indev = lv_indev_active();
+    if (code == LV_EVENT_PRESSED) {
+        s_press = {};
+        s_press.pressed_at = lv_tick_get();
+        if (indev != nullptr) {
+            lv_indev_get_point(indev, &s_press.origin);
+        }
+        return;
+    }
+    if (s_press.moved || s_press.held || indev == nullptr) {
+        return;
+    }
+    lv_point_t point;
+    lv_indev_get_point(indev, &point);
+    if (LV_ABS(point.x - s_press.origin.x) > kHoldSlop || LV_ABS(point.y - s_press.origin.y) > kHoldSlop) {
+        s_press.moved = true;
+    } else if (lv_tick_elaps(s_press.pressed_at) >= kDeleteHoldMs && s_log && index < s_log->size()) {
+        s_press.held = true;
+        ShowDeleteDialog(index);
+    }
+} catch (const std::bad_alloc&) {
+    ESP_LOGE("PhoneCallLogUi", "operation=select result=no_memory");
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+}
+
 // 已拨画右上箭头，已接画左下箭头；单条折线回描，避免多个控件
 static void CreateArrow(lv_obj_t* parent, bool outgoing, lv_coord_t x, lv_coord_t y) {
     static const lv_point_precise_t kOut[] = {{4, 0}, {kArrow, 0}, {kArrow, kArrow - 4}, {kArrow, 0}, {0, kArrow}};
@@ -105,11 +228,12 @@ static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y, int count,
     const CallLogEntry& entry = (*s_log)[index];
     const lv_coord_t width = s_ui.list_w;
     const char* name = NameFor(entry.number);
-    lv_obj_t* parent = PhoneCreateListRow(list, name, width, kPhoneListRowH, row_y, kPad, kAvatar);
+    const auto inset = ScreenPageInset(kPhoneListPad);
+    lv_obj_t* parent = PhoneCreateListRow(list, name, width, kPhoneListRowH, row_y, inset, kAvatar);
 
     char time_text[32];
     FormatTime(entry.start_epoch, recent_start, time_text, sizeof(time_text));
-    lv_obj_t* call = PhoneCreateListCallButton(parent, width - kPad - kCallBtn, (kPhoneListRowH - kCallBtn) / 2,
+    lv_obj_t* call = PhoneCreateListCallButton(parent, width - inset - kCallBtn, (kPhoneListRowH - kCallBtn) / 2,
                                                kCallBtn, OnCallClicked,
                                                reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
     lv_obj_t* time_lbl = lv_label_create(parent);
@@ -117,8 +241,8 @@ static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y, int count,
     lv_obj_set_style_text_font(time_lbl, UiFont(UiFontRole::Caption), 0);
     lv_obj_align_to(time_lbl, call, LV_ALIGN_OUT_LEFT_MID, -UiSx(10), 0);
 
-    const lv_coord_t text_x = kPad + kAvatar + UiSx(10);
-    const lv_coord_t text_w = width - text_x - kPad - kCallBtn - UiSx(110);
+    const lv_coord_t text_x = inset + kAvatar + UiSx(10);
+    const lv_coord_t text_w = width - text_x - inset - kCallBtn - UiSx(110);
     const bool missed = entry.direction == CallLogDirection::Missed;
     PhoneCreateListTitle(parent, *name == '\0' ? PhoneFormatNumber(entry.number).c_str() : name,
                          text_x, kPhoneListTitleTop, text_w);
@@ -150,16 +274,17 @@ static void CreateRow(lv_obj_t* list, size_t index, lv_coord_t row_y, int count,
         lv_obj_set_pos(label, text_x + kArrow + UiSx(10), sub_y);
     }
 
-    PhoneCreateListDivider(parent, kPad, kPhoneListRowH - 1, width - 2 * kPad);
-}
+    // 左侧可点区域用于长按删除；右侧拨号按钮独立，避免覆盖
+    auto* hit = lv_obj_create(parent);
+    lv_obj_remove_style_all(hit);
+    lv_obj_set_size(hit, width - inset - kCallBtn - UiSx(8), kPhoneListRowH);
+    lv_obj_set_pos(hit, 0, 0);
+    lv_obj_clear_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(hit);
+    lv_obj_add_event_cb(hit, OnRowPressEvent, LV_EVENT_ALL, reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
 
-static void RefreshFilters() {
-    for (int i = 0; i < 2; ++i) {
-        lv_obj_t* btn = s_ui.filters[i];
-        const bool active = (i == 1) == s_missed_only;
-        lv_obj_set_style_bg_color(btn, active ? UiColorForeground() : UiColorBackground(), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(btn, 0), active ? UiColorBackground() : UiColorForeground(), 0);
-    }
+    PhoneCreateListDivider(parent, inset, kPhoneListRowH - 1, width - 2 * inset);
 }
 
 static void Rebuild(bool reset_scroll) {
@@ -168,7 +293,6 @@ static void Rebuild(bool reset_scroll) {
     const int32_t scroll_y = reset_scroll ? 0 : lv_obj_get_scroll_y(s_ui.list);
     lv_obj_clean(s_ui.list);
     lv_obj_scroll_to_y(s_ui.list, 0, LV_ANIM_OFF);
-    RefreshFilters();
     const std::time_t recent_start = s_log->empty() ? 0 : RecentCallStart();
     size_t row = 0;
     for (size_t index = 0; index < s_log->size();) {
@@ -211,27 +335,6 @@ static void OnFilterClicked(lv_event_t* e) try {
     ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
 }
 
-static lv_obj_t* CreateFilter(lv_obj_t* parent, const char* text, bool missed, lv_coord_t x) {
-    lv_obj_t* btn = lv_obj_create(parent);
-    lv_obj_remove_style_all(btn);
-    lv_obj_set_size(btn, kFilterW, kPhoneListBarH);
-    lv_obj_set_pos(btn, x, kPhoneListBarTop);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(btn, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(btn, 2, 0);
-    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(btn);
-    lv_obj_add_event_cb(btn, OnFilterClicked, LV_EVENT_CLICKED,
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(missed)));
-    lv_obj_t* label = lv_label_create(btn);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, UiFont(UiFontRole::CaptionEmphasis), 0);
-    lv_obj_center(label);
-    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
-    return btn;
-}
 
 void CallLogViewCreate(const PhoneViewArea& area) {
     s_ui = {};
@@ -239,12 +342,10 @@ void CallLogViewCreate(const PhoneViewArea& area) {
     CallLogRequestLoad();
     PhoneContactsRequestLoad();
 
-    s_ui.filters[0] = CreateFilter(area.root, LangString_CLOUD_TAB_ALL, false, kPad);
-    s_ui.filters[1] = CreateFilter(area.root, LangString_PHONE_FILTER_MISSED, true, kPad + kFilterW + UiSx(8));
+    const char* labels[] = {LangString_CLOUD_TAB_ALL, LangString_PHONE_FILTER_MISSED};
+    const lv_coord_t list_top = PhoneCreateListFilterBar(area.root, area.width, kPhoneListBarTop,
+                                                       labels, 2, OnFilterClicked);
     s_ui.list_w = area.width;
-    const lv_coord_t line_y = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap - 1;
-    PhoneCreateListDivider(area.root, kPad, line_y, s_ui.list_w - 2 * kPad);
-    const lv_coord_t list_top = line_y + 1;
     s_ui.list = lv_obj_create(area.root);
     lv_obj_remove_style_all(s_ui.list);
     lv_obj_set_size(s_ui.list, area.width, area.height - list_top);
@@ -273,8 +374,15 @@ bool CallLogViewPage(int delta) {
     return PhoneListPage(s_ui.list, delta);
 }
 
+void CallLogViewCloseOverlay() {
+    if (s_delete_mask != nullptr) {
+        lv_obj_delete(s_delete_mask);
+    }
+}
+
 void CallLogViewDestroy() {
     s_ui = {};
     s_log.reset();
     s_contacts.reset();
+    s_press = {};
 }

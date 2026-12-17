@@ -175,7 +175,7 @@ void OnReadTimeCheckpoint(lv_timer_t* /*t*/) {
         return;
     }
     const bool ok = st.reader.session->SaveProgress();
-    if (st.reader.read_chrome == BookUiState::ReadChrome::kSettings && st.settings.reader_tab == 4 &&
+    if (st.reader.read_chrome == BookUiState::ReadChrome::kSettings && st.settings.reader_tab == 5 &&
         !ScreenFrontlightIsVisible() && !TouchUiFingerIsDown() && !TouchUiHasPendingEdges()) {
         RequestSettingsSheetPaint();
     }

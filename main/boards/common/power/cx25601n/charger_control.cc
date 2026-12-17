@@ -21,6 +21,11 @@ static std::mutex s_save_mutex;       // 保护电流切换与待保存快照
 static bool s_save_pending = false;   // 写入失败后保留，后续同档位请求仍会重试
 static unsigned s_save_failures = 0;  // 连续失败最多自动重试三次
 
+// 共享警告输出，保留操作阶段、错误码与电流参数，避免重复展开日志代码。
+static void __attribute__((noinline)) LogControlWarning(const char* stage, esp_err_t err, int ma = 0) {
+    ESP_LOGW(TAG, "stage=%s code=0x%x ma=%d", stage, static_cast<unsigned>(err), ma);
+}
+
 static bool ValidCurrent(int ma) {
     for (int option : kChargeCurrentOptionsMa) {
         if (ma == option) {
@@ -82,7 +87,7 @@ void ChargerControl_Init(const power_i2c_t* bus, const char* settings_namespace,
 
     esp_err_t err = cx25601n_init(bus);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "CX25601N init failed: %s", esp_err_to_name(err));
+        LogControlWarning("init", err);
         return;
     }
 
@@ -91,7 +96,7 @@ void ChargerControl_Init(const power_i2c_t* bus, const char* settings_namespace,
     const int current_ma = ValidCurrent(saved_ma) ? saved_ma : BOARD_CHARGE_CURRENT_DEFAULT_MA;
     err = cx25601n_set_ichg_ma(current_ma);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "CX25601N set ichg=%lu failed: %s", static_cast<unsigned long>(current_ma), esp_err_to_name(err));
+        LogControlWarning("set_ichg", err, current_ma);
     } else {
         ESP_LOGI(TAG, "CX25601N ready @0x%02X, ichg=%lu mA", CX25601N_I2C_ADDR, static_cast<unsigned long>(current_ma));
     }
@@ -105,12 +110,12 @@ void ChargerControl_Init(const power_i2c_t* bus, const char* settings_namespace,
     timer_args.name = "charge_save";
     err = esp_timer_create(&timer_args, &s_save_timer);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Create save timer failed: %s", esp_err_to_name(err));
+        LogControlWarning("create_save_timer", err);
     }
 
     err = cx25601n_enable_charge(true);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "CX25601N enable charge failed: %s", esp_err_to_name(err));
+        LogControlWarning("enable_charge", err);
     }
 }
 

@@ -6,10 +6,12 @@ This directory owns built-in firmware resource generation/compression, not app-p
 
 ## Automatic build steps
 
-- `generate_home_icon_pixels.py`: lossless tiled home icons, invoked by `main/assets/assets.cmake`.
+- `generate_home_icon_pixels.py`: whole-image zlib-compressed A1 masks for Home, pixel theme, calendar and factory pass/fail icons, embedded in the application by `main/assets/assets.cmake`. Original assets and `resources` packaging remain separate.
 - `generate_quick_control_icons.py`: quick-control icon data, invoked by the same CMake file.
+- `generate_reading_icons.py` reads transparent PNGs grouped by use in `main/assets/embedded/reading/` and generates board-sized A1 masks for icons. Originals in `apps/` must share the same canvas and frame. The generator checks that the frames match, emits one `kReadingAppFrame` mask and stores each inner symbol separately. The landscape mask combines luminance and opacity, trims transparent margins and preserves the aspect ratio. The 470 uses A8 masks for the 16-level landscape and the translucent bamboo. The 397 uses dithered A1 masks for both illustrations. The build compresses them with zlib and links them into the application partition only.
 - `compress_binary.py`: length-prefixed zlib data used for built-in shutdown images. Source and output are positional arguments.
 - `compress_lvgl_font.py`: native LVGL `fmt_txt` bitmap compression, used by firmware font builds and imported by the pixel-font generator.
+- `compress_freetype_names.py`: invoked by `main/CMakeLists.txt` to encode FreeType Adobe name mappings as prefix-sharing blocks, retaining every mapping and upstream license notice. `--source-dir` selects the upstream psnames directory; `--output-dir` selects a generated directory under the build tree. It uses only the Python standard library and does not modify third-party sources. Runtime lookups read Flash directly without a shared decompression cache.
 - `gen_lang.py`: exports compile-time text from `main/assets/lang_home.cc` for firmware. Firmware runtime language tables compile that source directly.
 - `pack_ap_fileman.py`: reads both web translations from the same catalog, replaces HTML resource identifiers with language-table references and compresses the results. HTML, catalog and output paths are supplied by the build.
 - `attach_upgrade_resources.py`: post-build resource attachment invoked by root CMake. It changes the selected output image, not original pictures.

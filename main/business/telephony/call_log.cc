@@ -227,6 +227,43 @@ void CallLogAppend(const CallLogEntry& entry) try {
     ESP_LOGE(kTag, "operation=append result=no_memory");
 }
 
+bool CallLogRemove(const size_t* indices, size_t count) try {
+    if (indices == nullptr || count == 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(s_mutex);
+    std::vector<uint8_t> drop(s_snapshot->size(), 0);
+    size_t removed = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t index = indices[i];
+        if (index < drop.size() && drop[index] == 0) {
+            drop[index] = 1;
+            ++removed;
+        }
+    }
+    if (removed == 0) {
+        return false;
+    }
+    std::vector<CallLogEntry> entries;
+    entries.reserve(s_snapshot->size() - removed);
+    for (size_t i = 0; i < s_snapshot->size(); ++i) {
+        if (drop[i] == 0) {
+            entries.push_back((*s_snapshot)[i]);
+        }
+    }
+    auto access = s_access ? nullptr : std::make_unique<SdAccessDeferredTransaction>();
+    PublishLocked(std::move(entries));
+    s_dirty = true;
+    if (access && *access) {
+        s_access = std::move(access);
+    }
+    StartWorkerLocked();
+    return true;
+} catch (const std::bad_alloc&) {
+    ESP_LOGE(kTag, "operation=remove result=no_memory");
+    return false;
+}
+
 CallLogList CallLogGet() {
     std::lock_guard<std::mutex> lock(s_mutex);
     return s_snapshot;

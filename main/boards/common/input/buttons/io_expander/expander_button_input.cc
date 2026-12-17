@@ -22,38 +22,28 @@ static constexpr int64_t kDebounceUs = 30000;
 static constexpr int64_t kPowerLongUs = static_cast<int64_t>(kPowerLongPressMs) * 1000LL;
 static constexpr uint32_t kWaitMs = 50;  // 兼作 BOOT/长按轮询节拍
 
-enum ExpanderKeyId : int {
-    kBoot = 0,
-    kVolUp = 1,
-    kVolDown = 2,
-    kPower = 3,
-    kCount = 4,
-};
-
 struct ExpanderKeySlot {
     InputKey key;             // 公共逻辑按键
     const char* label;        // 诊断角色
     int io;                   // <0：GPIO BOOT；≥0：TCA 脚号
-    bool idle_high;           // 空闲电平
     bool prev_down;           // 去抖后的按下状态
     int64_t last_change_us;   // 最近有效边沿
     int64_t down_us = 0;      // 本次按下起点，零表示启动或恢复时屏蔽
     int64_t click_us = 0;     // 等待合并单击或双击的松手时刻
     uint8_t clicks = 0;       // 等待分发的连续点击次数
+    bool standby = false;     // 待机按下的手势不再交付前台
     bool long_fired = false;  // 本次长按已交付或已屏蔽
 };
 
-static ExpanderKeySlot g_keys[kCount] = {
-    {InputKeyBoot, "BOOT", -1, true, false, 0},
-    {InputKeyVolumeUp, "音量+", EPD_IO_VOL_UP, true, false, 0},
-    {InputKeyVolumeDown, "音量-", EPD_IO_VOL_DOWN, true, false, 0},
-    {InputKeyPower, "电源", EPD_IO_POWER, true, false, 0},
+static ExpanderKeySlot g_keys[InputKeyCount] = {
+    {InputKeyBoot, "BOOT", -1, false, 0},
+    {InputKeyPower, "电源", EPD_IO_POWER, false, 0},
+    {InputKeyVolumeUp, "音量+", EPD_IO_VOL_UP, false, 0},
+    {InputKeyVolumeDown, "音量-", EPD_IO_VOL_DOWN, false, 0},
 };
 
 static std::atomic<bool> g_ready{false};
 static std::atomic<bool> g_power_click{false};
-static int64_t g_power_down_us = 0;
-static bool g_power_long_fired = false;
 static std::atomic<bool> g_shutdown_pulse_req{false};
 static std::mutex g_sample_mu;
 static TaskHandle_t g_keys_task = nullptr;
@@ -68,7 +58,7 @@ static bool level_high(const ExpanderKeySlot& k) {
 }
 
 static bool is_down(const ExpanderKeySlot& k) {
-    return level_high(k) != k.idle_high;
+    return !level_high(k);
 }
 
 static bool refresh_p1() {
@@ -81,9 +71,9 @@ static bool refresh_p1() {
     return true;
 }
 
-static void latch_power_long_press(int64_t now) {
-    if (g_power_down_us != 0 && !g_power_long_fired && now - g_power_down_us >= kPowerLongUs) {
-        g_power_long_fired = true;
+static void latch_power_long_press(ExpanderKeySlot& key, int64_t now) {
+    if (key.down_us && !key.long_fired && now - key.down_us >= kPowerLongUs) {
+        key.long_fired = true;
         ESP_LOGI(TAG, "POWER long press %dms", kPowerLongPressMs);
         g_shutdown_pulse_req = true;
     }
@@ -101,34 +91,33 @@ static void apply_edge(ExpanderKeySlot& k, bool down, int64_t now) {
 
     ESP_LOGD(TAG, "%s %s raw=%d", k.label, down ? "DOWN" : "UP", level_high(k) ? 1 : 0);
 
-    if (&k == &g_keys[kPower]) {
-        if (down) {
-            g_power_down_us = now;
-            InputPostEvent(InputKeyPower, InputPressDown);
-            g_power_long_fired = false;
-        } else {
-            InputPostEvent(InputKeyPower, InputPressUp);
-            latch_power_long_press(now);
-            if (g_power_down_us != 0 && !g_power_long_fired) {
-                g_power_click.store(true, std::memory_order_release);
-            }
-            g_power_down_us = 0;
-            g_power_long_fired = false;
+    if (down) {
+        k.standby = InputIsStandby();
+        if (k.standby) {
+            k.clicks = 0;
         }
-    } else if (down) {
+    }
+    InputPostEvent(k.key, down ? InputPressDown : InputPressUp);
+    if (k.standby) {
+        return;
+    }
+    if (down) {
         k.down_us = now;
         k.long_fired = false;
-        InputPostEvent(k.key, InputPressDown);
-    } else {
-        InputPostEvent(k.key, InputPressUp);
-        if (!k.long_fired && k.down_us != 0) {
-            if (k.clicks < 3) {
-                ++k.clicks;
-            }
-            k.click_us = now;
-        }
-        k.down_us = 0;
+        return;
     }
+    if (k.key == InputKeyPower) {
+        latch_power_long_press(k, now);
+        if (k.down_us && !k.long_fired) {
+            g_power_click = true;
+        }
+    } else if (k.down_us && !k.long_fired) {
+        if (k.clicks < 3) {
+            ++k.clicks;
+        }
+        k.click_us = now;
+    }
+    k.down_us = 0;
 }
 
 static void sample_all() {
@@ -145,8 +134,6 @@ static void sample_all() {
             key.long_fired = true;
             InputPostEvent(key.key, InputCancel);
         }
-        g_power_down_us = 0;
-        g_power_long_fired = true;
     }
     if (fresh && g_sample_failed) {
         ESP_LOGI(TAG, "operation=sample stage=i2c result=recovered");
@@ -157,7 +144,13 @@ static void sample_all() {
             continue;
         }
         apply_edge(k, is_down(k), now);
+        if (k.standby) {
+            continue;
+        }
         if (k.key == InputKeyPower) {
+            if (k.prev_down) {
+                latch_power_long_press(k, now);
+            }
             continue;
         }
         if (k.prev_down && k.down_us != 0 && !k.long_fired && now - k.down_us >= int64_t(kBootLongPressMs) * 1000) {
@@ -171,9 +164,6 @@ static void sample_all() {
             }
             k.clicks = 0;
         }
-    }
-    if (fresh && is_down(g_keys[kPower])) {
-        latch_power_long_press(now);
     }
 }
 
@@ -217,6 +207,19 @@ static void keys_task(void* /*arg*/) {
     }
 }
 
+static void reset_key_samples() {
+    // 启动或恢复时已按住的键只交付松手边沿。
+    for (auto& k : g_keys) {
+        k.prev_down = is_down(k);
+        k.standby = k.prev_down;
+        k.down_us = 0;
+        k.click_us = 0;
+        k.clicks = 0;
+        k.long_fired = k.prev_down;
+        k.last_change_us = esp_timer_get_time();
+    }
+}
+
 extern "C" void ExpanderButtonInput_Init(void) {
     if (g_keys_task != nullptr) {
         return;
@@ -230,26 +233,14 @@ extern "C" void ExpanderButtonInput_Init(void) {
     refresh_p1();
     vTaskDelay(pdMS_TO_TICKS(20));
     refresh_p1();
-    for (auto& k : g_keys) {
-        // 全部按键为低有效，启动时按住不能改变空闲极性。
-        k.idle_high = true;
-        k.prev_down = is_down(k);
-        k.down_us = 0;
-        k.click_us = 0;
-        k.clicks = 0;
-        k.long_fired = k.prev_down;
-        k.last_change_us = esp_timer_get_time();
-    }
-    g_power_down_us = 0;
-    g_power_long_fired = false;
+    reset_key_samples();
     g_shutdown_pulse_req = false;
 
     ESP_LOGI(TAG,
              "init IRQ: BOOT=GPIO%d TCA_INT=GPIO%d POWER=P17 VOL=P10/P11 pulse=P13 "
-             "ioexp=%s idle B/P/V+/V-=%d/%d/%d/%d P1=0x%02X",
+             "ioexp=%s P1=0x%02X",
              BOOT_BUTTON_GPIO, IO_EXPANDER_INT_GPIO, epd_board_adapter_ioexp_ok() ? "ok" : "FAIL",
-             g_keys[kBoot].idle_high ? 1 : 0, g_keys[kPower].idle_high ? 1 : 0, g_keys[kVolUp].idle_high ? 1 : 0,
-             g_keys[kVolDown].idle_high ? 1 : 0, g_p1);
+             g_p1);
 
     g_ready = true;
     if (FirmwareCreateTask(keys_task, "expander_keys", 3072, nullptr, 5, &g_keys_task, tskNO_AFFINITY, 0) != pdPASS) {
@@ -263,6 +254,12 @@ extern "C" esp_err_t ExpanderButtonInput_MaskForSleep(void) {
     std::lock_guard<std::mutex> lock(g_sample_mu);
     // 先停扫描再驱脚，避免输出切换产生虚假的按键边沿。
     g_ready = false;
+    // GPIO 唤醒会将双边沿改为低电平，避免按住时反复进入普通按键中断。
+    const esp_err_t irq_err = gpio_intr_disable(BOOT_BUTTON_GPIO);
+    if (irq_err != ESP_OK) {
+        ESP_LOGE(TAG, "operation=suspend stage=boot_irq code=%d", int(irq_err));
+        return irq_err;
+    }
     // 重建采样基线前归还旧手势，避免暂停期间遗失松手边沿。
     for (unsigned key = 0; key < InputKeyCount; ++key) {
         InputPostEvent(static_cast<InputKey>(key), InputCancel);
@@ -278,31 +275,26 @@ extern "C" esp_err_t ExpanderButtonInput_MaskForSleep(void) {
 extern "C" esp_err_t ExpanderButtonInput_ResumeAfterSleep(void) {
     std::lock_guard<std::mutex> lock(g_sample_mu);
     g_ready = false;
+    esp_err_t irq_err = gpio_set_intr_type(BOOT_BUTTON_GPIO, GPIO_INTR_ANYEDGE);
+    if (irq_err == ESP_OK) {
+        irq_err = gpio_intr_enable(BOOT_BUTTON_GPIO);
+    }
+    if (irq_err != ESP_OK) {
+        ESP_LOGE(TAG, "operation=resume stage=boot_irq code=%d", int(irq_err));
+        return irq_err;
+    }
     const esp_err_t err = epd_board_adapter_ioexp_restore_keys();
     if (err != ESP_OK) {
         return err;
     }
     g_shutdown_pulse_req = false;
-    g_power_down_us = 0;
-    g_power_long_fired = false;
 
     // 输出→输入后上拉拉高需短暂稳定；稳定前保持 !ready，避免侧键轮询采到假沿
     vTaskDelay(pdMS_TO_TICKS(20));
     if (!refresh_p1()) {
         return ESP_FAIL;
     }
-    for (auto& k : g_keys) {
-        k.prev_down = is_down(k);
-        k.down_us = 0;
-        k.click_us = 0;
-        k.clicks = 0;
-        k.long_fired = k.prev_down;
-        k.last_change_us = esp_timer_get_time();
-    }
-    // 将后续 SD、串口和显示总线的恢复耗时计入本次电源键长按。
-    if (g_keys[kPower].prev_down) {
-        g_power_down_us = esp_timer_get_time();
-    }
+    reset_key_samples();
     g_ready = true;
     return ESP_OK;
 }
@@ -311,37 +303,18 @@ extern "C" bool InputTakePowerClick(void) {
     return g_power_click.exchange(false, std::memory_order_acq_rel);
 }
 
-extern "C" bool ExpanderButtonInput_HasPowerClick(void) {
-    return g_power_click.load(std::memory_order_acquire);
-}
-
-extern "C" bool ExpanderButtonInput_IsDown(int index) {
-    std::lock_guard<std::mutex> lock(g_sample_mu);
-    if (index < 0 || index >= kCount || !g_ready) {
-        return false;
-    }
-    // 待机量时长等路径要现读，勿只信边沿缓存
-    if (g_keys[index].io >= 0 && !refresh_p1()) {
-        return false;
-    }
-    return is_down(g_keys[index]);
-}
-
 extern "C" bool InputTakeShutdownRequest(void) {
     return g_shutdown_pulse_req.exchange(false);
 }
 
 bool InputKeyIsDown(InputKey key) {
-    switch (key) {
-        case InputKeyBoot:
-            return ExpanderButtonInput_IsDown(kBoot);
-        case InputKeyPower:
-            return ExpanderButtonInput_IsDown(kPower);
-        case InputKeyVolumeUp:
-            return ExpanderButtonInput_IsDown(kVolUp);
-        case InputKeyVolumeDown:
-            return ExpanderButtonInput_IsDown(kVolDown);
-        default:
-            return false;
+    std::lock_guard<std::mutex> lock(g_sample_mu);
+    if (static_cast<unsigned>(key) >= InputKeyCount || !g_ready) {
+        return false;
     }
+    const auto& slot = g_keys[key];
+    if (slot.io >= 0 && !refresh_p1()) {
+        return false;
+    }
+    return is_down(slot);
 }

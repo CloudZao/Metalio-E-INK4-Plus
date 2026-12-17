@@ -337,7 +337,7 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
     }
     touch_input_set_feed_paused(false);
     EpdDrawError result = EPD_DRAW_SUCCESS;
-    if (!epd_board_adapter_tps_ok()) {
+    if (!epd_board_adapter_pmic_ok()) {
         result = EPD_DRAW_EMPTY_LINE_QUEUE;
     } else {
         if (page != EpdRefreshPageDraw::None && !cleanup) {
@@ -374,7 +374,7 @@ static EpdDrawError Draw(EpdiyHighlevelState* hl, int mode, bool full, bool clea
         }
     }
     const auto initial_result = result;
-    const bool recovered = (result & EPD_DRAW_EMPTY_LINE_QUEUE) && epd_board_adapter_tps_ok();
+    const bool recovered = (result & EPD_DRAW_EMPTY_LINE_QUEUE) && epd_board_adapter_pmic_ok();
     if (recovered) {
         // An interrupted waveform leaves the optical state unknown. Recover
         // once while flash is still excluded; another differential update cannot

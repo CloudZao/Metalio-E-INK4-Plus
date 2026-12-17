@@ -12,6 +12,7 @@
 - [按键与手势](key-bindings_zn.md)
 - [Wi-Fi 配置](wifi-config.md)
 - [书架搜索与词库](book-search_zn.md)
+- [听书与音色试听](audiobook-playback-controls.md)
 - [系统字体与扩展字库](ui-font-extension_zn.md)
 - [BLE 翻页器](ble-pager_zn.md)
 - [WorkBuddy](../main/business/workbuddy/README.md)

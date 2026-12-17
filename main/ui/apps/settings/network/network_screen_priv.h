@@ -73,7 +73,7 @@ struct UiWidgets {
     lv_obj_t* pwd_page = nullptr;
     lv_obj_t* pwd_ssid_lbl = nullptr;
     lv_obj_t* pwd_box = nullptr;  // 输入框边框容器
-    lv_obj_t* pwd_lbl = nullptr;  // 与拨号页一致：label 显示，避免 textarea 重
+    lv_obj_t* pwd_lbl = nullptr;  // 密码输入框
     lv_obj_t* pwd_keyboard = nullptr;
     lv_obj_t* status_overlay = nullptr;
     lv_obj_t* status_msg = nullptr;

@@ -67,6 +67,25 @@ void Button::OnPressUp(std::function<void()> callback) {
         this);
 }
 
+void Button::OnPressEnd(std::function<void()> callback) {
+    if (button_handle_ == nullptr) {
+        return;
+    }
+    on_press_end_ = callback;
+    const esp_err_t result = iot_button_register_cb(
+        button_handle_, BUTTON_PRESS_END, nullptr,
+        [](void* handle, void* usr_data) {
+            Button* button = static_cast<Button*>(usr_data);
+            if (button->on_press_end_) {
+                button->on_press_end_();
+            }
+        },
+        this);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "operation=bind_press_end code=%d", static_cast<int>(result));
+    }
+}
+
 void Button::OnLongPress(std::function<void()> callback) {
     if (button_handle_ == nullptr) {
         return;

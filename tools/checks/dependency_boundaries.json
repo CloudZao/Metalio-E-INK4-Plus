@@ -51,6 +51,11 @@
           "ui/common/drawing/adapter/lv_adapter_display.h",
           "ui/common/drawing/adapter/ssd1677/display_setup.h"
         ],
+        "boards/metalio-e-ink4-lite/metalio_e_ink4_lite_board.cc": [
+          "sysmgmt/power/policy/power_policy.h",
+          "ui/common/drawing/adapter/lv_adapter_display.h",
+          "ui/common/drawing/adapter/ssd1677/display_setup.h"
+        ],
         "boards/metalio-e-ink4-plus/metalio_e_ink4_plus_board.cc": [
           "business/diagnostics/panel_vcom.h",
           "sysmgmt/power/policy/power_policy.h",

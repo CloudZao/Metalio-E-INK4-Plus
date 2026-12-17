@@ -11,7 +11,6 @@
 #include "infra/storage/sd_paths.h"
 #include "business/wallpaper/wallpaper_active.h"
 #include "ui/common/runtime/haptic_feedback.h"
-#include "business/reader/book_reader_prefs.h"
 #include "ui/apps/wallpaper/preview/wallpaper_preview.h"
 #include "ui/apps/wallpaper/wallpaper_list.h"
 #include "ui/apps/wallpaper/wallpaper_screen_priv.h"
@@ -28,9 +27,6 @@ static void ApplyEnableResult(const WallpaperResult& result) {
     }
     if (result.succeeded > 0) {
         RefreshActiveName();
-        if (Wallpaper_State().mode == UiMode::kList) {
-            RebuildListPage();
-        }
     } else {
         ScreenShowToast(result.error[0] ? result.error : LangString_WALLPAPER_ENABLE_FAIL);
     }
@@ -196,8 +192,7 @@ void OnEnableReadingClicked(lv_event_t* /*e*/) {
         ScreenShowToast(message);
         return;
     }
-    const bool selected = BookReaderPrefsBackground() == 3 &&
-                          Wallpaper_GetReadingFilename() == st.list.files[static_cast<size_t>(st.preview.idx)].name;
+    const bool selected = st.reading_name == st.list.files[static_cast<size_t>(st.preview.idx)].name;
     ScheduleEnable(st.preview.idx, false, selected, false, true);
 }
 

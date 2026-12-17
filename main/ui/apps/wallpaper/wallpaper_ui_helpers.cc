@@ -1,18 +1,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <new>
 #include <string>
-#include <esp_log.h>
 #include <lvgl.h>
 #include "ui/apps/wallpaper/wallpaper_ui_helpers.h"
 #include "assets/lang_config.h"
 #include "assets/lang_wallpaper.h"
 #include "business/reader/reader.h"
 #include "business/reader/text_encoding.h"
-#include "business/wallpaper/wallpaper_active.h"
 #include "ui/common/drawing/font/ui_fonts.h"
-#include "business/reader/book_reader_prefs.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/storage_error_text.h"
 #include "ui/apps/wallpaper/wallpaper_screen_priv.h"
@@ -127,8 +123,6 @@ void UpdatePreviewMeta() {
         return;
     }
     const FileEntry& fe = Wallpaper_State().list.files[static_cast<size_t>(Wallpaper_State().preview.idx)];
-    const bool shutdown_on = !Wallpaper_State().shutdown_name.empty() && Wallpaper_State().shutdown_name == fe.name;
-    const bool standby_on = !Wallpaper_State().standby_name.empty() && Wallpaper_State().standby_name == fe.name;
 
     // 删除/保存状态放在文件大小左侧，不盖预览图
     const char* left_hint = nullptr;
@@ -170,59 +164,43 @@ void UpdatePreviewMeta() {
     char size_buf[24];
     FormatFileSize(size_buf, sizeof(size_buf), fe.size_bytes);
     make_chip(size_buf, false);
-    if (shutdown_on) {
+    if (Wallpaper_State().shutdown_name == fe.name) {
         make_chip(LangString_WALLPAPER_CHIP_SHUTDOWN, true);
     }
-    if (standby_on) {
+    if (Wallpaper_State().standby_name == fe.name) {
         make_chip(LangString_WALLPAPER_CHIP_STANDBY, true);
     }
 }
 
 void UpdateEnableButtonUi() {
-    if (!Wallpaper_State().screen_alive) {
+    const auto& state = Wallpaper_State();
+    if (!state.screen_alive) {
         return;
     }
     UpdatePreviewMeta();
-    const bool ok_idx = Wallpaper_State().preview.idx >= 0 &&
-                        Wallpaper_State().preview.idx < static_cast<int>(Wallpaper_State().list.files.size());
-    const char* name =
-        ok_idx ? Wallpaper_State().list.files[static_cast<size_t>(Wallpaper_State().preview.idx)].name : "";
-    const bool busy = Wallpaper_OperationPending(WallpaperOperation::Select) || Wallpaper_OperationPending(WallpaperOperation::Delete) ||
-                      Wallpaper_State().workers.load_busy.load() || Wallpaper_OperationPending(WallpaperOperation::Save) ||
-                      Wallpaper_State().preview.adjust_open;
+    const int index = state.preview.idx;
+    const bool valid = index >= 0 && index < static_cast<int>(state.list.files.size());
+    const char* name = valid ? state.list.files[index].name : nullptr;
+    const bool busy = Wallpaper_OperationPending(WallpaperOperation::Select) ||
+                      Wallpaper_OperationPending(WallpaperOperation::Delete) ||
+                      Wallpaper_OperationPending(WallpaperOperation::Save) ||
+                      state.workers.load_busy.load() || state.preview.adjust_open;
 
-    auto paint = [&](lv_obj_t* btn, lv_obj_t* lbl, bool is_on, const char* idle_text, const char* on_text) {
+    auto paint = [&](lv_obj_t* btn, lv_obj_t* lbl, const std::string& selected,
+                     const char* idle_text, const char* on_text) {
         if (btn == nullptr || lbl == nullptr) {
             return;
         }
-        if (!ok_idx) {
-            lv_label_set_text(lbl, idle_text);
-            StyleActionBtn(btn, lbl, false, false);
-            return;
-        }
-        if (is_on) {
-            lv_label_set_text(lbl, on_text);
-            StyleActionBtn(btn, lbl, true, !busy);
-        } else {
-            lv_label_set_text(lbl, idle_text);
-            StyleActionBtn(btn, lbl, false, !busy);
-        }
+        const bool is_on = valid && selected == name;
+        lv_label_set_text(lbl, is_on ? on_text : idle_text);
+        StyleActionBtn(btn, lbl, is_on, valid && !busy);
     };
 
-    const bool shutdown_on =
-        ok_idx && !Wallpaper_State().shutdown_name.empty() && Wallpaper_State().shutdown_name == name;
-    const bool standby_on = ok_idx && !Wallpaper_State().standby_name.empty() && Wallpaper_State().standby_name == name;
-    paint(Wallpaper_State().ui.enable_shutdown_btn, Wallpaper_State().ui.enable_shutdown_lbl, shutdown_on,
+    paint(state.ui.enable_shutdown_btn, state.ui.enable_shutdown_lbl, state.shutdown_name,
           LangString_WALLPAPER_SET_SHUTDOWN, LangString_WALLPAPER_SHUTDOWN_ON);
-    paint(Wallpaper_State().ui.enable_standby_btn, Wallpaper_State().ui.enable_standby_lbl, standby_on,
+    paint(state.ui.enable_standby_btn, state.ui.enable_standby_lbl, state.standby_name,
           LangString_WALLPAPER_SET_STANDBY, LangString_WALLPAPER_STANDBY_ON);
-    bool reading_on = false;
-    try {
-        reading_on = ok_idx && BookReaderPrefsBackground() == 3 && Wallpaper_GetReadingFilename() == name;
-    } catch (const std::bad_alloc&) {
-        ESP_LOGW(TAG, "reading wallpaper selection lookup failed: no memory");
-    }
-    paint(Wallpaper_State().ui.enable_reading_btn, Wallpaper_State().ui.enable_reading_lbl, reading_on,
+    paint(state.ui.enable_reading_btn, state.ui.enable_reading_lbl, state.reading_name,
           LangString_WALLPAPER_SET_READING, LangString_WALLPAPER_READING_ON);
 }
 
@@ -312,6 +290,33 @@ void DrawMoonTipIcon(lv_obj_t* parent) {
     lv_obj_align(cut, LV_ALIGN_CENTER, 3, -1);
     lv_obj_clear_flag(cut, LV_OBJ_FLAG_CLICKABLE);
     Wallpaper_DisableScroll(cut);
+}
+
+// 阅读背景的角标：展开的书本，使用与阅读设置图标相同的 A1 透明蒙版。
+void DrawBookTipIcon(lv_obj_t* parent) {
+    static constexpr uint8_t pixels[] = {
+        0x18, 0x18, 0x1e, 0x78, 0xde, 0x7b, 0xde, 0x7b,
+        0xde, 0x7b, 0xde, 0x7b, 0xde, 0x7b, 0xde, 0x7b,
+        0xde, 0x7b, 0xc6, 0x63, 0xc0, 0x03, 0xf8, 0x1f,
+        0x1f, 0xf8, 0x03, 0xc0,
+    };
+    static const lv_image_dsc_t icon = [] {
+        lv_image_dsc_t d{};
+        d.header.magic = LV_IMAGE_HEADER_MAGIC;
+        d.header.cf = LV_COLOR_FORMAT_A1;
+        d.header.w = 16;
+        d.header.h = 14;
+        d.header.stride = 2;
+        d.data_size = sizeof(pixels);
+        d.data = pixels;
+        return d;
+    }();
+    lv_obj_t* book = lv_image_create(MakeTipBadge(parent));
+    lv_image_set_src(book, &icon);
+    lv_obj_set_style_image_recolor(book, UiColorForeground(), 0);
+    lv_obj_set_style_image_recolor_opa(book, LV_OPA_COVER, 0);
+    lv_obj_center(book);
+    Wallpaper_DisableScroll(book);
 }
 
 void Wallpaper_ShowMessage(lv_obj_t* host, const char* text) {

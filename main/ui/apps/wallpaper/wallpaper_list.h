@@ -23,8 +23,8 @@ void Wallpaper_ClampListPage();
 /** @brief 先拆掉引用 RasterImage 的控件；缩略图缓存在进程内复用，下次进 app 免白屏 */
 void DetachRasterUsers();
 
-/** @brief 网格单元格：封面、启用状态角标和多选勾选框。 */
-lv_obj_t* CreateGridCell(lv_obj_t* parent, int index, lv_coord_t cell_w, lv_coord_t cover_h);
+/** @brief 更新当前网格的勾选框和角标位置，启用状态变化时同步更新角标内容。 */
+void RefreshWallpaperOverlays(bool refresh_tips = false);
 
 /** @brief 按缩略图或加载状态刷新一个单元格，后台回填时可标记补充帧。 */
 void PaintCellThumb(int index, bool details = false);
@@ -32,8 +32,8 @@ void PaintCellThumb(int index, bool details = false);
 /** @brief 重建壁纸列表当前页 */
 void RebuildListPage();
 
-/** @brief 请求重建壁纸列表 */
-void RequestWallpaperListRebuild(bool screen_change = false);
+/** @brief 合并壁纸翻页请求并提交页面切换。 */
+void RequestWallpaperListRebuild();
 
 /** @brief 提交壁纸应用的页面切换，面板按当前设置选择过渡。 */
 void Wallpaper_RequestPageRefresh();

@@ -12,7 +12,7 @@ bool ReadEventPoint(lv_event_t* e, lv_point_t* out);
 /** @brief 盖板键与长按提交翻页增量，后台任务准备目标页 */
 bool QueueReaderPageTurn(int dir);
 
-/** @brief 请求退回阅读应用首页 */
+/** @brief 请求退回系统首页 */
 void RequestBackHome();
 
 /** @brief 完成离开正文后的延迟清理 */

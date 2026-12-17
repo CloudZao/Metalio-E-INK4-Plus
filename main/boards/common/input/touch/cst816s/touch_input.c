@@ -12,35 +12,25 @@
 
 static const char* TAG = "TouchInput";
 
-// TCA9555 P1.1 = io_index 9（TP RST；脚位权威见 config.h / 原理图）
-static const uint32_t kTouchRstMask = (1U << 9);
-
-static esp_err_t touch_rst_set(esp_io_expander_handle_t expander, int level) {
-    ESP_RETURN_ON_FALSE(expander != NULL, ESP_ERR_INVALID_ARG, TAG, "expander null");
-    return esp_io_expander_set_level(expander, kTouchRstMask, level ? 1 : 0);
-}
-
-esp_err_t touch_input_hw_reset_power_on(esp_io_expander_handle_t expander) {
-    ESP_RETURN_ON_FALSE(expander != NULL, ESP_ERR_INVALID_ARG, TAG, "expander null");
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_dir(expander, kTouchRstMask, IO_EXPANDER_OUTPUT), TAG, "RST dir");
-    ESP_RETURN_ON_ERROR(touch_rst_set(expander, 0), TAG, "RST L");
+esp_err_t touch_input_hw_reset_power_on(touch_reset_fn_t set_reset) {
+    ESP_RETURN_ON_FALSE(set_reset != NULL, ESP_ERR_INVALID_ARG, TAG, "reset callback missing");
+    ESP_RETURN_ON_ERROR(set_reset(0), TAG, "RST L");
     vTaskDelay(pdMS_TO_TICKS(10));  // Tpr ≥5ms
-    ESP_RETURN_ON_ERROR(touch_rst_set(expander, 1), TAG, "RST H");
+    ESP_RETURN_ON_ERROR(set_reset(1), TAG, "RST H");
     vTaskDelay(pdMS_TO_TICKS(120));  // Tron ≥100ms
     return ESP_OK;
 }
 
-esp_err_t touch_input_hw_reset_pulse(esp_io_expander_handle_t expander) {
-    ESP_RETURN_ON_FALSE(expander != NULL, ESP_ERR_INVALID_ARG, TAG, "expander null");
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_dir(expander, kTouchRstMask, IO_EXPANDER_OUTPUT), TAG, "RST dir");
+esp_err_t touch_input_hw_reset_pulse(touch_reset_fn_t set_reset) {
+    ESP_RETURN_ON_FALSE(set_reset != NULL, ESP_ERR_INVALID_ARG, TAG, "reset callback missing");
 
-    ESP_RETURN_ON_ERROR(touch_rst_set(expander, 1), TAG, "RST H");
+    ESP_RETURN_ON_ERROR(set_reset(1), TAG, "RST H");
     vTaskDelay(pdMS_TO_TICKS(2 + portTICK_PERIOD_MS - 1));
-    ESP_RETURN_ON_ERROR(touch_rst_set(expander, 0), TAG, "RST L");
+    ESP_RETURN_ON_ERROR(set_reset(0), TAG, "RST L");
     vTaskDelay(pdMS_TO_TICKS(50));
-    ESP_RETURN_ON_ERROR(touch_rst_set(expander, 1), TAG, "RST H");
+    ESP_RETURN_ON_ERROR(set_reset(1), TAG, "RST H");
     vTaskDelay(pdMS_TO_TICKS(120));  // Tron
-    ESP_LOGI(TAG, "TP_RST pulse done (P1.1/P11 H->L->H)");
+    ESP_LOGI(TAG, "TP_RST pulse done");
     return ESP_OK;
 }
 
@@ -111,15 +101,15 @@ esp_err_t touch_input_enter_sleep(esp_lcd_touch_handle_t touch) {
     return err;
 }
 
-esp_err_t touch_input_wake_by_reset(esp_io_expander_handle_t expander, touch_input_after_wake_cb_t after_wake_cb) {
-    ESP_RETURN_ON_FALSE(expander != NULL, ESP_ERR_INVALID_ARG, TAG, "expander null");
+esp_err_t touch_input_wake_by_reset(touch_reset_fn_t set_reset, touch_input_after_wake_cb_t after_wake_cb) {
+    ESP_RETURN_ON_FALSE(set_reset != NULL, ESP_ERR_INVALID_ARG, TAG, "reset callback missing");
 
-    esp_err_t err = touch_input_hw_reset_pulse(expander);
+    esp_err_t err = touch_input_hw_reset_pulse(set_reset);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "touch wake RST failed: %s", esp_err_to_name(err));
         return err;
     }
-    ESP_LOGD(TAG, "touch wake RST done (P1.1/P11, no reg write)");
+    ESP_LOGD(TAG, "touch wake RST done");
     if (after_wake_cb != NULL) {
         after_wake_cb();
     }

@@ -109,3 +109,26 @@ static const lv_image_dsc_t* SheetBookmarkNavIcon() {
     }();
     return &icon;
 }
+
+// 28x28 耳机图标（听书）
+static const uint8_t kSheetAudiobookPixels[] = {
+    0,0,0,0,0,0,0,0,0,63,192,0,0,255,240,0,3,192,60,0,7,0,14,0,
+    14,0,7,0,12,0,3,0,12,0,3,0,12,0,3,0,28,0,3,128,30,0,7,128,
+    63,0,15,192,63,0,15,192,63,0,15,192,63,0,15,192,63,0,15,192,63,0,15,192,
+    63,0,15,192,63,0,15,192,63,0,15,192,30,0,7,128,12,0,3,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+};
+static const lv_image_dsc_t* SheetAudiobookIcon() {
+    static const lv_image_dsc_t icon = [] {
+        lv_image_dsc_t d{};
+        d.header.magic = LV_IMAGE_HEADER_MAGIC;
+        d.header.cf = LV_COLOR_FORMAT_A1;
+        d.header.w = 28;
+        d.header.h = 28;
+        d.header.stride = 4;
+        d.data_size = sizeof(kSheetAudiobookPixels);
+        d.data = kSheetAudiobookPixels;
+        return d;
+    }();
+    return &icon;
+}

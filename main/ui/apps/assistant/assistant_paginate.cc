@@ -6,6 +6,11 @@
 #include "business/reader/text_encoding.h"
 #include "ui/common/drawing/a2ui/a2ui_math.h"
 
+static lv_coord_t ViewportWidth() {
+    const auto width = Assistant_State().layout.viewport_w;
+    return width > 0 ? width : LV_HOR_RES - 2 * ScreenPageInset(kContentPadX);
+}
+
 static bool HasVisibleText(std::string_view text) {
     for (size_t i = 0; i < text.size();) {
         uint32_t cp = 0;
@@ -478,8 +483,7 @@ int Assistant_RebuildPagesTail() try {
         }
     }
 
-    const lv_coord_t vw =
-        Assistant_State().layout.viewport_w > 0 ? Assistant_State().layout.viewport_w : (LV_HOR_RES - kContentPadX * 2);
+    const lv_coord_t vw = ViewportWidth();
     const lv_coord_t vh = Assistant_State().layout.viewport_h > 0
                               ? Assistant_State().layout.viewport_h
                               : (LV_VER_RES - kFooterH - kPageIndicatorH - kContentPadY * 2);
@@ -512,7 +516,7 @@ int Assistant_RebuildPagesTail() try {
 int Assistant_RebuildYunxinTextTail() try {
     auto& st = Assistant_State();
     auto& cache = yunxin_cache;
-    const lv_coord_t vw = st.layout.viewport_w > 0 ? st.layout.viewport_w : (LV_HOR_RES - kContentPadX * 2);
+    const lv_coord_t vw = ViewportWidth();
     const lv_coord_t vh =
         st.layout.viewport_h > 0 ? st.layout.viewport_h : (LV_VER_RES - kFooterH - kPageIndicatorH - kContentPadY * 2);
     if (!cache.valid || st.layout.flow.empty() || cache.flow_index + 1 != st.layout.flow.size() ||
@@ -610,8 +614,7 @@ void Assistant_RebuildPages() try {
     Assistant_State().layout.page_flow_begin.clear();
     Assistant_State().layout.open_page_flow_begin = static_cast<size_t>(-1);
     Assistant_State().layout.flow_first_page.assign(Assistant_State().layout.flow.size(), -1);
-    const lv_coord_t vw =
-        Assistant_State().layout.viewport_w > 0 ? Assistant_State().layout.viewport_w : (LV_HOR_RES - kContentPadX * 2);
+    const lv_coord_t vw = ViewportWidth();
     const lv_coord_t vh = Assistant_State().layout.viewport_h > 0
                               ? Assistant_State().layout.viewport_h
                               : (LV_VER_RES - kFooterH - kPageIndicatorH - kContentPadY * 2);

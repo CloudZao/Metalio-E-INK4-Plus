@@ -3,11 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 
-// 封面旁路权威档：覆盖最近阅读 / 详情大槽 / 目录（显示只缩小、不放大）。
+// 封面旁路保存完整图，供各显示区域生成缩略图。
 constexpr int kCoverSidecarTargetW = 320;
 constexpr int kCoverSidecarTargetH = 428;  // 约 3:4
 
-/** @brief 源图不放大能否盖住 need 框（s=min(need/src)≤1 则可只缩小显示） */
+/** @brief 判断完整显示源图时能否在不放大的情况下贴齐目标框的一条边。 */
 inline bool RasterCoversNeed(int src_w, int src_h, int need_w, int need_h) {
     if (src_w <= 0 || src_h <= 0 || need_w <= 0 || need_h <= 0) {
         return false;

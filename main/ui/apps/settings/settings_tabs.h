@@ -38,6 +38,9 @@ void SettingsPowerTab_Build(lv_obj_t* page);
 /** @brief 重置电源页 UI 指针 */
 void SettingsPowerTab_Reset();
 
+/** @brief 按当前语言获取已选首页主题名称。 */
+const char* SettingsThemeTab_CurrentName();
+
 /** @brief 构建设置→主题页选项 */
 void SettingsThemeTab_Build(lv_obj_t* page);
 

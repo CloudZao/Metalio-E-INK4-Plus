@@ -111,13 +111,6 @@ esp_err_t power_hw_standby_rails_park(void);
 /** @brief 恢复待机关闭的外设电源、通知驱动并恢复屏总线；未停放时不操作。 */
 esp_err_t power_hw_standby_rails_restore(void);
 
-/**
- * @brief 取最近一次浅睡返回瞬间的按键锁存
- * @param boot_low 非空则写入板级捕获的BOOT按下状态
- * @param power_low 非空则写入板级捕获的POWER按下状态
- */
-void power_hw_gpio_wake_latch_get(bool* boot_low, bool* power_low);
-
 /** @brief 领取实体按键唤醒锁存，位序与 InputKey 一致。 */
 uint32_t power_hw_take_key_wake_latch(void);
 

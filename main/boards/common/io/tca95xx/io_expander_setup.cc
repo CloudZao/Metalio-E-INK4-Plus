@@ -11,6 +11,10 @@
 
 #define TAG "IoExpanderSetup"
 
+esp_err_t IoExpanderSetup_SetTouchReset(int level) {
+    return IOExpander::getInstance().setLevel(IOExpander::Pin::TOUCH_RST, level != 0);
+}
+
 bool IoExpanderSetup_Init(i2c_master_bus_handle_t* bus) {
     if (bus == nullptr) {
         return false;
@@ -39,7 +43,7 @@ bool IoExpanderSetup_Init(i2c_master_bus_handle_t* bus) {
     // USB 默认走烧录/调试通路，拍照时再切到摄像头（见 UsbUvcStill）
     ESP_ERROR_CHECK(io.setLevel(IOExpander::Pin::USB_MUX_SEL, true));
     // 触摸 RST 上电复位；关机脉冲空闲拉高
-    ESP_ERROR_CHECK(touch_input_hw_reset_power_on(io.handle()));
+    ESP_ERROR_CHECK(touch_input_hw_reset_power_on(IoExpanderSetup_SetTouchReset));
     ESP_LOGI(TAG,
              "MAIN_PWR + SCREEN_SOCKET_PWR on; PA off (policy); USB_MUX=flash; "
              "TP_RST L->H; PWR_KEY=H");

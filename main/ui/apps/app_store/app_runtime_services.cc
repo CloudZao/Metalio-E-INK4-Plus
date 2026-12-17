@@ -254,6 +254,7 @@ static void* Input(void* parent, int x, int y, int width, int height, const char
     auto* object = lv_textarea_create(static_cast<lv_obj_t*>(parent));
     lv_obj_set_pos(object, x, y);
     lv_obj_set_size(object, width, height);
+    ScreenKeyboardPrepareInput(object);
     lv_textarea_set_one_line(object, true);
     lv_textarea_set_max_length(object, max_chars);
     lv_textarea_set_text(object, text ? text : "");
@@ -348,7 +349,7 @@ static void* KeyboardEx(void* host, void* parent, void* input, uint32_t mode) {
             handle_event(ScreenKeyboardEvent::kConfirm, "", binding);
         });
     } else {
-        keyboard = ScreenKeyboardCreate(static_cast<lv_obj_t*>(parent), handle_event, binding);
+        keyboard = ScreenKeyboardCreate(static_cast<lv_obj_t*>(parent), target, handle_event, binding);
     }
     if (!keyboard) {
         delete binding;
@@ -356,6 +357,7 @@ static void* KeyboardEx(void* host, void* parent, void* input, uint32_t mode) {
         return nullptr;
     }
     state->keyboard = keyboard;
+    ScreenKeyboardBindInput(keyboard, target, [keyboard]() { lv_obj_delete(keyboard); });
     if (mode == XZ_APP_KEYBOARD_PLAIN) {
         ScreenKeyboardReset(keyboard);
     }
@@ -379,6 +381,43 @@ static void* KeyboardEx(void* host, void* parent, void* input, uint32_t mode) {
 
 static void* Keyboard(void* host, void* parent, void* input) {
     return KeyboardEx(host, parent, input, XZ_APP_KEYBOARD_PLAIN);
+}
+
+static void* InputBar(void* parent, void* input, int height) {
+    auto* target = static_cast<lv_obj_t*>(input);
+    if (!parent || !target || height <= 0 || lv_obj_get_parent(target) != parent ||
+        !lv_obj_check_type(target, &lv_textarea_class)) {
+        return nullptr;
+    }
+    auto* bar = ScreenKeyboardCreateInputBar(static_cast<lv_obj_t*>(parent), target, height, [](lv_event_t* event) {
+        auto* bar = lv_obj_get_parent(lv_event_get_target_obj(event));
+        auto* input = lv_obj_get_child(bar, 0);
+        if (input && lv_obj_check_type(input, &lv_textarea_class)) {
+            lv_obj_send_event(input, LV_EVENT_READY, nullptr);
+        }
+    });
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_FLOATING);
+    lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, 0);
+    return bar;
+}
+
+static void* KeyboardWithBar(void* host, void* parent, void* bar, void* content, uint32_t mode) {
+    auto* field = static_cast<lv_obj_t*>(bar);
+    if (!field || !content || field == content || lv_obj_get_parent(field) != content) {
+        return nullptr;
+    }
+    for (auto* owner = static_cast<lv_obj_t*>(parent); owner; owner = lv_obj_get_parent(owner)) {
+        if (owner == content) {
+            return nullptr;
+        }
+    }
+    auto* input = lv_obj_get_child(field, 0);
+    auto* keyboard = static_cast<lv_obj_t*>(KeyboardEx(host, parent, input, mode));
+    if (keyboard) {
+        ScreenKeyboardBindInput(keyboard, input, [keyboard]() { lv_obj_delete(keyboard); },
+                                field, static_cast<lv_obj_t*>(content));
+    }
+    return keyboard;
 }
 
 static int CloseKeyboard(void* host) {
@@ -953,6 +992,8 @@ void AppRuntimeServicesBind(AppRuntimeServicesState& state, xz_app_api_t& api, l
     api.get_text = GetText;
     api.keyboard = Keyboard;
     api.keyboard_ex = KeyboardEx;
+    api.input_bar = InputBar;
+    api.keyboard_with_bar = KeyboardWithBar;
     api.keyboard_close = CloseKeyboard;
     api.progress = Progress;
     api.set_progress = SetProgress;

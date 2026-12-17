@@ -26,6 +26,9 @@ public:
     /** @brief 设置松开事件回调，由按键驱动任务调用 */
     void OnPressUp(std::function<void()> callback);
 
+    /** @brief 设置完整手势结束回调，在延迟单击及长按松手处理后调用 */
+    void OnPressEnd(std::function<void()> callback);
+
     /** @brief 设置达到长按阈值时的事件回调 */
     void OnLongPress(std::function<void()> callback);
 
@@ -40,6 +43,7 @@ protected:
 
     std::function<void()> on_press_down_;
     std::function<void()> on_press_up_;
+    std::function<void()> on_press_end_;
     std::function<void()> on_long_press_;
     std::function<void()> on_click_;
     std::function<void()> on_double_click_;

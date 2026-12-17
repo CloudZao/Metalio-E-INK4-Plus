@@ -2,11 +2,8 @@
 
 #include "lvgl.h"
 
-/** @brief 调度测试页 WiFi 扫描。 */
-void SettingsTestWifi_ScheduleScan();
+/** @brief 创建自动测试页的 Wi-Fi 行和重连按钮，并连接指定网络。 */
+void SettingsTestWifi_BuildRow(lv_obj_t* parent);
 
-/** @brief 作废在途扫描，并释放测试模块持有的 WiFi 资源。 */
+/** @brief 作废在途连接，并归还测试模块占用的 Wi-Fi 驱动。 */
 void SettingsTestWifi_Teardown();
-
-/** @brief 处理 WiFi 测试行点击，打开扫描结果。 */
-void SettingsTestWifi_OnRowClicked(lv_event_t* e);

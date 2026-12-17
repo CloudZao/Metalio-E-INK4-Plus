@@ -16,7 +16,7 @@
 #include "boards/common/io/IOExpander.hpp"
 #include "boards/common/io/tca95xx/io_expander_setup.h"
 #include "boards/common/monitor/system_monitor.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/charger_control.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/rtc/pcf8563/pcf8563.h"
@@ -127,7 +127,7 @@ public:
             ESP_LOGW(TAG, "vibration unavailable");
         }
         // BQ27220 挂到 I2C；失败不崩溃，GetBatteryLevel 内会节流自愈重试。
-        Bq27220Gauge::GetInstance().Begin(PeripheralI2cBus_PowerBus());
+        BatteryGauge::GetInstance().Begin(PeripheralI2cBus_PowerBus());
         // SC7A20H 加速度计；未焊接时 probe 失败即可，产测页显示「未检测到」。
         Accelerometer_Init(PeripheralI2cBus_PowerBus(), nullptr);
         InitializeBoardRtc(PeripheralI2cBus_PowerBus());
@@ -172,9 +172,9 @@ public:
         return display_;
     }
 
-    // 转发到 Bq27220Gauge；通知栏 UpdateStatusBar 会按 level/充电态刷新电池图标。
+    // 转发到 BatteryGauge；通知栏 UpdateStatusBar 会按 level/充电态刷新电池图标。
     virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
-        return Bq27220Gauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
+        return BatteryGauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
     }
 
     virtual void SetVibration(bool on) override {
@@ -195,7 +195,7 @@ public:
         if (!io.isInitialized() || io.handle() == nullptr) {
             return ESP_ERR_INVALID_STATE;
         }
-        return touch_input_wake_by_reset(io.handle(), TouchInput_AfterWake);
+        return touch_input_wake_by_reset(IoExpanderSetup_SetTouchReset, TouchInput_AfterWake);
     }
 
     // 联网且 OTA 写入 server_time 后：系统时间 → RTC → 再读回系统，以芯片为准。

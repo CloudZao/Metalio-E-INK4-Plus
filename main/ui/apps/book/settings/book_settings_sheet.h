@@ -4,6 +4,18 @@
 
 struct BookUiState;
 
+/** @brief 查询音色选择子页是否打开 */
+bool BookAudiobookVoicePickerOpen();
+
+/** @brief 关闭音色选择子页并返回听书设置 */
+void BookAudiobookCloseVoicePicker();
+
+/** @brief 查询自定义定时子页是否打开 */
+bool BookAudiobookCustomTimerPickerOpen();
+
+/** @brief 关闭自定义定时子页并返回听书设置 */
+void BookAudiobookCloseCustomTimerPicker();
+
 /** @brief 漫画下提示文字设置已保存，返回是否应跳过即时应用 */
 bool DeferComicTextSetting();
 
@@ -55,7 +67,7 @@ void OnSheetUnderlineMode(lv_event_t* e);
 /** @brief 切换正文方向 */
 void OnSheetOrientMode(lv_event_t* e);
 
-/** @brief 底部四项导航占用的高度。 */
+/** @brief 底部导航占用的高度。 */
 int ReadingSheetNavReserve();
 
 /** @brief 原地更新阅读卡片；结构变化需要重建时返回 false。 */

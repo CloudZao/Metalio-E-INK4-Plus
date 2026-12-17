@@ -3,8 +3,13 @@
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include "wallpaper_frame.h"
+#include "sdkconfig.h"
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+#include "epd_prepare.h"
+#else
 #include "infra/image/image_tone.h"
+#endif
+#include "wallpaper_frame.h"
 #include "business/reader/reader_types.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 
@@ -74,29 +79,24 @@ bool WallpaperFrame_Draw(const RasterImage& image, const std::vector<uint8_t>& a
             if (px < 0 || py < 0 || px >= layout.width || py >= layout.height) {
                 return false;
             }
-            if (layout.bits_per_pixel == 1) {
-                auto& byte = frame[size_t(py) * stride + px / 8];
-                const uint8_t mask = 0x80u >> (px & 7);
-                unsigned value = DarkenImagePixel(image.pixels[index]);
-                const unsigned background = (byte & mask) ? 255 : 0;
-                value = (value * opacity + background * (255 - opacity) + 127) / 255;
-                static constexpr uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-                if (value > unsigned(bayer[py & 3][px & 3]) * 16 + 7) {
-                    byte |= mask;
-                } else {
-                    byte &= static_cast<uint8_t>(~mask);
-                }
-                continue;
-            }
+            #if CONFIG_DISPLAY_BACKEND_EPDIY
             uint8_t& pair = frame[size_t(py) * stride + px / 2];
             const int shift = (px & 1) * 4;
-            unsigned value = DarkenImagePixel(image.pixels[index]);
-            if (opacity != 255) {
-                const unsigned background = ((pair >> shift) & 15) * 17;
-                value = (value * opacity + background * (255 - opacity) + 127) / 255;
-            }
-            const unsigned gray = (value * 15 + 127) / 255;
+            const unsigned gray = EpdL8Gray(image.pixels[index], opacity, (pair >> shift) & 15);
             pair = (pair & ~(15 << shift)) | (gray << shift);
+            #else
+            auto& byte = frame[size_t(py) * stride + px / 8];
+            const uint8_t mask = 0x80u >> (px & 7);
+            unsigned value = DarkenImagePixel(image.pixels[index]);
+            const unsigned background = (byte & mask) ? 255 : 0;
+            value = (value * opacity + background * (255 - opacity) + 127) / 255;
+            static constexpr uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+            if (value > unsigned(bayer[py & 3][px & 3]) * 16 + 7) {
+                byte |= mask;
+            } else {
+                byte &= static_cast<uint8_t>(~mask);
+            }
+            #endif
         }
         if ((y & 63) == 0) {
             taskYIELD();

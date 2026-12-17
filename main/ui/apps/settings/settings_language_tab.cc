@@ -3,6 +3,7 @@
 #include "assets/lang_config.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/apps/settings/settings_screen.h"
+#include "ui/common/runtime/screen_common_nav.h"
 
 struct SettingsLangOption {
     const char* code;        // 语言码
@@ -37,7 +38,7 @@ static void OnLangOptionClicked(lv_event_t* e) {
     }
     // 内存先切；NVS 由 SetLanguage 异步落盘（勿在 LVGL 任务直接写 flash）
     LangSetLanguage(code, true);
-    SettingsScreen::ReloadAppearance();
+    ScreenNavigateReplace(SettingsScreen::CreateCurrent);
 }
 
 void SettingsLanguageTab_Build(lv_obj_t* page) {

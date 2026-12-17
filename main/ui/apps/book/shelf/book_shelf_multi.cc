@@ -1,18 +1,14 @@
 #include <algorithm>
 #include <cstdint>
-#include <cstdio>
 #include <new>
 #include <string>
 #include <utility>
 #include <esp_log.h>
-#include <esp_timer.h>
 #include <lvgl.h>
 #include "assets/lang_screen.h"
-#include "ui/common/drawing/ui_theme.h"
 #include "assets/lang_config.h"
 #include "business/reader/reader.h"
 #include "ui/apps/book/book_font_runtime.h"
-#include "ui/apps/book/book_nav.h"
 #include "ui/apps/book/book_screen_priv.h"
 #include "ui/apps/book/book_text_util.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
@@ -20,13 +16,7 @@
 #include "ui/apps/book/shelf/book_shelf_ops.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/widgets/screen_common.h"
-
-void RequestShelfCheckMarksPaint() {
-    if (s_shelf_check_paint.paint == nullptr) {
-        s_shelf_check_paint.paint = PatchShelfVisibleCheckMarks;
-    }
-    ScreenPaintCoalesceRequestDebounced(&s_shelf_check_paint, kShelfCheckPaintDebounceUs);
-}
+#include "ui/common/widgets/screen_options.h"
 
 int ShelfSelectedCount() {
     return static_cast<int>(Book_State().shelf.shelf_selected.size());
@@ -64,183 +54,114 @@ void ToggleShelfItemSelected(int idx) try {
     ESP_LOGW(TAG, "book selection allocation failed; selection unchanged");
 }
 
-void RefreshShelfFooterMode() {
-    auto& st = Book_State();
-    if (st.shelf.shelf_multi) {
-        if (st.shelf.multi_bar != nullptr) {
-            lv_obj_set_width(st.shelf.multi_bar, lv_pct(100));
-            lv_obj_align(st.shelf.multi_bar, LV_ALIGN_CENTER, 0, -3);  // 整体居中并上移 6px
-            lv_obj_clear_flag(st.shelf.multi_bar, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (st.shelf.list_footer != nullptr) {
-            lv_obj_set_width(st.shelf.list_footer, LV_SIZE_CONTENT);
-            lv_obj_set_style_text_align(st.shelf.list_footer, LV_TEXT_ALIGN_RIGHT, 0);
-            lv_obj_set_style_text_font(st.shelf.list_footer, Book_ItemFont(), 0);
-            lv_obj_align(st.shelf.list_footer, LV_ALIGN_RIGHT_MID, -10, 0);
-            lv_obj_clear_flag(st.shelf.list_footer, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_move_foreground(st.shelf.list_footer);
-        }
-        if (st.reader.status_label != nullptr && lv_obj_is_valid(st.reader.status_label)) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), LangString_BOOK_SELECTED_FMT, ShelfSelectedCount());
-            lv_label_set_text(st.reader.status_label, buf);
-        }
-    } else {
-        if (st.shelf.multi_bar != nullptr) {
-            lv_obj_add_flag(st.shelf.multi_bar, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_width(st.shelf.multi_bar, lv_pct(100));
-            lv_obj_align(st.shelf.multi_bar, LV_ALIGN_CENTER, 0, 0);
-        }
-        if (st.shelf.list_footer != nullptr) {
-            lv_obj_set_width(st.shelf.list_footer, LV_HOR_RES - 16);
-            lv_obj_set_style_text_align(st.shelf.list_footer, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_style_text_font(st.shelf.list_footer, Book_ItemFont(), 0);
-            lv_obj_align(st.shelf.list_footer, LV_ALIGN_CENTER, 0, 0);
-            lv_obj_clear_flag(st.shelf.list_footer, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (st.reader.status_label != nullptr && lv_obj_is_valid(st.reader.status_label)) {
-            // 书架页标题在内容区；状态栏仅多选时显示「已选 n」
+static void UpdateShelfSelectionTitle() {
+    const auto& st = Book_State();
+    if (st.shelf.reading_layout) {
+        UpdateShelfTitleLabel();
+    } else if (st.reader.status_label && lv_obj_is_valid(st.reader.status_label)) {
+        if (st.shelf.shelf_multi) {
+            lv_label_set_text_fmt(st.reader.status_label, LangString_BOOK_SELECTED_FMT, ShelfSelectedCount());
+        } else {
             lv_label_set_text(st.reader.status_label, "");
         }
     }
 }
 
-void ExitShelfMultiMode(bool rebuild) {
+static void PatchShelfCellSelection(lv_obj_t* cell, bool list) {
+    // 封面格和列表行都将浮动勾选框放在最后，跳过书架底座与空状态提示。
+    if (!lv_obj_has_flag(cell, LV_OBJ_FLAG_CLICKABLE) || !lv_obj_get_child_count(cell)) {
+        return;
+    }
+    auto* check = lv_obj_get_child(cell, -1);
+    if (!lv_obj_has_flag(check, LV_OBJ_FLAG_FLOATING)) {
+        return;
+    }
+    const bool multi = Book_State().shelf.shelf_multi;
+    const bool visible = !lv_obj_has_flag(check, LV_OBJ_FLAG_HIDDEN);
+    if (visible != multi) {
+        lv_obj_set_flag(check, LV_OBJ_FLAG_HIDDEN, !multi);
+        if (list) {
+            // 保留图标的布局宽度，勾选时不挪动书名与进度。
+            lv_obj_set_style_opa(lv_obj_get_child(cell, 0), multi ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+        }
+    }
+    const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(cell)));
+    const bool selected = multi && ShelfItemSelected(index);
+    const bool was_selected = lv_obj_get_child_count(check) != 0;
+    if (list && was_selected != selected) {
+        lv_obj_set_style_bg_opa(cell, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
+    ScreenSetSelectionCheckMark(check, Book_ItemFont(), selected);
+}
+
+static void PatchShelfVisibleCheckMarks() {
+    const auto& shelf = Book_State().shelf;
+    if (!shelf.list_body || !lv_obj_is_valid(shelf.list_body)) {
+        return;
+    }
+    UpdateShelfSelectionTitle();
+    if (shelf.shelf_multi && (shelf.directory_loading || shelf.loaded_page != shelf.list_page)) {
+        return;
+    }
+    const bool list = shelf.shelf_view == kBookReaderShelfViewList;
+    const uint32_t rows = lv_obj_get_child_count(shelf.list_body);
+    for (uint32_t i = 0; i < rows; ++i) {
+        auto* row = lv_obj_get_child(shelf.list_body, i);
+        if (list) {
+            PatchShelfCellSelection(row, true);
+            continue;
+        }
+        const uint32_t count = lv_obj_get_child_count(row);
+        for (uint32_t j = 0; j < count; ++j) {
+            PatchShelfCellSelection(lv_obj_get_child(row, j), false);
+        }
+    }
+}
+
+void RequestShelfCheckMarksPaint() {
+    if (s_shelf_check_paint.paint == nullptr) {
+        s_shelf_check_paint.paint = PatchShelfVisibleCheckMarks;
+    }
+    ScreenPaintCoalesceRequestDebounced(&s_shelf_check_paint, kShelfCheckPaintDebounceUs);
+}
+
+void RefreshShelfFooterMode() {
+    auto& st = Book_State();
+    const bool multi = st.shelf.shelf_multi;
+    if (st.shelf.multi_bar) {
+        lv_obj_set_flag(st.shelf.multi_bar, LV_OBJ_FLAG_HIDDEN, !multi);
+    }
+    if (st.shelf.reading_layout) {
+        RefreshShelfViewToggleUi();
+    } else if (st.shelf.list_footer) {
+        lv_obj_set_width(st.shelf.list_footer, multi ? LV_SIZE_CONTENT : LV_HOR_RES - 16);
+        lv_obj_set_style_text_align(st.shelf.list_footer, multi ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(st.shelf.list_footer, multi ? LV_ALIGN_RIGHT_MID : LV_ALIGN_CENTER, multi ? -10 : 0, 0);
+        if (multi && st.shelf.multi_bar) {
+            lv_obj_align(st.shelf.multi_bar, LV_ALIGN_CENTER, 0, -3);
+            lv_obj_move_foreground(st.shelf.list_footer);
+        }
+    }
+    PatchShelfVisibleCheckMarks();
+}
+
+void ExitShelfMultiMode() {
     CancelShelfDelete();
+    ScreenPaintCoalesceReset(&s_shelf_check_paint);
     auto& st = Book_State();
     st.shelf.shelf_multi = false;
-    st.shelf.shelf_suppress_click_until_us = 0;
-    st.shelf.shelf_suppress_click_idx = -1;
     st.shelf.shelf_selected.clear();
     RefreshShelfFooterMode();
-    if (rebuild) {
-        RequestRenderBookLibrary();
-    }
 }
 
 void EnterShelfMultiModeSelect(int idx) {
     auto& st = Book_State();
     st.shelf.shelf_multi = true;
     st.shelf.shelf_selected.clear();
-    ToggleShelfItemSelected(idx);
+    if (idx >= 0) {
+        ToggleShelfItemSelected(idx);
+    }
     RefreshShelfFooterMode();
-    RequestRenderBookLibrary();
-}
-
-lv_obj_t* FindShelfCell(int index) {
-    auto& st = Book_State();
-    if (st.shelf.list_body == nullptr || !lv_obj_is_valid(st.shelf.list_body)) {
-        return nullptr;
-    }
-    const uint32_t n = lv_obj_get_child_count(st.shelf.list_body);
-    for (uint32_t i = 0; i < n; ++i) {
-        auto* item = lv_obj_get_child(st.shelf.list_body, i);
-        if (st.shelf.shelf_view == kBookReaderShelfViewList) {
-            if (static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(item))) == index) {
-                return item;
-            }
-        } else {
-            // Grid cells are now inside shelf rows; ignore the decorative base.
-            for (uint32_t j = 0; j < lv_obj_get_child_count(item); ++j) {
-                auto* cell = lv_obj_get_child(item, j);
-                if (lv_obj_has_flag(cell, LV_OBJ_FLAG_CLICKABLE) &&
-                    static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(cell))) == index) {
-                    return cell;
-                }
-            }
-        }
-    }
-    return nullptr;
-}
-
-lv_obj_t* FindShelfCheckBox(lv_obj_t* cell) {
-    if (cell == nullptr) {
-        return nullptr;
-    }
-    // 列表多选：勾选框是行的直接子控件
-    const uint32_t n_cell = lv_obj_get_child_count(cell);
-    for (uint32_t i = 0; i < n_cell; ++i) {
-        lv_obj_t* c = lv_obj_get_child(cell, i);
-        if (c != nullptr && (lv_obj_get_width(c) == kShelfCheckSize || lv_obj_get_width(c) == kShelfCoverCheckSize) &&
-            lv_obj_get_height(c) == lv_obj_get_width(c)) {
-            return c;
-        }
-    }
-    // 封面多选：勾选框挂在封面 host（首子）上
-    lv_obj_t* host = lv_obj_get_child(cell, 0);
-    if (host == nullptr) {
-        return nullptr;
-    }
-    const uint32_t n = lv_obj_get_child_count(host);
-    for (uint32_t i = 0; i < n; ++i) {
-        lv_obj_t* c = lv_obj_get_child(host, i);
-        if (c != nullptr && (lv_obj_get_width(c) == kShelfCheckSize || lv_obj_get_width(c) == kShelfCoverCheckSize) &&
-            lv_obj_get_height(c) == lv_obj_get_width(c)) {
-            return c;
-        }
-    }
-    return nullptr;
-}
-
-void PatchShelfRowCheckMark(int index) {
-    auto& st = Book_State();
-    if (!st.shelf.shelf_multi) {
-        return;
-    }
-    lv_obj_t* cell = FindShelfCell(index);
-    lv_obj_t* check = FindShelfCheckBox(cell);
-    if (check == nullptr) {
-        RequestRenderBookLibrary();
-        return;
-    }
-    const bool selected = ShelfItemSelected(index);
-    lv_obj_clean(check);
-    if (selected) {
-        lv_obj_t* mark = lv_label_create(check);
-        lv_label_set_text(mark, "√");
-        lv_obj_set_style_text_font(mark, Book_ItemFont(), 0);
-        lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
-        lv_obj_center(mark);
-        lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
-    }
-    // 列表行：同步选中底色，避免整页重建拖慢跟手震动
-    if (st.shelf.shelf_view == kBookReaderShelfViewList && cell != nullptr) {
-        if (selected) {
-            lv_obj_set_style_bg_color(cell, UiColorSurface(0xE8E8E8), 0);
-            lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        } else {
-            lv_obj_set_style_bg_opa(cell, LV_OPA_TRANSP, 0);
-        }
-    }
-}
-
-void PatchShelfVisibleCheckMarks() {
-    if (ShelfDeleteBusy()) {
-        RefreshShelfFooterMode();
-        return;
-    }
-    auto& st = Book_State();
-    if (!st.shelf.shelf_multi || st.shelf.list_body == nullptr || !lv_obj_is_valid(st.shelf.list_body)) {
-        return;
-    }
-    if (st.shelf.shelf_view == kBookReaderShelfViewList) {
-        const uint32_t n = lv_obj_get_child_count(st.shelf.list_body);
-        for (uint32_t i = 0; i < n; ++i) {
-            auto* cell = lv_obj_get_child(st.shelf.list_body, i);
-            PatchShelfRowCheckMark(static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(cell))));
-        }
-    } else {
-        const int start = 0;
-        const int end = std::min(start + st.shelf.list_page_size, static_cast<int>(st.shelf.books.size()));
-        for (int i = start; i < end; ++i) {
-            PatchShelfRowCheckMark(i);
-        }
-    }
-    if (st.reader.status_label != nullptr && lv_obj_is_valid(st.reader.status_label)) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), LangString_BOOK_SELECTED_FMT, ShelfSelectedCount());
-        lv_label_set_text(st.reader.status_label, buf);
-    }
 }
 
 void OnShelfMultiCancel(lv_event_t* /*e*/) {
@@ -250,7 +171,7 @@ void OnShelfMultiCancel(lv_event_t* /*e*/) {
         RefreshShelfFooterMode();
         return;
     }
-    ExitShelfMultiMode(true);
+    ExitShelfMultiMode();
 }
 
 void OnShelfMultiSelectAll(lv_event_t* /*e*/) {
@@ -298,8 +219,6 @@ void OnBookRowLongPressed(lv_event_t* e) {
         return;
     }
     if (!st.shelf.shelf_multi) {
-        st.shelf.shelf_suppress_click_idx = index;
-        st.shelf.shelf_suppress_click_until_us = esp_timer_get_time() + kShelfSuppressRowClickUs;
         EnterShelfMultiModeSelect(index);
         return;
     }
@@ -313,9 +232,6 @@ void OnBookRowClicked(lv_event_t* e) {
     }
     auto& st = Book_State();
     const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (index == st.shelf.shelf_suppress_click_idx && esp_timer_get_time() < st.shelf.shelf_suppress_click_until_us) {
-        return;
-    }
     if (st.shelf.shelf_multi) {
         ToggleShelfItemSelected(index);
         RequestShelfCheckMarksPaint();

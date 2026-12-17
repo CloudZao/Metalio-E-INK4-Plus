@@ -1,9 +1,9 @@
-#include <cstring>
-#include <lvgl.h>
 #include <esp_log.h>
+#include <lvgl.h>
 #include "ui/apps/settings/settings_test/settings_test_tab.h"
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
+#include "boards/common/storage/sd_access.h"
 #include "ui/apps/settings/settings_test/settings_test_battery_screen.h"
 #include "ui/apps/settings/settings_test/settings_test_display_screen.h"
 #include "ui/apps/settings/settings_test/settings_test_margin_screen.h"
@@ -17,12 +17,13 @@
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/storage_error_text.h"
 
 static constexpr const char* TAG = "SettingsTestTab";
 static bool s_resetting = false;
 static ScreenUiCompletion s_reset_completion;
 
-static void RestoreDefaults() {
+static void RestoreDefaults(unsigned generation) {
     if (s_resetting) {
         return;
     }
@@ -32,12 +33,13 @@ static void RestoreDefaults() {
         ScreenShowToast(LangString_SETTINGS_FACTORY_RESET_FAILED);
     };
     ScreenShowToast(LangString_SETTINGS_FACTORY_RESETTING);
-    if (!TaskExecutor::Schedule([] {
-            if (UserConfigRestoreDefaults() && SystemRequestReboot()) {
+    if (!TaskExecutor::Schedule([generation] {
+            if (UserConfigRestoreDefaults(generation)) {
                 return;
             }
             ScreenCompleteWork(&s_reset_completion);
         }, TaskDomain::Storage)) {
+        ESP_LOGE(TAG, "operation=reset stage=submit result=rejected");
         s_resetting = false;
         ScreenShowToast(LangString_SETTINGS_FACTORY_RESET_FAILED);
     }
@@ -47,12 +49,21 @@ static void OnFactoryResetClicked(lv_event_t* event) {
     if (s_resetting) {
         return;
     }
+    const auto generation = SdAccessMountGeneration();
+    const auto status = SdAccessStatus();
+    if (status.code == StorageErrorCode::Busy || status.code == StorageErrorCode::UsbOwned) {
+        ScreenShowToast(StorageErrorText(status));
+        return;
+    }
+    const char* question = status ? LangString_SETTINGS_FACTORY_RESET_NO_CARD
+                                  : LangString_SETTINGS_FACTORY_RESET_QUESTION;
     ScreenDialogAction actions[] = {
-        {LangString_COMMON_CONFIRM, RestoreDefaults},
+        {LangString_COMMON_CONFIRM, [generation] { RestoreDefaults(generation); }},
         {LangString_COMMON_CANCEL, {}}
     };
-    ScreenShowChoiceDialog(lv_obj_get_screen(lv_event_get_target_obj(event)),
-                           LangString_SETTINGS_FACTORY_RESET_QUESTION, actions, 2);
+    if (!ScreenShowChoiceDialog(lv_obj_get_screen(lv_event_get_target_obj(event)), question, actions, 2)) {
+        ESP_LOGE(TAG, "operation=reset stage=dialog result=unavailable");
+    }
 }
 
 static void OnAutoTestClicked(lv_event_t* /*e*/) {

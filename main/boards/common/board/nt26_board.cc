@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <memory>
 #include <new>
-#include <chrono>
+#include <string_view>
 #include <cJSON.h>
 #include <esp_log.h>
 #include <esp_network.h>
@@ -15,6 +17,7 @@
 #include "nt26_board.h"
 #include "assets/lang_cellular.h"
 #include "assets/lang_config.h"
+#include "assets/lang_screen.h"
 #include "board.h"
 #include "config.h"
 #include "infra/storage/settings.h"
@@ -31,6 +34,135 @@ static constexpr uint32_t kNetworkWaitTimeoutMs = 60 * 1000;
 static constexpr uint32_t kCellularBootSettleMs = 1000;  // P14 上升沿后模组冷启动 settle（再 AT）
 static constexpr uint32_t kCellularRecoverStack = 6144;
 static constexpr int kRecoverWaitMs = 45000;
+
+static bool Nt26HasIndicationLine(const std::string& response, std::string_view marker, bool exact = false) {
+    size_t pos = 0;
+    while (pos < response.size()) {
+        const size_t end = response.find_first_of("\r\n", pos);
+        const std::string_view line(response.data() + pos,
+            (end == std::string::npos ? response.size() : end) - pos);
+        if (exact ? line == marker : line.size() >= marker.size() && line.substr(0, marker.size()) == marker) {
+            return true;
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
+static int ParseSimSlot(const std::string& response) {
+    constexpr std::string_view key = "\"SimSlot\"";
+    size_t pos = response.find(key);
+    if (pos == std::string::npos) {
+        return -1;
+    }
+    pos = response.find_first_not_of(" \t", pos + key.size());
+    if (pos == std::string::npos || response[pos] != ',') {
+        return -1;
+    }
+    pos = response.find_first_not_of(" \t", pos + 1);
+    if (pos == std::string::npos || (response[pos] != '0' && response[pos] != '1')) {
+        return -1;
+    }
+    if (pos + 1 < response.size() && std::string_view(" \t\r\n,").find(response[pos + 1]) == std::string_view::npos) {
+        return -1;
+    }
+    return response[pos] - '0';
+}
+
+static int ReadSimSlot(UartEthModem& modem, const std::atomic<bool>* cancelled, int64_t deadline_us = 0) {
+    const int attempts = deadline_us ? 1 : 3;
+    std::string response;
+    esp_err_t error = ESP_ERR_TIMEOUT;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        if (cancelled && cancelled->load()) {
+            return -1;
+        }
+        error = modem.SendAt("AT+ECSIMCFG?", response, 3000, deadline_us);
+        if (error == ESP_OK) {
+            const int slot = ParseSimSlot(response);
+            if (slot >= 0 && response.find("ERROR") == std::string::npos) {
+                return slot;
+            }
+            error = ESP_ERR_INVALID_RESPONSE;
+        }
+        if (attempt + 1 < attempts) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+    ESP_LOGW(TAG, "operation=sim stage=query result=failed code=%d", int(error));
+    return -1;
+}
+
+static bool SendSimCommand(UartEthModem& modem, const char* command, uint32_t timeout_ms,
+                           const char* stage, const std::atomic<bool>* cancelled) {
+    constexpr int kAttempts = 3;
+    std::string response;
+    esp_err_t error = ESP_FAIL;
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        if (cancelled && cancelled->load()) {
+            return false;
+        }
+        response.clear();
+        error = modem.SendAt(command, response, timeout_ms);
+        if (error == ESP_OK && response.find("OK") != std::string::npos && response.find("ERROR") == std::string::npos) {
+            return true;
+        }
+        if (error == ESP_ERR_INVALID_STATE) {
+            break;
+        }
+        if (error == ESP_OK) {
+            error = ESP_ERR_INVALID_RESPONSE;
+        }
+        if (attempt + 1 < kAttempts) {
+            vTaskDelay(pdMS_TO_TICKS(150));
+        }
+    }
+    ESP_LOGW(TAG, "operation=sim stage=%s result=failed code=%d", stage, int(error));
+    return false;
+}
+
+static const char* SwitchAndVerifySim(UartEthModem& modem, int slot, const std::atomic<bool>* cancelled) {
+    const char* error = nullptr;
+    if (!SendSimCommand(modem, "AT+CFUN=0", 8000, "offline", cancelled)) {
+        error = LangString_SETTINGS_TEST_CELL_CFUN0_FAIL;
+    } else {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        char command[32];
+        std::snprintf(command, sizeof(command), "AT+ECSIMCFG=SimSlot,%d", slot);
+        if (!SendSimCommand(modem, command, 3000, "select", cancelled)) {
+            error = LangString_SETTINGS_TEST_CELL_SIM_SWITCH_FAIL;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+
+    // 关闭射频的应答可能丢失，失败和取消也必须尝试恢复。
+    if (!SendSimCommand(modem, "AT+CFUN=1", 12000, "online", nullptr)) {
+        return LangString_SETTINGS_TEST_CELL_CFUN1_FAIL;
+    }
+    if (cancelled && cancelled->load()) {
+        return LangString_SETTINGS_TEST_CELL_CANCELLED;
+    }
+    if (error) {
+        return error;
+    }
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    const int actual = ReadSimSlot(modem, cancelled);
+    if (cancelled && cancelled->load()) {
+        return LangString_SETTINGS_TEST_CELL_CANCELLED;
+    }
+    if (actual < 0) {
+        return LangString_SIM_QUERY_FAILED;
+    }
+    if (actual != slot) {
+        ESP_LOGW(TAG, "operation=sim stage=verify target=%d actual=%d", slot, actual);
+        return LangString_SETTINGS_TEST_CELL_SLOT_FAIL;
+    }
+    return nullptr;
+}
 
 static void StopCellularBeforeRestart() {
     auto* board = &Board::GetInstance();
@@ -138,7 +270,7 @@ void Nt26Board::TearDownModem() {
     }
     // Stop 在锁外：汇合 modem 任务时回调只 SignalWaitBits，不会与本锁死锁
     if (doomed) {
-        ESP_LOGI(TAG, "TearDown modem (P14 / restart)");
+        ESP_LOGI(TAG, "Stopping cellular session");
         std::lock_guard<std::mutex> operation_lock(modem_operation_mu_);
         doomed->Stop();
     }
@@ -218,23 +350,8 @@ bool Nt26Board::StartOrRestartModem(int timeout_ms, bool resume) {
         my_epoch = lifecycle_epoch_.load(std::memory_order_acquire);
         OnNetworkEvent(NetworkEvent::ModemDetecting);
 
-        wait_eg = xEventGroupCreate();
-        if (!wait_eg) {
-            ESP_LOGE(TAG, "Failed to create network wait event group");
-            OnNetworkEvent(NetworkEvent::ModemErrorInitFailed);
-            return false;
-        }
-        network_wait_event_ = wait_eg;
-
-        UartEthModem::Config config = {.uart_num = NT26_UART_PORT,
-                                       .baud_rate = 2000000,
-                                       .tx_pin = tx_pin_,
-                                       .rx_pin = rx_pin_,
-                                       .mrdy_pin = dtr_pin_,
-                                       .srdy_pin = ri_pin_};
-
-        modem_ = std::make_shared<UartEthModem>(config);
-        modem_->SetNetworkEventCallback(
+        started = std::make_shared<UartEthModem>(ModemConfig());
+        started->SetNetworkEventCallback(
             [this, my_epoch](UartEthModem::UartEthModemEvent event, const std::string& detail) {
                 if (!powered_.load(std::memory_order_acquire) ||
                     my_epoch != lifecycle_epoch_.load(std::memory_order_acquire)) {
@@ -271,15 +388,30 @@ bool Nt26Board::StartOrRestartModem(int timeout_ms, bool resume) {
                         break;
                 }
             });
-        modem_->SetUrcCallback([this, my_epoch](const std::string& urc) {
+        started->SetUrcCallback([this, my_epoch](const std::string& urc) {
             if (powered_.load(std::memory_order_acquire) &&
                 my_epoch == lifecycle_epoch_.load(std::memory_order_acquire)) {
-                if (auto callback = voice_urc_callback_.load(std::memory_order_acquire)) {
-                    callback(urc);
+                if (Nt26HasIndicationLine(urc, "+CMTI:")) {
+                    if (auto callback = sms_urc_callback_.load(std::memory_order_acquire)) {
+                        callback(urc);
+                    }
+                }
+                if (Nt26HasIndicationLine(urc, "RING", true) || Nt26HasIndicationLine(urc, "+CLIP:") ||
+                    Nt26HasIndicationLine(urc, "NO CARRIER", true)) {
+                    if (auto callback = voice_urc_callback_.load(std::memory_order_acquire)) {
+                        callback(urc);
+                    }
                 }
             }
         });
-        started = modem_;
+        wait_eg = xEventGroupCreate();
+        if (!wait_eg) {
+            ESP_LOGE(TAG, "Failed to create network wait event group");
+            OnNetworkEvent(NetworkEvent::ModemErrorInitFailed);
+            return false;
+        }
+        network_wait_event_ = wait_eg;
+        modem_ = started;
     }
 
     // Serialize resource creation with power-off; Stop must not race Start.
@@ -333,7 +465,7 @@ void Nt26Board::CellularRecoverTask(void* arg) {
     auto* self = static_cast<Nt26Board*>(arg);
 
     if (!self->powered_.load(std::memory_order_acquire)) {
-        ESP_LOGI(TAG, "P14 cellular recover skipped (rail off again)");
+        ESP_LOGI(TAG, "Cellular recovery skipped (rail off again)");
         self->recover_busy_.store(false, std::memory_order_release);
         vTaskDelete(nullptr);
         return;
@@ -345,15 +477,21 @@ void Nt26Board::CellularRecoverTask(void* arg) {
         return;
     }
     if (self->IsNetworkReady()) {
-        ESP_LOGI(TAG, "P14 cellular recover skipped (already ready)");
+        ESP_LOGI(TAG, "Cellular recovery skipped (already ready)");
         self->recover_busy_.store(false, std::memory_order_release);
         vTaskDelete(nullptr);
         return;
     }
 
-    ESP_LOGI(TAG, "P14 rising: re-init 4G modem");
-    const bool ok = self->StartOrRestartModem(kRecoverWaitMs, false);
-    ESP_LOGI(TAG, "P14 cellular recover %s", ok ? "ok" : "failed");
+    ESP_LOGI(TAG, "Restoring cellular network");
+    try {
+        if (self->StartOrRestartModem(kRecoverWaitMs, false)) {
+            ESP_LOGI(TAG, "Cellular network restored");
+        }
+    } catch (const std::bad_alloc&) {
+        self->OnNetworkEvent(NetworkEvent::ModemErrorInitFailed);
+        ESP_LOGE(TAG, "operation=cell_recovery result=no_memory");
+    }
 
     if (auto* display = Board::GetInstance().GetDisplay()) {
         display->UpdateStatusBar(true);
@@ -427,14 +565,15 @@ NetworkInterface* Nt26Board::GetNetwork() {
 }
 
 NetworkStatus Nt26Board::GetNetworkStatus() {
-    NetworkStatus status{NetworkKind::Cellular, NetworkPhase::Idle, -1};
-    if (!IsNetworkReady()) {
-        if (network_busy_.load()) {
-            status.phase = NetworkPhase::Connecting;
-        }
-        return status;
+    if (!powered_.load() || !IsUserEnabled() || policy_paused_.load()) {
+        return {NetworkKind::Cellular, NetworkPhase::Disabled, -1};
     }
-    status.phase = NetworkPhase::Ready;
+    if (network_busy_.load()) {
+        return {NetworkKind::Cellular, NetworkPhase::Connecting, -1};
+    }
+    if (!IsNetworkReady()) {
+        return {NetworkKind::Cellular, NetworkPhase::Idle, -1};
+    }
     if (esp_timer_get_time() - signal_sample_us_.load() >= 5000000) {
         bool expected = false;
         if (signal_busy_.compare_exchange_strong(expected, true)) {
@@ -445,8 +584,7 @@ NetworkStatus Nt26Board::GetNetworkStatus() {
             }
         }
     }
-    status.signal = cached_csq_.load(std::memory_order_relaxed);
-    return status;
+    return {NetworkKind::Cellular, NetworkPhase::Ready, cached_csq_.load(std::memory_order_relaxed)};
 }
 
 std::string Nt26Board::GetDeviceStatusJson() try {
@@ -530,7 +668,7 @@ void Nt26Board::RecoverAfterPowerOnAsync() {
     policy_paused_.store(false);
     bool expected = false;
     if (!recover_busy_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        ESP_LOGW(TAG, "P14 cellular recover already pending");
+        ESP_LOGW(TAG, "Cellular recovery already pending");
         return;
     }
     if (IsNetworkReady()) {
@@ -540,7 +678,7 @@ void Nt26Board::RecoverAfterPowerOnAsync() {
     if (FirmwareCreateTask(&Nt26Board::CellularRecoverTask, "cell_recover", kCellularRecoverStack, this, 5, nullptr, tskNO_AFFINITY, 0) !=
         pdPASS) {
         recover_busy_.store(false, std::memory_order_release);
-        ESP_LOGW(TAG, "P14 cellular recover task create failed");
+        ESP_LOGE(TAG, "operation=cell_recovery stage=create_task result=failed");
     }
 }
 
@@ -549,18 +687,89 @@ bool Nt26Board::IsModemReady() {
     return powered_.load() && user_enabled_.load() && modem_ && modem_->IsInitialized();
 }
 
+int Nt26Board::QuerySimSlot(const std::atomic<bool>* cancelled, int64_t deadline_us) {
+    std::shared_ptr<UartEthModem> modem;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mu_);
+        modem = modem_;
+    }
+    return modem ? ReadSimSlot(*modem, cancelled, deadline_us) : -1;
+}
+
+const char* Nt26Board::ApplySimSlot(int slot, SimSlotMode mode, const std::atomic<bool>* cancelled) {
+    std::unique_lock<std::timed_mutex> start_lock(start_mu_, std::defer_lock);
+    if (mode == SimSlotMode::Temporary) {
+        start_lock.lock();
+    } else if (!start_lock.try_lock() || recover_busy_.load()) {
+        ESP_LOGW(TAG, "operation=sim stage=prepare result=network_busy");
+        return LangString_SETTINGS_TEST_CELL_MODEM_NOT_READY;
+    }
+    if (!IsUserEnabled()) {
+        return LangString_CELLULAR_DISABLED;
+    }
+    if (slot != 0 && slot != 1) {
+        return LangString_SETTINGS_TEST_CELL_SLOT_FAIL;
+    }
+    const bool paused = mode == SimSlotMode::Reconnect && policy_paused_.load() && powered_.load();
+    if (!paused && !IsModemReady()) {
+        ESP_LOGW(TAG, "operation=sim stage=prepare result=modem_not_ready");
+        return LangString_SETTINGS_TEST_CELL_MODEM_NOT_READY;
+    }
+    if (cancelled && cancelled->load()) {
+        return LangString_SETTINGS_TEST_CELL_CANCELLED;
+    }
+    if (mode == SimSlotMode::Reconnect) {
+        // 屏蔽旧卡的注册回调，避免切卡时继续对外报告已联网。
+        {
+            std::lock_guard<std::mutex> lock(lifecycle_mu_);
+            lifecycle_epoch_.fetch_add(1);
+        }
+        OnNetworkEvent(NetworkEvent::Disconnected);
+    }
+    const char* error;
+    try {
+        if (paused) {
+            // 仅建立控制通道，避免在旧卡上等待网络注册。
+            UartEthModem control(ModemConfig());
+            const auto status = control.Detect();
+            if (status != ESP_OK) {
+                ESP_LOGW(TAG, "operation=sim stage=detect code=%d", int(status));
+                error = LangString_SETTINGS_TEST_CELL_MODEM_NOT_READY;
+            } else {
+                error = SwitchAndVerifySim(control, slot, cancelled);
+            }
+        } else {
+            std::shared_ptr<UartEthModem> modem;
+            {
+                std::lock_guard<std::mutex> lock(lifecycle_mu_);
+                modem = modem_;
+            }
+            error = modem ? SwitchAndVerifySim(*modem, slot, cancelled) : LangString_SETTINGS_TEST_CELL_MODEM_NOT_READY;
+        }
+    } catch (const std::bad_alloc&) {
+        ESP_LOGE(TAG, "operation=sim stage=switch result=no_memory");
+        error = LangString_COMMON_MEMORY_RETRY;
+    }
+    if (mode == SimSlotMode::Reconnect) {
+        // 重新初始化会恢复射频、读取新卡 ICCID，并在注册后重建数据通道。
+        TearDownModem();
+        start_lock.unlock();
+        RecoverAfterPowerOnAsync();
+    }
+    return error;
+}
+
+UartEthModem::Config Nt26Board::ModemConfig() const {
+    return {.uart_num = NT26_UART_PORT, .baud_rate = 2000000, .tx_pin = tx_pin_,
+            .rx_pin = rx_pin_, .mrdy_pin = dtr_pin_, .srdy_pin = ri_pin_};
+}
+
 esp_err_t Nt26Board::DisableRadioLocked() {
     TearDownModem();
     if (!powered_.load()) {
         return ESP_OK;
     }
-    UartEthModem::Config config = {.uart_num = NT26_UART_PORT,
-                                   .baud_rate = 2000000,
-                                   .tx_pin = tx_pin_,
-                                   .rx_pin = rx_pin_,
-                                   .mrdy_pin = dtr_pin_,
-                                   .srdy_pin = ri_pin_};
-    UartEthModem control(config);
+    UartEthModem control(ModemConfig());
     const auto error = control.DisableRadio();
     retry_needed_.store(true);
     if (error != ESP_OK) {
@@ -589,20 +798,17 @@ esp_err_t Nt26Board::PauseNetwork() {
 
 esp_err_t Nt26Board::SetUserEnabled(bool enabled) {
     std::lock_guard<std::timed_mutex> start_lock(start_mu_);
-    const bool previous = user_enabled_.load();
-    if (enabled == previous) {
+    if (enabled == user_enabled_.load()) {
         return ESP_OK;
     }
-    if (!enabled && powered_.load()) {
+    if (!enabled && powered_.load() && !policy_paused_.load()) {
         const auto error = DisableRadioLocked();
         if (error != ESP_OK) {
             return error;
         }
-        user_enabled_.store(false);
     }
     Settings settings("network", true);
-    if (previous != enabled && (!settings.SetInt("cell_enabled", enabled ? 1 : 0) || !settings.Commit())) {
-        user_enabled_.store(previous);
+    if (!settings.SetInt("cell_enabled", enabled ? 1 : 0) || !settings.Commit()) {
         retry_needed_.store(true);
         ESP_LOGE(TAG, "operation=cell_switch stage=save result=failed");
         return ESP_FAIL;
@@ -650,4 +856,27 @@ esp_err_t Nt26Board::SendAtCommandCollectUntil(const std::string& cmd, std::stri
         }
     }
     return modem->SendAtCollectUntil(cmd, response, timeout_ms, done_marker);
+}
+
+esp_err_t Nt26Board::SendAtCommandWithPayload(const std::string& cmd, const char* prompt, const uint8_t* payload,
+                                              size_t payload_len, std::string& response, uint32_t timeout_ms,
+                                              const char* done_marker, bool bypass_init_check) {
+    std::shared_ptr<UartEthModem> modem;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mu_);
+        modem = modem_;
+        if (!modem) {
+            ESP_LOGW(TAG, "SendAtCommandWithPayload: modem 未实例化");
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (!bypass_init_check && !modem->IsInitialized()) {
+            ESP_LOGW(TAG, "SendAtCommandWithPayload: modem 尚未完成初始化");
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    return modem->SendAtWithPayload(cmd, prompt, payload, payload_len, response, timeout_ms, done_marker);
+}
+
+void Nt26Board::SetSmsUrcCallback(void (*callback)(const std::string&)) {
+    sms_urc_callback_.store(callback, std::memory_order_release);
 }

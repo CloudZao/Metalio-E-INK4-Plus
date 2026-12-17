@@ -41,6 +41,13 @@ static bool Has(BindingMask mask, BindingAction action) {
     return (mask & BindingBit(action)) != 0;
 }
 
+static UiModalInput ModalInputFor(BindingMask mask) {
+    if (Has(mask, BindingAction::Back)) {
+        return UiModalInput::Back;
+    }
+    return mask == BindingBit(BindingAction::Home) ? UiModalInput::Home : UiModalInput::Other;
+}
+
 static bool IsAiPage() {
     return ConversationPresentation::IsActive() || std::strcmp(VkKey_ActiveScreen(), "WorkBuddyScreen") == 0;
 }
@@ -278,7 +285,7 @@ void BindingDispatch(BindingKey key, InputAction action) {
     } else if (Has(mask, BindingAction::Next)) {
         direction = 1;
     }
-    if (UiModal::HandleInput(Has(mask, BindingAction::Back) ? UiModalInput::Back : UiModalInput::Other, direction)) {
+    if (UiModal::HandleInput(ModalInputFor(mask), direction)) {
         return;
     }
     PowerPolicy::GetInstance().NotifyUserActivity();
@@ -312,8 +319,7 @@ void BindingDispatchPoll() {
     if (pending.origin != lv_screen_active() && Has(pending.mask, BindingAction::Back)) {
         pending.mask &= ~(BindingBit(BindingAction::Back) | BindingBit(BindingAction::Previous));
     }
-    if (pending.mask == 0 || UiModal::HandleInput(Has(pending.mask, BindingAction::Back)
-                                                   ? UiModalInput::Back : UiModalInput::Other)) {
+    if (pending.mask == 0 || UiModal::HandleInput(ModalInputFor(pending.mask))) {
         return;
     }
     PowerCpuWorkHold cpu_work;

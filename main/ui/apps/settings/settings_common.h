@@ -15,6 +15,12 @@ constexpr lv_coord_t kSettingsBrightnessButtonH = UiSy(48);
 constexpr lv_coord_t kSettingsRoundButtonSize = kScreenProgressKnobSize + UiSx(4); // 略大于进度滑块的圆形操作按钮
 constexpr lv_coord_t kSettingsBrightnessSliderGap = UiSx(14);
 
+/** @brief 返回当前主题的设置底栏高度，供覆盖在设置页上的子页预留空间。 */
+lv_coord_t SettingsNavigationHeight();
+
+/** @brief 为独立设置页面添加当前主题的底部导航，返回需预留的高度。 */
+lv_coord_t SettingsCreateNavigation(lv_obj_t* screen);
+
 /** @brief 为已有子标签的亮度按钮设置统一尺寸、边框、主题及字体样式。 */
 void SettingsStyleBrightnessButton(lv_obj_t* button);
 
@@ -40,6 +46,9 @@ void SettingsSetListRowCurrent(lv_obj_t* row, bool current);
 /** @brief 沿指定方向按视口翻动内容；实际位置变化时返回 true。 */
 bool SettingsScrollPage(lv_obj_t* page, int direction);
 
+/** @brief 处理上一页、下一页短按；consume_boundary 为 true 时在顶部仍消费上一页键。 */
+bool SettingsHandleScrollKey(lv_obj_t* page, const char* key, bool consume_boundary = false);
+
 /** @brief 将列表滚到选中行所在的一页；首行保留上方分组标题。 */
 void SettingsScrollToListRow(lv_obj_t* viewport, lv_obj_t* row);
 
@@ -61,9 +70,6 @@ lv_obj_t* SettingsCreateToggle(lv_obj_t* parent, const char* title, lv_event_cb_
 
 /** @brief 创建带圆角边框的列表分组，组内各行保持左右排列。 */
 lv_obj_t* SettingsCreateListGroup(lv_obj_t* page);
-
-/** @brief 创建仅含返回图标的导航按钮，位置由所属页管理。 */
-lv_obj_t* SettingsCreateBackButton(lv_obj_t* parent, lv_event_cb_t callback);
 
 /** @brief 在功能说明中创建带顶部留白的分组标题。 */
 void SettingsCreateHelpHeading(lv_obj_t* parent, const char* title);

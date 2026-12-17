@@ -454,6 +454,8 @@ typedef struct {
     int (*file_close)(void* host, uint32_t id); // 取消并撤销文件任务句柄；后台自行收尾
     int (*download_start)(void* host, const xz_app_net_config_t* config, const char* path, int overwrite, uint32_t* id); // HTTP(S) GET 直接落盘；复用 network 状态、响应头和关闭接口
     void* (*keyboard_ex)(void* host, void* parent, void* input, uint32_t mode); // xz_app_keyboard_mode_t；与 keyboard 共用单个键盘槽
+    void* (*input_bar)(void* parent, void* input, int height); // 将已有输入框组合为底部多行输入栏；箭头触发 input 的确认回调
+    void* (*keyboard_with_bar)(void* host, void* parent, void* bar, void* content, uint32_t mode); // 打开输入栏配套键盘，收缩 content，收起时恢复
 } xz_app_api_t;
 
 /**

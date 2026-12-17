@@ -9,6 +9,7 @@
 #include <new>
 #include <optional>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -27,16 +28,17 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/boot_key_handler.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/screen_layout.h"
+#include "ui/common/widgets/screen_options.h"
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/input/vk_page_repeat.h"
 #include "ui/common/widgets/ui_qrcode.h"
 #include "ui/common/drawing/ui_scale.h"
-#include "ui/apps/workbuddy/workbuddy_chat.h"
+#include "ui/common/widgets/paged_chat_view.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
-#include "ui/common/runtime/lvgl/ui_dispatch.h"
 
 LV_FONT_DECLARE(font_awesome_30_1);
 
@@ -77,7 +79,7 @@ static const char* ConnectionText(WorkBuddyConnectionState state) {
 
 /** @brief 跨任务传递按键意图；输入任务不得读取页面或调用 LVGL。 */
 enum class WorkbuddyScreenInputCommand {
-    Home,      // 返回应用首页
+    Home,      // 退出应用并返回来源页
     Back,      // 盖板返回键：上一页正文，无上一页时退出应用
     Previous,  // 上一页正文
     Next,      // 下一页正文
@@ -143,7 +145,7 @@ struct WorkbuddyScreenPage {
     uint8_t wave_frame = 0;                                       // 当前波形动画帧
     bool wave_visible = false;                                    // 波形是否已显示
     lv_obj_t* content = nullptr;                                  // 对话内容容器
-    WorkBuddyChat chat;                                           // 有界消息、气泡和分页
+    PagedChatView chat;                                           // 有界消息、气泡和分页
     uint32_t next_turn_id = 0;                                    // 本页的语音轮次序号
     bool final_transcript_painted = false;                        // 当前轮最终文字是否已经定位
     lv_obj_t* title = nullptr;                                    // 居中的 30 号粗体标题
@@ -272,7 +274,9 @@ static void CreateListeningWave(WorkbuddyScreenPage* page, const EpdStatusBar& b
     page->wave = lv_obj_create(page->root);
     lv_obj_remove_style_all(page->wave);
     lv_obj_set_size(page->wave, kWaveBars * 4 - 2, page->wave_max_height);
-    lv_obj_align(page->wave, LV_ALIGN_TOP_MID, 0, (bar.height - page->wave_max_height) / 2);
+    const bool reading = UiThemeIsReading();
+    lv_obj_align(page->wave, reading ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_MID, reading ? UiSx(15) : 0,
+                 (bar.height - page->wave_max_height) / 2);
     lv_obj_set_flex_flow(page->wave, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(page->wave, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(page->wave, 2, 0);
@@ -698,7 +702,7 @@ static bool QueuePageRepeat(int page_delta) {
     return true;
 }
 
-// 对话正文接管纯翻页，首尾边界不触发返回应用首页。
+// 对话正文接管纯翻页，首尾边界不退出应用。
 static bool OnPageKey(const char* key, bool long_press) {
     auto* page = s_current_page;
     if (!page || page->closed || lv_obj_has_flag(page->content, LV_OBJ_FLAG_HIDDEN) ||
@@ -717,9 +721,6 @@ static bool OnPageKey(const char* key, bool long_press) {
 
 /** @brief 复用通用长按连翻节拍，每秒按方向切换十页。 */
 static bool OnKeyLongPress(const char* key) {
-    if (key && std::strcmp(key, "vk_home") == 0) {
-        return OnKey(key);
-    }
     return VkPageRepeatTryStart(key, QueuePageRepeat);
 }
 
@@ -816,14 +817,6 @@ static void OnContentTouch(lv_event_t* event) {
  */
 static bool ProcessInput(WorkbuddyScreenPage* page) {
     WorkbuddyScreenInputMessage message{};
-    const auto return_to_apps = [page]() {
-        const auto go = [](void*) { ScreenGoHome(); };
-        if (!ScreenLvAsyncUrgent(go) && !ScreenLvAsync(go)) {
-            return false;
-        }
-        Cancel(page);
-        return true;
-    };
     if (s_input_overflow_generation.exchange(0, std::memory_order_acq_rel) == page->input_generation) {
         // 固定上限保证本次消费不会被持续输入占住；溢出时优先结束可能仍在采集的录音。
         for (UBaseType_t count = 0; count < kInputQueueLength; ++count) {
@@ -858,20 +851,19 @@ static bool ProcessInput(WorkbuddyScreenPage* page) {
             continue;
         }
         switch (message.command) {
-            case WorkbuddyScreenInputCommand::Home:
-                if (return_to_apps()) {
-                    return true;
-                }
-                break;
             case WorkbuddyScreenInputCommand::Back:
                 if (scroll_steps != 0) {
                     TurnTextPage(page, scroll_steps);
                     scroll_steps = 0;
                 }
-                if (!TurnTextPage(page, -1) && return_to_apps()) {
-                    return true;
+                if (TurnTextPage(page, -1)) {
+                    break;
                 }
-                break;
+                [[fallthrough]];
+            case WorkbuddyScreenInputCommand::Home:
+                Cancel(page);
+                ScreenNavigateBack();
+                return true;
             case WorkbuddyScreenInputCommand::Previous:
                 --scroll_steps;
                 break;
@@ -1091,7 +1083,12 @@ static void OnTick(WorkbuddyScreenPage* page) {
         if (result.messages.empty()) {
             ScreenShowToast(LangString_WB_NO_MESSAGES);
         } else {
-            ScreenShowToast(page->chat.ReplaceMessages(result.messages) ? LangString_WB_SYNCED
+            std::vector<PagedChatMessage> messages;
+            messages.reserve(result.messages.size());
+            for (const auto& message : result.messages) {
+                messages.push_back({message.mine, message.text});
+            }
+            ScreenShowToast(page->chat.ReplaceMessages(messages) ? LangString_WB_SYNCED
                                                                         : LangString_WB_LAYOUT_FAILED);
         }
     }
@@ -1152,7 +1149,7 @@ static void StyleActionButton(lv_obj_t* button, bool dark) {
 }
 
 /** @brief 创建透明菜单层和确认层，仅弹窗自身绘制背景，底层对话保持原位。 */
-static void CreateMenus(WorkbuddyScreenPage* page, lv_coord_t bar_height) {
+static void CreateMenus(WorkbuddyScreenPage* page, lv_coord_t content_top) {
     auto create_overlay = [page]() {
         auto* overlay = lv_obj_create(page->root);
         lv_obj_remove_style_all(overlay);
@@ -1178,7 +1175,7 @@ static void CreateMenus(WorkbuddyScreenPage* page, lv_coord_t bar_height) {
         std::min<int>(LV_HOR_RES - UiSx(32),
                       std::max<int>(UiSx(140), std::max(sync_size.x, relink_size.x) + 30 + UiSx(9) + 2 * UiSx(5) + 10));
     lv_obj_set_size(list, menu_width, LV_SIZE_CONTENT);
-    lv_obj_align(list, LV_ALIGN_TOP_RIGHT, -UiSx(16), bar_height + UiSy(54));
+    lv_obj_align(list, LV_ALIGN_TOP_RIGHT, -ScreenPageInset(UiSx(16)), content_top);
     lv_obj_set_style_bg_color(list, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(list, 1, 0);
@@ -1302,17 +1299,13 @@ lv_obj_t* WorkBuddyScreen::Create() {
     auto bar = ScreenCreateStatusBar(page->root);
     CreateListeningWave(page, bar);
     lv_obj_set_style_pad_all(page->root, 0, 0);
-    auto* title_group = lv_obj_create(page->root);
-    lv_obj_remove_style_all(title_group);
-    lv_obj_set_size(title_group, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(title_group, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(title_group, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    const auto inset = ScreenPageInset(UiSx(16));
+    const auto top = bar.height + kScreenListContentTop;
+    auto* title_group = ScreenCreateListHeader(page->root, LV_SIZE_CONTENT, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(title_group, 8, 0);
-    lv_obj_align(title_group, LV_ALIGN_TOP_MID, 0, bar.height + UiSy(18));
-    lv_obj_remove_flag(title_group, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_align(title_group, LV_ALIGN_TOP_MID, 0, bar.height);
     page->title = Label(title_group, LangString_WORKBUDDY_TITLE, LV_SIZE_CONTENT);
-    const auto* title_font = UiFont(UiFontRole::TitleEmphasis);
-    lv_obj_set_style_text_font(page->title, title_font ? title_font : UiFont(), 0);
+    lv_obj_set_style_text_font(page->title, ScreenListTitleFont(), 0);
     lv_obj_remove_flag(page->title, LV_OBJ_FLAG_CLICKABLE);
     page->connection_label =
         Label(title_group, ConnectionText(WorkBuddyConnectionState::Unknown), LV_SIZE_CONTENT);
@@ -1323,35 +1316,30 @@ lv_obj_t* WorkBuddyScreen::Create() {
     StyleActionButton(page->menu_button, false);
     lv_obj_set_style_border_width(page->menu_button, 0, 0);
     lv_obj_set_style_bg_color(page->menu_button, UiColorBackground(), LV_STATE_PRESSED);
-    lv_obj_set_pos(page->menu_button, LV_HOR_RES - UiSx(44), bar.height + UiSy(15));
-    lv_obj_set_size(page->menu_button, UiSx(28), UiSy(34));
-    for (int i = 0; i < 3; ++i) {
-        auto* dot = lv_obj_create(page->menu_button);
-        lv_obj_remove_style_all(dot);
-        lv_obj_set_size(dot, 4, 4);
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, UiColorForeground(), 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_align(dot, LV_ALIGN_CENTER, 0, (i - 1) * 9);
-        lv_obj_remove_flag(dot, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    }
+    lv_obj_set_size(page->menu_button, UiSx(28), kScreenListHeaderH);
+    lv_obj_align(page->menu_button, LV_ALIGN_TOP_RIGHT, -inset, bar.height);
+    ScreenAddVerticalMenuDots(page->menu_button);
     lv_obj_add_event_cb(page->menu_button, OnToggleMenu, LV_EVENT_CLICKED, page);
     page->content = lv_obj_create(page->root);
-    lv_obj_set_pos(page->content, UiSx(0), bar.height + UiSy(64));
-    lv_obj_set_size(page->content, LV_HOR_RES, LV_VER_RES - bar.height - UiSy(64));
+    lv_obj_set_pos(page->content, 0, top);
+    lv_obj_set_size(page->content, LV_HOR_RES, LV_VER_RES - top);
     lv_obj_set_style_bg_color(page->content, UiColorBackground(), 0);
     lv_obj_set_style_radius(page->content, 0, 0);
     lv_obj_set_style_border_width(page->content, 0, 0);
-    lv_obj_set_style_pad_all(page->content, kContentPad, 0);
+    lv_obj_set_style_pad_ver(page->content, kContentPad, 0);
+    lv_obj_set_style_pad_hor(page->content, ScreenPageInset(kContentPad), 0);
     lv_obj_set_scrollbar_mode(page->content, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(page->content, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM |
                                                                  LV_OBJ_FLAG_SCROLL_ELASTIC));
     lv_obj_remove_flag(page->content, LV_OBJ_FLAG_CLICKABLE);
-    page->chat.Create(page->content);
+    const char* welcome[] = {LangString_WB_WELCOME_READY, LangString_WB_WELCOME_TASK, LangString_WB_WELCOME_IDEAS};
+    page->chat.Create(page->content, {LangString_WB_ME_PREFIX, LangString_WB_ASSISTANT_PREFIX,
+                                    welcome[esp_random() % 3], LangString_WB_HISTORY_MEMORY,
+                                    LangString_WB_LINK_CHECKING, "A:ic_app_home_workbuddy.spng"});
     ShowIntro(page, LangString_WB_LINK_CHECKING);
     page->qr_panel = lv_obj_create(page->root);
-    lv_obj_set_pos(page->qr_panel, UiSx(16), bar.height + UiSy(64));
-    lv_obj_set_size(page->qr_panel, LV_HOR_RES - UiSx(32), LV_VER_RES - bar.height - UiSy(128));
+    lv_obj_set_pos(page->qr_panel, inset, top);
+    lv_obj_set_size(page->qr_panel, LV_HOR_RES - 2 * inset, LV_VER_RES - top - UiSy(64));
     lv_obj_set_style_bg_color(page->qr_panel, UiColorBackground(), 0);
     lv_obj_set_style_border_width(page->qr_panel, 0, 0);
     lv_obj_set_style_pad_all(page->qr_panel, 0, 0);
@@ -1378,7 +1366,7 @@ lv_obj_t* WorkBuddyScreen::Create() {
     ScreenLayoutTextButton(page->refresh_button, page->refresh_label, UiSy(48));
     lv_obj_add_event_cb(page->refresh_button, OnRefresh, LV_EVENT_CLICKED, page);
     lv_obj_add_flag(page->qr_panel, LV_OBJ_FLAG_HIDDEN);
-    CreateMenus(page, bar.height);
+    CreateMenus(page, top);
     CreateTouchLayer(page);
     lv_obj_add_event_cb(page->root, OnLifecycle, LV_EVENT_SCREEN_UNLOADED, page);
     lv_obj_add_event_cb(page->root, OnLifecycle, LV_EVENT_DELETE, page);

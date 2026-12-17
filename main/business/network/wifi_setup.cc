@@ -18,6 +18,7 @@
 #include <wifi_station.h>
 #include "wifi_setup.h"
 #include "network_settings.h"
+#include "config.h"
 #include "infra/tasks/task_create.h"
 #include "assets/lang_config.h"
 #include "assets/lang_network.h"
@@ -64,8 +65,8 @@ struct WifiSetupSession {
 static std::mutex s_mutex;
 static std::weak_ptr<WifiSetupSession> s_session;
 
-static const char* UnavailableReason() {
-    if (NetworkSettingsCurrentType() != NetworkType::WIFI) {
+static const char* UnavailableReason(bool temporary = false) {
+    if (!temporary && NetworkSettingsCurrentType() != NetworkType::WIFI) {
         return LangString_CLOUD_CELLULAR_NEED_WIFI;
     }
     return WifiStation::GetInstance().IsUserEnabled() ? nullptr : LangString_WIFI_DISABLED_RETRY;
@@ -135,8 +136,8 @@ static bool TearDownDriver(WifiSetupSession& session, bool diagnose = true) {
     return true;
 }
 
-static bool EnsureDriver(WifiSetupSession& session) {
-    if (UnavailableReason() || session.closing.load()) {
+static bool EnsureDriver(WifiSetupSession& session, bool temporary) {
+    if (UnavailableReason(temporary) || session.closing.load()) {
         return false;
     }
     if (session.driver_ready) {
@@ -207,6 +208,15 @@ static bool EnsureDriver(WifiSetupSession& session) {
         TearDownDriver(session);
         return SetupFailure("start", error);
     }
+    #if BOARD_WIFI_MAX_TX_POWER > 0
+    if (temporary) {
+        error = esp_wifi_set_max_tx_power(BOARD_WIFI_MAX_TX_POWER);
+        if (error != ESP_OK) {
+            TearDownDriver(session);
+            return SetupFailure("tx_power", error);
+        }
+    }
+    #endif
     session.driver_ready = true;
     ESP_LOGI(TAG, "operation=driver result=ready");
     return true;
@@ -296,12 +306,23 @@ static void Connect(WifiSetupSession& session, WifiSetupWork& work) {
         return;
     }
     if (bits & kConnected) {
-        SsidManager::GetInstance().AddSsid(result.ssid, work.password);
-        const auto saved = SsidManager::GetInstance().GetSsidList();
-        const bool committed = std::any_of(saved.begin(), saved.end(), [&](const auto& item) {
-            return item.ssid == result.ssid && item.password == work.password;
-        });
-        if (!committed) {
+        if (result.operation == WifiSetupOperation::ConnectTemporary) {
+            wifi_ap_record_t ap{};
+            error = esp_wifi_sta_get_ap_info(&ap);
+            if (error != ESP_OK) {
+                SetupFailure("connect_info", error);
+                return;
+            }
+            result.ok = std::memcmp(ap.ssid, result.ssid.data(), result.ssid.size()) == 0 &&
+                        (result.ssid.size() == sizeof(ap.ssid) || ap.ssid[result.ssid.size()] == 0);
+            if (result.ok) {
+                result.rssi = ap.rssi;
+            } else {
+                SetupFailure("connect_target", ESP_ERR_INVALID_STATE);
+            }
+            return;
+        }
+        if (!SsidManager::GetInstance().AddSsid(result.ssid, work.password)) {
             std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
             return;
         }
@@ -321,16 +342,12 @@ static void Connect(WifiSetupSession& session, WifiSetupWork& work) {
 static void ChangeSavedNetwork(WifiSetupResult& result) {
     auto& manager = SsidManager::GetInstance();
     if (result.operation == WifiSetupOperation::SetDefault) {
-        manager.SetDefaultSsid(result.ssid);
+        result.ok = manager.SetDefaultSsid(result.ssid);
     } else if (result.operation == WifiSetupOperation::Remove) {
-        manager.RemoveSsid(result.ssid);
+        result.ok = manager.RemoveSsid(result.ssid);
     } else {
-        manager.Clear();
+        result.ok = manager.Clear();
     }
-    const auto saved = manager.GetSsidList();
-    result.ok = result.operation == WifiSetupOperation::Clear ? saved.empty()
-                : result.operation == WifiSetupOperation::SetDefault ? !saved.empty() && saved[0].ssid == result.ssid
-                : std::none_of(saved.begin(), saved.end(), [&](const auto& item) { return item.ssid == result.ssid; });
     if (!result.ok) {
         std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
     }
@@ -351,16 +368,17 @@ static void RunSession(void* context) {
                 PowerNeedHold hold(PowerNeed::StandbyInhibit);
                 try {
                     if (!session.closing.load()) {
-                        if (result->operation == WifiSetupOperation::Scan || result->operation == WifiSetupOperation::Connect) {
+                        if (result->operation == WifiSetupOperation::Scan || result->operation == WifiSetupOperation::Connect ||
+                            result->operation == WifiSetupOperation::ConnectTemporary) {
                             result->stage.store(WifiSetupStage::Initializing, std::memory_order_release);
-                            if (EnsureDriver(session)) {
+                            if (EnsureDriver(session, result->operation == WifiSetupOperation::ConnectTemporary)) {
                                 if (result->operation == WifiSetupOperation::Scan) {
                                     Scan(session, *result);
                                 } else {
                                     Connect(session, *work);
                                 }
                             } else {
-                                const char* reason = UnavailableReason();
+                                const char* reason = UnavailableReason(result->operation == WifiSetupOperation::ConnectTemporary);
                                 std::snprintf(result->error, sizeof(result->error), "%s",
                                               reason ? reason : LangString_NETWORK_WIFI_INIT_FAIL);
                             }
@@ -382,10 +400,10 @@ static void RunSession(void* context) {
                 vTaskDelay(pdMS_TO_TICKS(3200));
                 SystemRequestReboot();
             }
-            result->completed.store(true, std::memory_order_release);
             {
                 std::lock_guard<std::mutex> lock(session.mutex);
                 session.busy = false;
+                result->completed.store(true, std::memory_order_release);
             }
         }
         if (session.closing.load()) {
@@ -474,7 +492,8 @@ WifiSetupSessionPtr WifiSetupOpen(bool transfer) try {
 
 WifiSetupRequest WifiSetupSubmit(const WifiSetupSessionPtr& session, WifiSetupOperation operation,
                                 const std::string& ssid, const std::string& password) try {
-    if (!session || operation < WifiSetupOperation::Scan || operation > WifiSetupOperation::Clear ||
+    if (!session || operation < WifiSetupOperation::Scan || operation > WifiSetupOperation::ConnectTemporary ||
+        (session->transfer && operation == WifiSetupOperation::ConnectTemporary) ||
         ssid.size() > 32 || password.size() > 64 || ssid.find('\0') != std::string::npos ||
         password.find('\0') != std::string::npos ||
         (operation != WifiSetupOperation::Scan && operation != WifiSetupOperation::Clear && ssid.empty())) {

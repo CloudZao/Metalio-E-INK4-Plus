@@ -42,6 +42,8 @@ protected:
     std::atomic<bool> recover_busy_{false};
     std::atomic<void (*)(const std::string&)> voice_urc_callback_{nullptr}; // 来电通知，不持有捕获状态
 
+    std::atomic<void (*)(const std::string&)> sms_urc_callback_{nullptr}; // 短信通知随板级生命周期保留
+
     virtual std::string GetBoardJson() override;
 
     void OnNetworkEvent(NetworkEvent event, const std::string& data = "", uint32_t expected_epoch = 0);
@@ -52,6 +54,7 @@ protected:
     void SignalWaitBits(uint32_t bits);
     /** 启动（或重建）模组并等待 Connected；可与 Ensure / 上升沿恢复共用 */
     bool StartOrRestartModem(int timeout_ms, bool resume = true);
+    UartEthModem::Config ModemConfig() const;
     esp_err_t DisableRadioLocked();
     /** P14 上升沿恢复任务入口（需访问 recover_busy_） */
     static void CellularRecoverTask(void* arg);
@@ -105,7 +108,21 @@ public:
     /** @brief 查询当前供电周期的模块控制通道是否已完成初始化，不等待网络请求。 */
     bool IsModemReady();
 
-    /** @brief 关闭时发送 CFUN=0 并停止网络，开启时允许异步重建；成功后持久保存。 */
+    enum class SimSlotMode { Temporary, Reconnect };
+
+    /**
+     * @brief 读取模组实际 SIM 卡槽，失败或取消时返回 -1。
+     * @param deadline_us 单次查询的绝对截止时间，单位为微秒。为 0 时允许最多三次尝试。
+     */
+    int QuerySimSlot(const std::atomic<bool>* cancelled = nullptr, int64_t deadline_us = 0);
+
+    /**
+     * @brief 切换并回读 SIM 卡槽，临时切卡保留产测通道，正式切卡异步重建蜂窝连接。
+     * @return 成功返回空指针，失败返回对应的提示文本。
+     */
+    const char* ApplySimSlot(int slot, SimSlotMode mode, const std::atomic<bool>* cancelled = nullptr);
+
+    /** @brief 保存蜂窝开关。关闭时仅对运行中的模组关闭射频，开启后允许异步重连。 */
     esp_err_t SetUserEnabled(bool enabled);
 
     /** @brief 暂停蜂窝射频与网络，保留用户设置及共享供电。 */
@@ -128,6 +145,14 @@ public:
     /** @brief 发送 AT 命令并收集后续通知，直到完成标记出现、超时或底层失败 */
     esp_err_t SendAtCommandCollectUntil(const std::string& cmd, std::string& response, uint32_t timeout_ms,
                                         const char* done_marker, bool bypass_init_check = false);
+
+    /** @brief 发送需提示符续传载荷的 AT（如短信 CMGS） */
+    esp_err_t SendAtCommandWithPayload(const std::string& cmd, const char* prompt, const uint8_t* payload,
+                                       size_t payload_len, std::string& response, uint32_t timeout_ms,
+                                       const char* done_marker, bool bypass_init_check = false);
+
+    /** @brief 注册短信到达回调，模组重建后继续有效；回调不可阻塞或发送 AT。 */
+    void SetSmsUrcCallback(void (*callback)(const std::string&));
 };
 
 #endif  // NT26_BOARD_H

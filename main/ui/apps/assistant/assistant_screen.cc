@@ -262,11 +262,11 @@ lv_obj_t* AssistantScreen::Create() {
     lv_obj_set_style_text_color(scr, UiColorForeground(), 0);
     Assistant_DisableScroll(scr);
 
-    // 顶栏与其它 App 共用 ScreenCreateStatusBar（25@2），勿用会话 30px 字
     EpdStatusBar status = ScreenCreateStatusBar(scr);
     const lv_coord_t header_h = status.height;
     const lv_coord_t body_h = LV_VER_RES - header_h - kFooterH - kPageIndicatorH;
-    Assistant_State().layout.viewport_w = LV_HOR_RES - kContentPadX * 2;
+    const auto content_inset = ScreenPageInset(kContentPadX);
+    Assistant_State().layout.viewport_w = LV_HOR_RES - content_inset * 2;
     Assistant_State().layout.viewport_h = body_h - kContentPadY * 2;
     if (Assistant_State().layout.viewport_h < Assistant_FontLineHeight(ui_font)) {
         Assistant_State().layout.viewport_h = Assistant_FontLineHeight(ui_font);
@@ -288,7 +288,7 @@ lv_obj_t* AssistantScreen::Create() {
     lv_obj_set_width(content, LV_HOR_RES);
     lv_obj_set_height(content, body_h);
     lv_obj_set_style_radius(content, 0, 0);
-    lv_obj_set_style_pad_hor(content, kContentPadX, 0);
+    lv_obj_set_style_pad_hor(content, content_inset, 0);
     lv_obj_set_style_pad_ver(content, kContentPadY, 0);
     lv_obj_set_style_border_width(content, 0, 0);
     lv_obj_set_style_bg_color(content, UiColorBackground(), 0);
@@ -312,7 +312,9 @@ lv_obj_t* AssistantScreen::Create() {
         Assistant_State().ptt.ptt_wave_max_h = kPttWaveMinBarH;
     }
     lv_obj_t* ptt_wave = Assistant_CreatePttWaveHost(scr, Assistant_State().ptt.ptt_wave_max_h);
-    lv_obj_align(ptt_wave, LV_ALIGN_TOP_MID, 0, (header_h - Assistant_State().ptt.ptt_wave_max_h) / 2);
+    const bool reading = UiThemeIsReading();
+    lv_obj_align(ptt_wave, reading ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_MID, reading ? UiSx(15) : 0,
+                 (header_h - Assistant_State().ptt.ptt_wave_max_h) / 2);
     lv_obj_add_flag(ptt_wave, LV_OBJ_FLAG_HIDDEN);
 
     // 正文透明层只翻页，覆盖欢迎页但不覆盖顶栏或底栏。
@@ -325,9 +327,10 @@ lv_obj_t* AssistantScreen::Create() {
     HapticAttachClick(page_hit);
     lv_obj_add_event_cb(page_hit, OnTouchPageClicked, LV_EVENT_CLICKED, nullptr);
 
+    const auto footer_width = LV_HOR_RES - 2 * ScreenPageInset(kFooterInset);
     auto* bar = lv_obj_create(scr);
     lv_obj_remove_style_all(bar);
-    lv_obj_set_size(bar, LV_HOR_RES - kFooterInset * 2, kFooterH - UiSy(8));
+    lv_obj_set_size(bar, footer_width, kFooterH - UiSy(8));
     lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -UiSy(4));
     lv_obj_set_style_pad_all(bar, 0, 0);
     lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, 0);
@@ -342,7 +345,7 @@ lv_obj_t* AssistantScreen::Create() {
     const lv_coord_t camera_w = baiwen ? kFooterActionW : 0;
     lv_obj_t* touch_ptt_hit = Assistant_CreateTouchPttHitLayer(bar);
     lv_obj_set_pos(touch_ptt_hit, camera_w + UiSx(4), 0);
-    lv_obj_set_size(touch_ptt_hit, LV_HOR_RES - kFooterInset * 2 - camera_w - kFooterActionW - UiSx(8),
+    lv_obj_set_size(touch_ptt_hit, footer_width - camera_w - kFooterActionW - UiSx(8),
                     kFooterH - UiSy(8));
     lv_obj_set_style_text_font(touch_ptt_hit, UiFont(), 0);
     if (baiwen) {

@@ -26,6 +26,7 @@
 #include "wifi_station.h"
 #include <zlib.h>
 #include "ap_transfer.h"
+#include "sd_files.h"
 #include "infra/network/wifi_radio.h"
 #include "ap_request_worker.h"
 #include "assets/lang_config.h"
@@ -35,11 +36,8 @@
 #include "config.h"
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/storage/SdCardManager.hpp"
-#include "infra/storage/sd_data_layout.h"
 #include "infra/storage/sd_paths.h"
 #include "business/reader/book_library.h"
-#include "business/reader/book_session.h"
-#include "business/wallpaper/image_file_write.h"
 #include "sysmgmt/power/policy/power_policy.h"
 
 static constexpr const char* TAG = "ApTransfer";
@@ -50,14 +48,6 @@ static constexpr size_t kFsPathCapacity = kWebPathCapacity + sizeof(SD_MOUNT_POI
 static constexpr size_t kTransferPathCapacity = kFsPathCapacity + 9;                  // 临时文件前后缀
 static constexpr size_t kEncodedPathCapacity = 3 * kWebPathCapacity;                  // URL 编码的最坏长度
 static constexpr const char* kUrl = "http://192.168.4.1/";
-static constexpr int kMaxEntries = 200;
-
-struct ApTransferApEnt {
-    char name[256];
-    uint64_t size;
-    bool dir;
-};
-
 static SemaphoreHandle_t s_mu = nullptr;
 static portMUX_TYPE s_mu_init = portMUX_INITIALIZER_UNLOCKED;
 
@@ -88,7 +78,6 @@ static std::atomic<bool> s_upload_busy{false};
 static std::atomic<bool> s_storage_failed{false};  // I/O 故障持续到重启，防止继续上传到异常卡
 static const char* s_upload_target = nullptr;      // 受上传状态锁保护，借用活动上传会话的目标路径
 static std::atomic<bool> s_standby_hold{false};    // 待机期间拒绝把热点再拉起来
-static std::atomic<bool> s_standby_parked{false};
 
 enum class ApTransferUploadPhase { Idle, Receiving, Saving, Done, Failed, Cancelled };
 
@@ -111,31 +100,31 @@ static std::atomic<bool> s_http_stopping{false};
 static ApRequestWorker s_upload_worker, s_file_worker;
 static StaticSemaphore_t s_file_lock_storage, s_upload_slots_storage, s_clients_lock_storage;
 static SemaphoreHandle_t s_file_lock = nullptr, s_upload_slots = nullptr, s_clients_lock = nullptr;
+static portMUX_TYPE s_file_lock_init = portMUX_INITIALIZER_UNLOCKED;
+
+static void EnsureFileLock() {
+    if (s_file_lock != nullptr) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_file_lock_init);
+    if (s_file_lock == nullptr) {
+        s_file_lock = xSemaphoreCreateRecursiveMutexStatic(&s_file_lock_storage);
+    }
+    taskEXIT_CRITICAL(&s_file_lock_init);
+}
 static int s_clients[ApRequestWorker::kMaxClients]{};  // 由连接登记锁保护，退出时唤醒包括未完成报头的连接
 
-class ApTransferFileOperationGuard {
-public:
-    ApTransferFileOperationGuard() {
-        xSemaphoreTakeRecursive(s_file_lock, portMAX_DELAY);
+ApTransferFileOperationGuard::ApTransferFileOperationGuard() {
+    EnsureFileLock();
+    locked_ = s_file_lock && xSemaphoreTakeRecursive(s_file_lock, portMAX_DELAY) == pdTRUE;
+}
+
+void ApTransferFileOperationGuard::Unlock() {
+    if (locked_) {
+        locked_ = false;
+        xSemaphoreGiveRecursive(s_file_lock);
     }
-
-    ApTransferFileOperationGuard(const ApTransferFileOperationGuard&) = delete;
-    ApTransferFileOperationGuard& operator=(const ApTransferFileOperationGuard&) = delete;
-
-    ~ApTransferFileOperationGuard() {
-        Unlock();
-    }
-
-    void Unlock() {
-        if (locked_) {
-            locked_ = false;
-            xSemaphoreGiveRecursive(s_file_lock);
-        }
-    }
-
-private:
-    bool locked_ = true;  // 可在发送目录快照前提前释放
-};
+}
 
 static esp_err_t OpenClient(httpd_handle_t, int fd) {
     xSemaphoreTake(s_clients_lock, portMAX_DELAY);
@@ -253,14 +242,6 @@ static bool UrlDecode(const char* in, char* out, size_t n) {
     return true;
 }
 
-static bool IsTransferName(const char* name) {
-    return strncasecmp(name, ".cz-", 4) == 0;
-}
-
-static bool SafeName(const char* name) {
-    return SdIsValidFileName(name) && !IsTransferName(name);
-}
-
 static bool WebToFs(const char* web, char* out, size_t n) {
     if (std::snprintf(out, n, "%s", SD_MOUNT_POINT) >= static_cast<int>(n)) {
         return false;
@@ -281,7 +262,7 @@ static bool WebToFs(const char* web, char* out, size_t n) {
             ++p;
         }
         const size_t len = static_cast<size_t>(p - start);
-        if (start[len - 1] == '.' || start[len - 1] == ' ' || (len >= 4 && strncasecmp(start, ".cz-", 4) == 0)) {
+        if (start[len - 1] == '.' || start[len - 1] == ' ' || (len >= 4 && SdFileIsTransferName(start))) {
             return false;
         }
         for (size_t i = 0; i < len; ++i) {
@@ -400,6 +381,13 @@ static bool AffectsUpload(const char* path) {
     return affects;
 }
 
+bool ApTransferPathBusy(const char* fs_path) {
+    if (fs_path == nullptr || s_upload_lock == nullptr) {
+        return false;
+    }
+    return AffectsUpload(fs_path);
+}
+
 static bool RecoverUploads(const char* dir) {
     DIR* dp = opendir(dir);
     if (dp == nullptr) {
@@ -420,7 +408,7 @@ static bool RecoverUploads(const char* dir) {
             }
             break;
         }
-        if (!IsTransferName(entry->d_name)) {
+        if (!SdFileIsTransferName(entry->d_name)) {
             continue;
         }
         char transfer[kTransferPathCapacity], target[kFsPathCapacity];
@@ -447,7 +435,7 @@ static bool RecoverUploads(const char* dir) {
         }
         std::memcpy(original, name, len - suffix);
         original[len - suffix] = '\0';
-        if (!SafeName(original)) {
+        if (!SdFileIsValidName(original)) {
             ok = false;
             break;
         }
@@ -496,15 +484,6 @@ static esp_err_t HandleStorage(httpd_req_t* req) {
     return httpd_resp_sendstr(req, json);
 }
 
-static int CmpEnt(const void* a, const void* b) {
-    const auto* ea = static_cast<const ApTransferApEnt*>(a);
-    const auto* eb = static_cast<const ApTransferApEnt*>(b);
-    if (ea->dir != eb->dir) {
-        return ea->dir ? -1 : 1;
-    }
-    return strcasecmp(ea->name, eb->name);
-}
-
 static esp_err_t HandleFileList(httpd_req_t* req) {
     if (!SdCardManager::GetInstance().IsMounted()) {
         return SendText(req, "503 Service Unavailable", LangString_SETTINGS_STORAGE_USB_HINT_NO_SD);
@@ -521,64 +500,23 @@ static esp_err_t HandleFileList(httpd_req_t* req) {
     if (!RecoverUploads(fs)) {
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_RECOVERY_FAILED);
     }
-    DIR* dir = opendir(fs);
-    if (dir == nullptr) {
-        return SendText(req, "404 Not Found", LangString_TRANSFER_DIRECTORY_MISSING);
-    }
-    auto* ents = static_cast<ApTransferApEnt*>(
-        heap_caps_malloc(sizeof(ApTransferApEnt) * kMaxEntries, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    guard.Unlock();
+    auto* ents = static_cast<SdFileEntry*>(
+        heap_caps_malloc(sizeof(SdFileEntry) * kSdFileListMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (ents == nullptr) {
-        closedir(dir);
         return SendText(req, "500 Internal Server Error", LangString_BOOK_OUT_OF_MEMORY);
     }
     int count = 0;
     bool truncated = false;
-    bool read_failed = false;
-    while (true) {
-        if (s_http_stopping.load()) {
-            read_failed = true;
-            break;
-        }
-        errno = 0;
-        dirent* ent = readdir(dir);
-        if (ent == nullptr) {
-            read_failed = errno != 0;
-            break;
-        }
-        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) {
-            continue;
-        }
-        if (IsTransferName(ent->d_name)) {
-            continue;
-        }
-        if (count >= kMaxEntries) {
-            truncated = true;
-            break;
-        }
-        char child[kFsPathCapacity];
-        if (std::snprintf(child, sizeof(child), "%s/%s", fs, ent->d_name) >= static_cast<int>(sizeof(child))) {
-            truncated = true;
-            continue;
-        }
-        struct stat st;
-        if (stat(child, &st) != 0) {
-            read_failed = true;
-            break;
-        }
-        std::snprintf(ents[count].name, sizeof(ents[count].name), "%s", ent->d_name);
-        ents[count].dir = S_ISDIR(st.st_mode);
-        ents[count].size = ents[count].dir ? 0 : static_cast<uint64_t>(st.st_size);
-        ++count;
+    const SdFileStatus listed = SdFileList(fs, ents, kSdFileListMax, &count, &truncated, &s_http_stopping);
+    if (listed == SdFileStatus::Missing) {
+        std::free(ents);
+        return SendText(req, "404 Not Found", LangString_TRANSFER_DIRECTORY_MISSING);
     }
-    if (closedir(dir) != 0) {
-        read_failed = true;
-    }
-    if (read_failed) {
+    if (listed != SdFileStatus::Ok) {
         std::free(ents);
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_DIRECTORY_FAILED);
     }
-    guard.Unlock();
-    std::qsort(ents, static_cast<size_t>(count), sizeof(ApTransferApEnt), CmpEnt);
 
     httpd_resp_set_type(req, "application/json");
     char head[32];
@@ -605,7 +543,7 @@ static esp_err_t HandleFileList(httpd_req_t* req) {
         esc[o] = '\0';
         char line[1664];
         std::snprintf(line, sizeof(line), "%s{\"name\":\"%s\",\"dir\":%s,\"size\":%llu}", i ? "," : "", esc,
-                      ents[i].dir ? "true" : "false", static_cast<unsigned long long>(ents[i].size));
+                      ents[i].directory ? "true" : "false", static_cast<unsigned long long>(ents[i].size));
         send_err = httpd_resp_sendstr_chunk(req, line);
     }
     if (send_err == ESP_OK) {
@@ -931,7 +869,8 @@ static esp_err_t StartUpload(httpd_req_t* req, ApTransferUploadSession* session,
     const char* name = JsonString(json, "name");
     char dir[kFsPathCapacity];
     const cJSON* size = cJSON_GetObjectItemCaseSensitive(json, "size");
-    if (!SafeName(name) || std::strlen(web) + std::strlen(name) + (std::strcmp(web, "/") ? 1 : 0) >= kWebPathCapacity ||
+    if (!SdFileIsValidName(name) ||
+        std::strlen(web) + std::strlen(name) + (std::strcmp(web, "/") ? 1 : 0) >= kWebPathCapacity ||
         !WebToFs(web, dir, sizeof(dir)) || !cJSON_IsNumber(size) || !(size->valuedouble >= 0) ||
         size->valuedouble > static_cast<double>(static_cast<FSIZE_t>(-1)) || size->valuedouble > 9007199254740991.0) {
         return RejectUpload(req, LangString_TRANSFER_INVALID_FILE);
@@ -1219,106 +1158,23 @@ static esp_err_t HandleMkdir(httpd_req_t* req) {
     char web[kWebPathCapacity];
     char name[kNameCapacity];
     char parent[kFsPathCapacity];
-    char path[kFsPathCapacity];
     if (!ReadForm(req, body, sizeof(body)) || !FormValue(body, "path", web, sizeof(web)) ||
-        !FormValue(body, "name", name, sizeof(name)) || !SafeName(name) || !WebToFs(web, parent, sizeof(parent)) ||
-        std::snprintf(path, sizeof(path), "%s/%s", parent, name) >= static_cast<int>(sizeof(path)) ||
-        std::strlen(path) - std::strlen(SD_MOUNT_POINT) >= kWebPathCapacity) {
+        !FormValue(body, "name", name, sizeof(name)) || !SdFileIsValidName(name) ||
+        !WebToFs(web, parent, sizeof(parent)) ||
+        std::strlen(parent) - std::strlen(SD_MOUNT_POINT) + 1 + std::strlen(name) >= kWebPathCapacity) {
         return SendText(req, "400 Bad Request", LangString_WALLPAPER_PATH_INVALID);
     }
-    ApTransferFileOperationGuard guard;
     if (s_http_stopping.load()) {
         return ESP_FAIL;
     }
-    if (AffectsUpload(path)) {
+    const SdFileStatus created = SdFileMakeDir(parent, name);
+    if (created == SdFileStatus::Busy) {
         return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
     }
-    if (mkdir(path, 0775) != 0) {
+    if (created != SdFileStatus::Ok) {
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_CREATE_FAILED);
     }
     return SendText(req, nullptr, "ok");
-}
-
-static bool DeleteTree(char* path, size_t capacity, bool recursive, uint32_t* deleted) {
-    const size_t root_len = std::strlen(path);
-    while (true) {
-        if (s_http_stopping.load()) {
-            return false;
-        }
-        struct stat st;
-        if (stat(path, &st) != 0) {
-            return false;
-        }
-        if (S_ISDIR(st.st_mode) && recursive) {
-            DIR* dir = opendir(path);
-            if (dir == nullptr) {
-                return false;
-            }
-            bool child = false, valid = true;
-            const size_t len = std::strlen(path);
-            const bool books_directory = std::strcmp(path, SD_PATH_BOOKS) == 0 ||
-                                         std::strncmp(path, SD_PATH_BOOKS "/", sizeof(SD_PATH_BOOKS)) == 0;
-            errno = 0;
-            while (dirent* entry = readdir(dir)) {
-                if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
-                    continue;
-                }
-                const size_t n = std::strlen(entry->d_name);
-                if (len + 1 + n >= capacity) {
-                    valid = false;
-                    break;
-                }
-                const bool book = books_directory && DetectFormatByPath(entry->d_name) != BookFormat::kUnknown;
-                if (!child || book) {
-                    path[len] = '/';
-                    std::memcpy(path + len + 1, entry->d_name, n + 1);
-                    child = true;
-                }
-                if (book) {
-                    break;
-                }
-            }
-            if (!child && errno != 0) {
-                valid = false;
-            }
-            if (closedir(dir) != 0) {
-                valid = false;
-            }
-            if (!valid) {
-                return false;
-            }
-            if (child) {
-                continue;
-            }
-        }
-        if (S_ISDIR(st.st_mode)) {
-            if (rmdir(path)) {
-                return false;
-            }
-        } else if (std::strncmp(path, SD_PATH_BOOKS "/", sizeof(SD_PATH_BOOKS)) == 0 &&
-                   DetectFormatByPath(path) != BookFormat::kUnknown) {
-            if (!BookSession::DeleteFile(path)) {
-                return false;
-            }
-        } else if (std::strncmp(path, SD_PATH_WALLPAPER "/", sizeof(SD_PATH_WALLPAPER)) == 0) {
-            if (!WallpaperDeleteWallpaperFile(path)) {
-                return false;
-            }
-        } else {
-            bool preserved = false;
-            if (!SdDataPreserveOrphanBookSidecar(path, preserved) || (!preserved && unlink(path) != 0)) {
-                return false;
-            }
-        }
-        ++*deleted;
-        if (std::strlen(path) == root_len) {
-            return true;
-        }
-        *std::strrchr(path, '/') = '\0';
-        if ((*deleted % 16) == 0) {
-            vTaskDelay(1);
-        }
-    }
 }
 
 static esp_err_t HandleDelete(httpd_req_t* req) {
@@ -1331,22 +1187,18 @@ static esp_err_t HandleDelete(httpd_req_t* req) {
         LogStorageError(TAG, SdAccessStatus());
         return SendText(req, "503 Service Unavailable", LangString_STORAGE_NOT_READY);
     }
-    ApTransferFileOperationGuard guard;
     if (s_http_stopping.load()) {
         return ESP_FAIL;
     }
-    if (AffectsUpload(path)) {
-        return SendText(req, "409 Conflict", LangString_TRANSFER_DIRECTORY_BUSY);
-    }
     const bool recurse = FormValue(body, "recursive", recursive, sizeof(recursive)) && std::strcmp(recursive, "1") == 0;
     uint32_t deleted = 0;
-    const bool ok = DeleteTree(path, sizeof(path), recurse, &deleted);
-    if (deleted > 0) {
-        InvalidateBookLibraryCache();
+    const SdFileStatus removed = SdFileDelete(path, recurse, &deleted, &s_http_stopping);
+    if (removed == SdFileStatus::Busy) {
+        return SendText(req, "409 Conflict", LangString_TRANSFER_DIRECTORY_BUSY);
     }
     char json[256];
     std::snprintf(json, sizeof(json), "{\"deleted\":%lu,\"error\":\"%s\"}", static_cast<unsigned long>(deleted),
-                  ok ? "" : LangString_TRANSFER_DELETE_PARTIAL);
+                  removed == SdFileStatus::Ok ? "" : LangString_TRANSFER_DELETE_PARTIAL);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     return httpd_resp_sendstr(req, json);
 }
@@ -1356,49 +1208,40 @@ static esp_err_t HandleRename(httpd_req_t* req) {
     char web[kWebPathCapacity];
     char name[kNameCapacity];
     char from[kFsPathCapacity];
-    char to[kFsPathCapacity];
     if (!ReadForm(req, body, sizeof(body)) || !FormValue(body, "path", web, sizeof(web)) ||
-        !FormValue(body, "name", name, sizeof(name)) || !SafeName(name) || !WebToFs(web, from, sizeof(from)) ||
+        !FormValue(body, "name", name, sizeof(name)) || !SdFileIsValidName(name) || !WebToFs(web, from, sizeof(from)) ||
         std::strcmp(from, SD_MOUNT_POINT) == 0) {
         return SendText(req, "400 Bad Request", LangString_WALLPAPER_PATH_INVALID);
     }
-    char parent[kFsPathCapacity];
-    std::snprintf(parent, sizeof(parent), "%s", from);
-    char* slash = std::strrchr(parent, '/');
+    char* slash = std::strrchr(from, '/');
     if (slash == nullptr) {
         return SendText(req, "400 Bad Request", LangString_WALLPAPER_PATH_INVALID);
     }
-    *slash = '\0';
-    if (std::snprintf(to, sizeof(to), "%s/%s", parent, name) >= static_cast<int>(sizeof(to))) {
+    const size_t target_length = static_cast<size_t>(slash - from) + 1 + std::strlen(name);
+    if (target_length >= kFsPathCapacity) {
         return SendText(req, "400 Bad Request", LangString_WALLPAPER_PATH_INVALID);
     }
     ApTransferFileOperationGuard guard;
     if (s_http_stopping.load()) {
         return ESP_FAIL;
     }
-    if (AffectsUpload(from) || AffectsUpload(to)) {
-        return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
-    }
-    if (std::strlen(to) - std::strlen(SD_MOUNT_POINT) >= kWebPathCapacity || !RecoverUploads(parent)) {
+    *slash = '\0';
+    const bool recovered = target_length - std::strlen(SD_MOUNT_POINT) < kWebPathCapacity && RecoverUploads(from);
+    *slash = '/';
+    if (!recovered) {
         return SendText(req, "400 Bad Request", LangString_TRANSFER_PATH_UNAVAILABLE);
     }
-    struct stat st;
-    if (stat(to, &st) == 0) {
+    guard.Unlock();
+    const SdFileStatus renamed = SdFileRename(from, name);
+    if (renamed == SdFileStatus::Busy) {
+        return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
+    }
+    if (renamed == SdFileStatus::Exists) {
         return SendText(req, "409 Conflict", LangString_TRANSFER_EXISTS);
     }
-    if (errno != ENOENT) {
-        return SendText(req, "500 Internal Server Error", LangString_TRANSFER_ITEM_CHECK_FAILED);
-    }
-    if (!BookSession::RelocateLibraryPath(from, to)) {
-        if (errno == EBUSY) {
-            return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
-        }
-        if (errno == EEXIST) {
-            return SendText(req, "409 Conflict", LangString_TRANSFER_EXISTS);
-        }
+    if (renamed != SdFileStatus::Ok) {
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_RENAME_FAILED);
     }
-    InvalidateBookLibraryCache();
     return SendText(req, nullptr, "ok");
 }
 
@@ -1408,7 +1251,6 @@ static esp_err_t HandleMove(httpd_req_t* req) {
     char to_web[kWebPathCapacity];
     char from[kFsPathCapacity];
     char dest_dir[kFsPathCapacity];
-    char dest[kFsPathCapacity];
     if (!ReadForm(req, body, sizeof(body)) || !FormValue(body, "path", web, sizeof(web)) ||
         !FormValue(body, "to", to_web, sizeof(to_web)) || !WebToFs(web, from, sizeof(from)) ||
         !WebToFs(to_web, dest_dir, sizeof(dest_dir)) || std::strcmp(from, SD_MOUNT_POINT) == 0) {
@@ -1420,37 +1262,28 @@ static esp_err_t HandleMove(httpd_req_t* req) {
     }
     const char* base = std::strrchr(from, '/');
     base = base != nullptr ? base + 1 : from;
-    if (!SafeName(base) ||
-        std::snprintf(dest, sizeof(dest), "%s/%s", dest_dir, base) >= static_cast<int>(sizeof(dest))) {
+    const size_t target_length = std::strlen(dest_dir) + 1 + std::strlen(base);
+    if (!SdFileIsValidName(base) || target_length >= kFsPathCapacity) {
         return SendText(req, "400 Bad Request", LangString_WALLPAPER_PATH_INVALID);
     }
     ApTransferFileOperationGuard guard;
     if (s_http_stopping.load()) {
         return ESP_FAIL;
     }
-    if (AffectsUpload(from) || AffectsUpload(dest)) {
-        return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
-    }
-    if (std::strlen(dest) - std::strlen(SD_MOUNT_POINT) >= kWebPathCapacity || !RecoverUploads(dest_dir)) {
+    if (target_length - std::strlen(SD_MOUNT_POINT) >= kWebPathCapacity || !RecoverUploads(dest_dir)) {
         return SendText(req, "400 Bad Request", LangString_TRANSFER_DEST_UNAVAILABLE);
     }
-    struct stat st;
-    if (stat(dest, &st) == 0) {
+    guard.Unlock();
+    const SdFileStatus moved = SdFileMove(from, dest_dir);
+    if (moved == SdFileStatus::Busy) {
+        return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
+    }
+    if (moved == SdFileStatus::Exists) {
         return SendText(req, "409 Conflict", LangString_TRANSFER_DEST_EXISTS);
     }
-    if (errno != ENOENT) {
-        return SendText(req, "500 Internal Server Error", LangString_TRANSFER_ITEM_CHECK_FAILED);
-    }
-    if (!BookSession::RelocateLibraryPath(from, dest)) {
-        if (errno == EBUSY) {
-            return SendText(req, "409 Conflict", LangString_TRANSFER_PATH_BUSY);
-        }
-        if (errno == EEXIST) {
-            return SendText(req, "409 Conflict", LangString_TRANSFER_DEST_EXISTS);
-        }
+    if (moved != SdFileStatus::Ok) {
         return SendText(req, "500 Internal Server Error", LangString_TRANSFER_MOVE_FAILED);
     }
-    InvalidateBookLibraryCache();
     return SendText(req, nullptr, "ok");
 }
 
@@ -1495,9 +1328,7 @@ static bool StartHttp() {
     if (s_upload_lock == nullptr) {
         return false;
     }
-    if (!s_file_lock) {
-        s_file_lock = xSemaphoreCreateRecursiveMutexStatic(&s_file_lock_storage);
-    }
+    EnsureFileLock();
     if (!s_clients_lock) {
         s_clients_lock = xSemaphoreCreateMutexStatic(&s_clients_lock_storage);
     }

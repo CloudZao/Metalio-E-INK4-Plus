@@ -1,6 +1,11 @@
 #pragma GCC optimize("O1")
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <new>
+#include <cJSON.h>
 #include <esp_log.h>
 #include <esp_wifi.h>
 #include <wifi_station.h>
@@ -9,12 +14,17 @@
 #include "assets/lang_screen.h"
 #include "ui/common/runtime/input/input_dispatch.h"
 #include "ui/common/widgets/screen_frontlight.h"
+#include "boards/common/board/board.h"
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/display/frontlight.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/widgets/screen_text.h"
 #include "business/network/network_settings.h"
+#include "infra/network/endpoints/api_endpoints.h"
+#include "infra/network/http/api_http.h"
+#include "sysmgmt/tasks/task_executor.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -67,13 +77,21 @@ struct ScreenFrontlightPanelUi {
     lv_obj_t* refresh_interval = nullptr;  // 当前全刷间隔
     lv_obj_t* theme_icon = nullptr;  // 当前显示模式图标
     lv_obj_t* theme_mode = nullptr;  // 当前白天或黑夜模式
+    lv_obj_t* balance_bar = nullptr;  // 套餐余额进度条
+    lv_obj_t* balance_percent = nullptr;  // 套餐余额百分比
     lv_timer_t* timer = nullptr;                                                // 网络状态刷新
     ScreenFrontlightWifiState wifi_state = ScreenFrontlightWifiState::Unknown;  // 已绘制的网络状态
     int light_state = -1;                                                       // 已绘制的前光开关状态
 };
 
+struct BalanceFetchResult {
+    uint32_t generation;
+    double percent;
+};
+
 static ScreenFrontlightPanelUi s_ui;
 static bool s_light_dirty = false;  // 保存请求失败时保留待保存状态
+static std::atomic<uint32_t> s_balance_generation{0};  // 离开已连接状态或销毁面板时递增，使旧请求失效
 
 static void SaveLight() {
     if (s_light_dirty && Frontlight::GetInstance().SavePreferences()) {
@@ -143,6 +161,80 @@ static bool WifiNetworkSelected() {
     return dual == nullptr || dual->GetNetworkType() == NetworkType::WIFI;
 }
 
+static void ApplyBalanceResult(void* user) {
+    std::unique_ptr<BalanceFetchResult> result(static_cast<BalanceFetchResult*>(user));
+    if (result->generation != s_balance_generation.load()) {
+        return;
+    }
+    const bool below_tenth = result->percent > 0 && result->percent < 0.1;
+    const int tenths = below_tenth ? 1 : static_cast<int>(std::lround(result->percent * 10));
+    lv_bar_set_value(s_ui.balance_bar, tenths, LV_ANIM_OFF);
+    if (below_tenth) {
+        lv_label_set_text(s_ui.balance_percent, "<0.1%");
+    } else if (tenths % 10) {
+        lv_label_set_text_fmt(s_ui.balance_percent, "%d.%d%%", tenths / 10, tenths % 10);
+    } else {
+        lv_label_set_text_fmt(s_ui.balance_percent, "%d%%", tenths / 10);
+    }
+    if (result->percent == 0) {
+        ScreenShowToast(LangString_QUICK_BALANCE_EMPTY);
+    }
+}
+
+static void FetchPlanBalance(uint32_t generation) {
+    auto& board = Board::GetInstance();
+    if (generation != s_balance_generation.load() || !board.IsNetworkReady()) {
+        return;
+    }
+    const auto url = ApiPlanBalanceUrl(ApiDeviceId());
+    if (url.empty()) {
+        ESP_LOGW(TAG, "operation=plan_balance result=url_unavailable");
+        return;
+    }
+    auto* network = board.GetNetwork();
+    auto http = network ? network->CreateHttp(0) : nullptr;
+    if (!http) {
+        ESP_LOGW(TAG, "operation=plan_balance result=http_unavailable");
+        return;
+    }
+    http->SetTimeout(10000);
+    ApiApplyCommonHeaders(http);
+    if (!http->Open("GET", url)) {
+        ESP_LOGW(TAG, "operation=plan_balance stage=open code=%d", http->GetLastError());
+        return;
+    }
+    const int status = http->GetStatusCode();
+    if (status < 200 || status >= 300) {
+        http->Close();
+        ESP_LOGW(TAG, "operation=plan_balance stage=request status=%d", status);
+        return;
+    }
+    const auto body = http->ReadAll();
+    http->Close();
+    if (generation != s_balance_generation.load()) {
+        return;
+    }
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(body.data(), body.size()), cJSON_Delete);
+    const auto* code = cJSON_GetObjectItemCaseSensitive(root.get(), "code");
+    const auto* data = cJSON_GetObjectItemCaseSensitive(root.get(), "data");
+    const auto* remaining = cJSON_GetObjectItemCaseSensitive(data, "remainingPercent");
+    if (!cJSON_IsNumber(code) || code->valuedouble != 0 || !cJSON_IsNumber(remaining) ||
+        !std::isfinite(remaining->valuedouble) || remaining->valuedouble < 0 || remaining->valuedouble > 100) {
+        ESP_LOGW(TAG, "operation=plan_balance stage=parse result=invalid_response status=%d bytes=%u",
+                 status, static_cast<unsigned>(body.size()));
+        return;
+    }
+    auto* result = new (std::nothrow) BalanceFetchResult{generation, remaining->valuedouble};
+    if (!result) {
+        ESP_LOGE(TAG, "operation=plan_balance stage=allocate result=no_memory");
+        return;
+    }
+    if (!ScreenLvAsync(ApplyBalanceResult, result)) {
+        delete result;
+        ESP_LOGW(TAG, "operation=plan_balance stage=dispatch result=failed");
+    }
+}
+
 static void RefreshWifi(lv_timer_t*) {
     if (!s_ui.root) {
         return;
@@ -152,9 +244,9 @@ static void RefreshWifi(lv_timer_t*) {
     const bool enabled = cellular ? NetworkCellularIsEnabled() : wifi->IsUserEnabled();
     const auto switch_state = cellular ? NetworkCellularGetSwitchState() : NetworkWifiGetSwitchState();
     ScreenFrontlightWifiState state = ScreenFrontlightWifiState::Off;
-    if (switch_state == NetworkWifiSwitchState::kSwitching) {
+    if (NetworkSwitchBusy(switch_state)) {
         state = ScreenFrontlightWifiState::Switching;
-    } else if (switch_state == NetworkWifiSwitchState::kFailed) {
+    } else if (switch_state == NetworkSwitchState::kFailed) {
         state = ScreenFrontlightWifiState::Failed;
     } else if (enabled) {
         if (cellular) {
@@ -168,10 +260,9 @@ static void RefreshWifi(lv_timer_t*) {
             }
         } else {
             wifi_mode_t mode = WIFI_MODE_NULL;
-            wifi_ap_record_t ap_info{};
             if (esp_wifi_get_mode(&mode) == ESP_OK && (mode & WIFI_MODE_AP) != 0) {
                 state = ScreenFrontlightWifiState::AccessPoint;
-            } else if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+            } else if (wifi->IsConnected()) {
                 state = ScreenFrontlightWifiState::Connected;
             } else {
                 state = wifi->IsLinkInProgress() ? ScreenFrontlightWifiState::Connecting
@@ -182,6 +273,16 @@ static void RefreshWifi(lv_timer_t*) {
     // 网络状态不变时不改对象，避免周期性触发墨水屏刷新。
     if (state == s_ui.wifi_state) {
         return;
+    }
+    if (state == ScreenFrontlightWifiState::Connected) {
+        const auto generation = s_balance_generation.load();
+        if (!TaskExecutor::Schedule([generation] { FetchPlanBalance(generation); }, TaskDomain::NetworkIo)) {
+            ESP_LOGW(TAG, "operation=plan_balance result=schedule_failed");
+        }
+    } else if (s_ui.wifi_state == ScreenFrontlightWifiState::Connected) {
+        ++s_balance_generation;
+        lv_bar_set_value(s_ui.balance_bar, 0, LV_ANIM_OFF);
+        lv_label_set_text(s_ui.balance_percent, "--%");
     }
     s_ui.wifi_state = state;
     const char* status[] = {LangString_QUICK_SWITCHING,   LangString_QUICK_FAILED,    LangString_QUICK_DISABLED,
@@ -199,17 +300,13 @@ static void RefreshWifi(lv_timer_t*) {
     }
     lv_obj_set_style_image_recolor(s_ui.wifi_paw, foreground, 0);
     lv_obj_set_style_image_recolor_opa(s_ui.wifi_paw, LV_OPA_COVER, 0);
-    if (switch_state == NetworkWifiSwitchState::kSwitching) {
-        lv_obj_add_state(s_ui.wifi, LV_STATE_DISABLED);
-    } else {
-        lv_obj_remove_state(s_ui.wifi, LV_STATE_DISABLED);
-    }
+    lv_obj_set_state(s_ui.wifi, LV_STATE_DISABLED, !cellular && NetworkSwitchBusy(switch_state));
 }
 
 static void ToggleWifi(lv_event_t*) {
     if (WifiNetworkSelected()) {
         NetworkWifiToggle();
-    } else {
+    } else if (!ScreenShowCellularBusy()) {
         NetworkCellularToggle();
     }
     RefreshWifi(nullptr);
@@ -459,6 +556,7 @@ void ScreenFrontlightShow() {
                 display->BindStatusBar(status.status_label, status.notification_label, status.network_label,
                                        status.battery_label, status.battery_pct_label, status.mute_label);
             }
+            ++s_balance_generation;
             s_ui = {};
         },
         LV_EVENT_DELETE, nullptr);
@@ -482,13 +580,15 @@ void ScreenFrontlightShow() {
     const int margin = width * 40 / kDesignWidth;
     const int inset = std::max(6, width * 12 / kDesignWidth);
     const int available = LV_VER_RES - panel_y - 2 * margin;
+    const int balance_h = std::max(status_font->line_height + UiSy(8), UiSy(28));
     const int minimum_h = 3 * status_font->line_height + 2 * inset + 4;
-    const int maximum_h = BOARD_HAS_FRONTLIGHT ? (available - 2 * inset) / 3 : (available - inset) / 2;
-    const int wifi_h = std::min(std::max<int>(width * 107 / kDesignWidth, minimum_h), maximum_h);
+    const int maximum_h =
+        BOARD_HAS_FRONTLIGHT ? (available - 3 * inset - balance_h) / 3 : (available - 2 * inset - balance_h) / 2;
+    const int wifi_h = std::min(std::max<int>(width * 107 / kDesignWidth, minimum_h), std::max(minimum_h, maximum_h));
     const int slider_h = std::min(std::max(width * 249 / kDesignWidth, 2 * wifi_h + inset),
-                                  available - inset - wifi_h);
+                                  available - 2 * inset - wifi_h - balance_h);
     const int content_h = BOARD_HAS_FRONTLIGHT ? slider_h : wifi_h;
-    const int height = content_h + inset + wifi_h + 2 * margin;
+    const int height = content_h + inset + wifi_h + inset + balance_h + 2 * margin;
     const int radius = width * 28 / kDesignWidth;
     auto* clip = Box(root, 0, panel_y, width, height);
     // 将顶部圆角移出矩形裁剪区，保留底部圆角和连续的两侧边框。
@@ -564,6 +664,43 @@ void ScreenFrontlightShow() {
     s_ui.refresh_interval = ScreenSetting(panel, interval_x, choice_y, compact_w, wifi_h, 1);
     s_ui.theme_mode = ScreenSetting(panel, interval_x + compact_w + inset, choice_y,
                                     choice_w - compact_w - inset, wifi_h, 2);
+    const int balance_y = choice_y + wifi_h + inset;
+    const int balance_left = switch_x;
+    const int balance_right = width - switch_x;
+    const int balance_gap = UiSx(8);
+    const int title_w = ScreenMeasureTextWidth(UiFont(), LangString_QUICK_BALANCE);
+    const int percent_w = std::max(ScreenMeasureTextWidth(status_font, "99.9%"),
+                                   ScreenMeasureTextWidth(status_font, "<0.1%"));
+    auto* balance_title = Label(panel, LangString_QUICK_BALANCE);
+    lv_obj_set_pos(balance_title, balance_left, balance_y + (balance_h - UiFont()->line_height) / 2);
+    s_ui.balance_percent = Label(panel, "--%");
+    lv_obj_set_style_text_font(s_ui.balance_percent, status_font, 0);
+    lv_obj_set_size(s_ui.balance_percent, percent_w, status_font->line_height);
+    lv_obj_set_style_text_align(s_ui.balance_percent, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(s_ui.balance_percent, balance_right - percent_w,
+                   balance_y + (balance_h - status_font->line_height) / 2);
+    const int bar_h = std::clamp<int>(balance_h * 2 / 3, UiSy(12), UiSy(20));
+    const int bar_x = balance_left + title_w + balance_gap;
+    const int bar_w = std::max<int>(UiSx(40), balance_right - percent_w - balance_gap - bar_x);
+    s_ui.balance_bar = lv_bar_create(panel);
+    lv_obj_remove_style_all(s_ui.balance_bar);
+    lv_obj_set_pos(s_ui.balance_bar, bar_x, balance_y + (balance_h - bar_h) / 2);
+    lv_obj_set_size(s_ui.balance_bar, bar_w, bar_h);
+    lv_bar_set_range(s_ui.balance_bar, 0, 1000);
+    lv_bar_set_value(s_ui.balance_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_radius(s_ui.balance_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_ui.balance_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_color_t track = UiColorBackground();
+    if constexpr (BOARD_DISPLAY_GRAY_LEVELS > 2) {
+        track = UiThemeIsDark() ? lv_color_hex(0x555555) : lv_color_hex(0xC8C8C8);
+    }
+    lv_obj_set_style_bg_color(s_ui.balance_bar, track, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_ui.balance_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_ui.balance_bar, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_ui.balance_bar, UiColorForeground(), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ui.balance_bar, UiColorForeground(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_ui.balance_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_clear_flag(s_ui.balance_bar, LV_OBJ_FLAG_CLICKABLE);
     RefreshScreenControls();
     RefreshWifi(nullptr);
     s_ui.timer = lv_timer_create(RefreshWifi, 1000, nullptr);

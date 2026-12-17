@@ -37,6 +37,7 @@
 #include "ui/apps/book/reader/book_reader_overlay.h"
 #include "business/reader/book_reader_prefs.h"
 #include "ui/apps/book/reader/book_toc_footer.h"
+#include "ui/apps/book/settings/book_audiobook_ctrl.h"
 #include "ui/apps/book/settings/book_font_multi.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
 #include "ui/apps/settings/settings_common.h"
@@ -60,6 +61,7 @@ static void FinishReaderFirstPaintGate() {
     if (st.reader.read_scr != nullptr && lv_obj_is_valid(st.reader.read_scr)) {
         lv_obj_invalidate(st.reader.read_scr);
     }
+    BookAudiobookMaybeResume();
 }
 
 void OnReaderUnderlineDraw(lv_event_t* e) {
@@ -188,7 +190,7 @@ lv_obj_t* CreateReaderScreen(const BookInfo& info) {
     lv_obj_set_style_text_color(scr, UiColorForeground(), 0);
     Book_DisableScroll(scr);
 
-    EpdStatusBar status = ScreenCreateStatusBar(scr);
+    EpdStatusBar status = ScreenCreateStatusBar(scr, false); // 正文菜单在时钟位置显示居中标题
     st.reader.status_bar = status.bar;
     st.reader.status_overlay = status.overlay;
     st.reader.status_h = status.height;
@@ -369,9 +371,6 @@ void RenderReaderPage() {
         }
     } auto_turn_reset;
 
-    if (ConsumeReaderAutoTurnRequest()) {
-        RequestReaderNavigation(BookSession::NavigationKind::kDelta, 1);
-    }
     auto& st = Book_State();
     if (st.reader.content == nullptr || !st.reader.session) {
         s_reader_first_paint = false;
@@ -440,7 +439,7 @@ void RenderReaderPage() {
     CancelPageImageLoad();
     const Page* page = st.reader.session->CurrentPageData();
     const bool reuse_raster =
-        page && !page_images && BookReaderPrefsBackground() == 0 && PageIsTextOnly(*page) &&
+        page && !page_images && prepared->background_mode == 0 && PageIsTextOnly(*page) &&
         st.reader.text_raster_image && lv_obj_is_valid(st.reader.text_raster_image) &&
         lv_obj_get_child_count(st.reader.content) == 1 &&
         lv_obj_get_child_count(lv_obj_get_parent(lv_obj_get_parent(st.reader.text_raster_image))) == 1;
@@ -471,7 +470,7 @@ void RenderReaderPage() {
         }
         EpdRequestPageTurn(prepared->direction, viewport);
     }
-    const int background = page_images ? 0 : BookReaderPrefsBackground();
+    const int background = prepared->background_mode;
     auto content_role = BookReaderPrefsAntialias() ? EpdContentRole::UiAntialias : EpdContentRole::UiMonochrome;
     if (page_images) {
         content_role = EpdContentRole::Monochrome;
@@ -534,7 +533,7 @@ void RenderReaderPage() {
         if (st.reader.session->TryCopyCachedPageImage(item.image_href, item.image_w, img_h, cached) &&
             !cached.empty()) {
             auto* heap_img = new RasterImage(std::move(cached));
-            AttachPageImageToSlot(slot, heap_img, true);
+            AttachPageImageToSlot(slot, heap_img, EpdContentRole::Illustration);
         } else {
             lv_obj_t* label = lv_label_create(slot);
             lv_label_set_text(label, LangString_BOOK_LOADING);
@@ -550,7 +549,7 @@ void RenderReaderPage() {
         }
     };
 
-    // 正文统一预渲为 L8，插图按同一布局坐标异步填充。
+    // 正文位图和异步插图共用布局坐标。
     if (!page_images && book_font != nullptr && content_h > 40 && max_w > 40 && !prepared->raster.empty()) {
         const lv_coord_t col_w = prepared->column_width;
         const lv_coord_t col_x = content_area.x1 + (max_w - col_w) / 2;
@@ -582,9 +581,9 @@ void RenderReaderPage() {
         if (reuse_raster) {
             heap_img->BindDsc();
             lv_image_set_src(st.reader.text_raster_image, &heap_img->dsc);
-            lv_obj_invalidate(st.reader.text_raster_image);
+            EpdSetContentRole(st.reader.text_raster_image, content_role);
         } else {
-            AttachPageImageToSlot(slot, heap_img, false);
+            AttachPageImageToSlot(slot, heap_img, content_role);
             st.reader.text_raster_image = lv_obj_get_child(slot, 0);
             lv_obj_add_event_cb(
                 st.reader.text_raster_image,
@@ -596,7 +595,6 @@ void RenderReaderPage() {
                 },
                 LV_EVENT_DELETE, nullptr);
         }
-        EpdSetContentRole(st.reader.text_raster_image, content_role);
 
         size_t image_index = 0;
         for (const auto& item : page->items) {

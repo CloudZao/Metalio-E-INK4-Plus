@@ -22,6 +22,7 @@ static bool s_cellular = false; // 当前页面展示蜂窝信号
 static UiPageLifecycle s_page;
 static std::shared_ptr<const NetworkSignalResult> s_request;
 static uint32_t s_last_sample_ms = 0;
+static int s_sample_slot = -1;
 
 static void InvalidateSignalSession() {
     s_page.Unbind();
@@ -33,12 +34,22 @@ static void InvalidateSignalSession() {
 }
 
 static void PollNetworkSignal() {
-    if (s_cellular && !NetworkCellularIsEnabled()) {
+    const bool disabled = s_cellular && !NetworkCellularIsEnabled();
+    const int slot = s_cellular ? NetworkSettingsSimSlot() : -1;
+    if (disabled || slot != s_sample_slot) {
+        s_sample_slot = slot;
         s_request.reset();
         if (std::strcmp(lv_label_get_text(s_signal_value), "--") != 0) {
             lv_label_set_text(s_signal_value, "--");
         }
-        return;
+        const char* unknown = LangString_SETTINGS_TEST_SIGNAL_ICCID_UNKNOWN;
+        if (s_iccid_value && std::strcmp(lv_label_get_text(s_iccid_value), unknown) != 0) {
+            lv_label_set_text(s_iccid_value, unknown);
+        }
+        if (disabled) {
+            return;
+        }
+        s_last_sample_ms = lv_tick_get() - kSignalPollMs;
     }
     if (s_request && s_request->completed.load(std::memory_order_acquire)) {
         auto result = std::move(s_request);

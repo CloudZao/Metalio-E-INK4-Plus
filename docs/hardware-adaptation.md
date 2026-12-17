@@ -14,20 +14,41 @@ Available build profiles, with Global variants sharing their hardware directory:
 
 - `470`, `470-global`: `metalio-e-ink4-plus`, ESP32-S31, EPDiy.
 - `397`, `397-global`: `metalio-e-ink-4`, ESP32-S3, SSD1677.
+- `397-lite` and `397-lite-global` use `metalio-e-ink4-lite` with ESP32-S3, SSD1677 and the Bluetooth chip.
+
+Lite maintains its own [SDK defaults](../main/boards/metalio-e-ink4-lite/sdkconfig.defaults). See the [Lite configuration](../main/boards/metalio-e-ink4-lite/config.h) for wiring. Lite probes the Bluetooth chip before configuring audio. GPIO initialization continues even if audio is unavailable. The Bluetooth chip controls peripheral power, the amplifier and touch reset over the shared UART. Interrupt-capable V3 firmware triggers sampling on a volume key falling edge. Periodic sampling detects release. With volume wake enabled, a timer wakes the device to sample keys during light sleep. This increases standby power and can miss short presses between samples. Lite has no camera, fuel gauge or programmable charger.
 
 Each board retains its existing hardware identity. Different wiring must not impersonate another board. Release and flash the matching profile.
 
 Firmware recovery from allocation failures requires SDK C++ exception support. Shared defaults enable `CONFIG_COMPILER_CXX_EXCEPTIONS`. The emergency exception pool must also retain the shared default minimum. Existing build directories must update both options in their selected `sdkconfig`; adding compiler flags to `main` alone does not configure the SDK. Account for exception code and memory overhead in each board's partition and RAM budgets.
 
-Both board profiles use CMake interprocedural optimization for their own `main` component and the corresponding final link. SDK and third-party libraries retain independent compilation; exception unwind information remains enabled. `main/ui/common/drawing/font/freetype_modules.h` registers the TrueType/OpenType drivers accepted by reading and conversion, retaining CFF, hinting and renderers. FreeType includes this list multiple times, so it has no header guard. These build policies do not change the application API version or persisted formats. Toolchain upgrades still require checking wrapped entry points, font output and device behavior.
+Both board profiles use CMake interprocedural optimization for their own `main` component, FreeType, LVGL, PNG and the corresponding final link. LVGL memory allocation and asynchronous call entry points and the PNG structure creation entry point retain independent compilation so linker wrapping remains effective. Other SDK and third-party libraries retain their existing compilation policies; exception unwind information remains enabled. `main/ui/common/drawing/font/freetype_modules.h` registers the TrueType/OpenType drivers accepted by reading and conversion, retaining CFF, hinting and renderers. FreeType includes this list multiple times, so it has no header guard. These build policies do not change the application API version or persisted formats. Toolchain upgrades still require checking wrapped entry points, font output and device behavior.
+
+## 470 display power detection
+
+The 470 identifies TPS65185 or SY7636A during the first panel power-up and retains the selection in RAM. It wakes each candidate through its board control line before probing; bus errors leave the model unknown for a complete power-cycle retry. PMIC failure retains the bounded retry and restart policy. The 397 uses its separate SSD1677 backend.
+
+Board `config.h` owns the control wiring and wake delay. The panel adapter coordinates GPIO, power-good admission, shutdown and sleep; `epdiy/tps65185/` and `epdiy/sy7636a/` own chip register access. SY7636A uses manual VCOM control, restores configuration after EN has been low, and waits for rail discharge before entering sleep. Its VCOM high bit and LDO writes preserve reserved bits. Detection is reported once by the `EpdPanel` log tag; register and power failures retain their stage or fault code.
+
+Panel scan timing, waveforms, VCOM calibration storage and battery handling retain their existing behavior. Validate both 470 PMIC variants on hardware for cold boot, repeated refresh, calibration, standby/wake, shutdown and power-on failure recovery. Check actual rail voltages and VCOM timing against the fitted panel before accepting a new hardware revision.
+
+## Battery gauge detection
+
+Both boards enable `BOARD_BATTERY_USE_CHIP_SOC` by default. BQ27220 uses chip SOC with the board’s `BOARD_BATTERY_DESIGN_CAPACITY_MAH`. CX2271, disabled chip SOC and BQ27220 configuration failures use voltage estimation when samples are available. The 470 probes BQ27220 first and enables CX2271 detection through `BOARD_CX2271_SENSE_MILLIOHM` in its board configuration. CX2271 identity and state are checked before the four-step activation sequence specified in V0.0.11; a bus error does not select another model. Active or manufacturer-confirmed Sleep states permit sampling, with voltage validation retained. The 397 retains BQ27220 without the CX2271 branch. Failed initialization is retried at most once every ten seconds. Sampling and initialization share a mutex; UI snapshots remain nonblocking.
+
+CX2271 SOC and battery-profile programming are not used. Verify voltage, signed battery current, charge/discharge indication, full-display hysteresis, low-battery shutdown and standby recovery on each fitted gauge. See [battery and charging policy](battery-soc-and-charge.md) for the shared display policy.
 
 ## Network hardware detection and switches
 
 Network hardware capability is stored in NVS `network/hardware`: `-1` means undetected (the default), `0` means Wi-Fi, and `1` means cellular plus Wi-Fi. After board power and reset are ready, only `-1` triggers an AT response check through the existing UART modem driver, without SIM checks or network registration. A completed check with no response saves `0`; a responsive modem saves `1`. Resource and driver errors leave the flag unknown. The selected network remains separate in `network/type`; Wi-Fi devices cannot select cellular. Global products remain Wi-Fi only.
 
-The cellular user switch is stored in `network/cell_enabled`. Switching it from on to off at runtime first stops network workers, then uses a control-only AT session to send `CFUN=0`, retaining the shared supply. Network requests, diagnostics and SIM switching respect the disabled state. At boot and after power restoration, a disabled switch skips cellular initialization without creating an extra AT session to turn it off again; enabling uses the existing asynchronous recovery path. The 397 uses UART1 for cellular and UART2 for Bluetooth; the 470 uses UART2 for cellular.
+The cellular user switch is stored in `network/cell_enabled`. Turning off 4G stops network workers and sends `CFUN=0` over a control-only AT session while keeping the shared supply on. If the power policy has already paused cellular service, only the switch preference is saved. Network requests, diagnostics and SIM switching respect the disabled state. At boot and after power restoration, a disabled switch skips cellular initialization without creating an extra AT session to turn it off again; enabling uses the existing asynchronous recovery path. The 397 uses UART1 for cellular and UART2 for Bluetooth; the 470 uses UART2 for cellular.
 
 The cellular entry is on the Settings home page, below Bluetooth and above the page turner. Its page reuses the switch, SIM selector and network information widgets. The Wi-Fi page manages Wi-Fi without a separate connection-mode entry. Enabling an inactive network opens the shared centered confirmation dialog. Canceling submits no operation; confirming saves the target and enabled preference, then uses the existing board reboot flow to switch. Cellular information never displays Wi-Fi signal data.
+
+Cellular settings show the saved SIM slot and query the active slot only when the modem is ready. The query has a three-second limit. A timeout leaves the saved selection in place. During a query, SIM switch or 4G toggle, tapping the switch or either slot only shows progress. Tap again once the operation finishes. SIM queries and signal sampling leave the idle timer unchanged.
+
+Switching SIMs in 4G mode briefly interrupts connectivity. The firmware verifies the active slot before saving it, then reconnects in the background and refreshes the ICCID without rebooting the device. Slot confirmation does not guarantee connectivity. The SIM must be usable and register with the network.
 
 Automatic SIM-slot queries wait for modem control initialization, then make at most three attempts within a 30-second query budget, with 500 ms between failed attempts. Waiting for initialization or control-channel ownership does not consume an attempt. A failure toast appears only when the time or attempt budget is exhausted. Disabling cellular stops the query and preserves the cached slot.
 
@@ -88,10 +109,10 @@ main/
    └─ common/
       ├─ board/, bus/i2c/, bluetooth/
       ├─ audio/                       # audio_codec.*, bluetooth/, other existing codecs
-      ├─ display/ssd1677/, epdiy/      # epdiy includes panel/, tps65185/, waveforms/
+      ├─ display/ssd1677/, epdiy/      # epdiy includes panel/, tps65185/, sy7636a/, waveforms/
       ├─ input/buttons/, touch/
       ├─ camera/uvc/, dvp/
-      ├─ power/bq27220/, cx25601n/, topology/, s31_sleep/
+      ├─ power/battery_gauge/, cx25601n/, topology/, s31_sleep/
       ├─ rtc/pcf8563/, sensor/sc7a20h/
       ├─ io/pca9555/, tca95xx/
       ├─ haptics/vibration.*
@@ -223,7 +244,7 @@ Layouts use actual parent content dimensions, measured text and native font line
 
 Ordinary UI text uses the existing on-device Flash font specifications, without LVGL built-in text fallbacks. The native LVGL monochrome theme binds the same system font for controls without an explicit font. App packages keep the current font when requesting unsupported UI sizes; math-only specifications are excluded from ordinary text. The default UI font is required. Math glyphs, icons and clock assets remain separate resources; user-selected SD reading fonts and matching-size glyph extensions retain their own lifecycle.
 
-Settings → Theme does not currently expose a light/dark switch. The semantic foreground, background and surface colors and mode support in `ui_theme.*` remain available for future integration. Plain reading text and built-in reading backgrounds follow the mode. Photos, covers, wallpapers, custom reading backgrounds, QR codes and display diagnostic patterns retain their original colors. Preferences are saved by an internal-RAM-stack task, without another full-screen inversion buffer.
+Settings → Theme and quick controls share the same day/night mode. `ui_theme.*` supplies foreground, background and surface colors. Plain reading text and built-in reading backgrounds follow the mode. Photos, covers, wallpapers, custom reading backgrounds, QR codes and display diagnostic patterns retain their original colors. Preferences are saved by an internal-RAM-stack task, without another full-screen inversion buffer.
 
 `ui/common/widgets/ui_qrcode.*` creates the shared frame, black-and-white colors and quiet zone. Network setup, file transfer and account linking use the same LVGL QR widget; pages allocate the available size without defining their own symbol-to-frame ratio.
 
@@ -304,6 +325,8 @@ python tools/firmware/build_board.py 470
 python tools/firmware/build_board.py 397
 python tools/firmware/build_board.py 470-global
 python tools/firmware/build_board.py 397-global
+python tools/firmware/build_board.py 397-lite
+python tools/firmware/build_board.py 397-lite-global
 ```
 
 Configuration, cache and firmware live in `build/<profile>/`, leaving the root `sdkconfig` unchanged. Use `python tools/firmware/build_board.py 397 menuconfig` for configuration and `python tools/firmware/build_board.py 397 reconfigure` to reconfigure. A build directory belongs to one profile; use another directory when changing chip or product variant.

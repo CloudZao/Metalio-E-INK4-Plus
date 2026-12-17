@@ -95,7 +95,7 @@ Web 勾选「整页转图片」，或 CLI：
 | 方法 | CLI | 适用 |
 |------|-----|------|
 | Otsu | `--binarize otsu` | 漫画线稿、多数彩插（默认） |
-| Bayer | `--binarize bayer` | **与设备原生 EPUB 同款**（4×4 有序抖动） |
+| Bayer | `--binarize bayer` | 4×4 有序抖动 |
 | 抖动 | `--binarize dither` | 照片、水彩、渐变（Floyd–Steinberg） |
 | Sauvola | `--binarize sauvola` | 底色不匀的扫描件 |
 | 固定阈值 | `--binarize fixed --threshold 128` | 手动微调 |
@@ -111,7 +111,7 @@ Web 勾选「整页转图片」，或 CLI：
 ```
 
 - 插图/封面以 **JPEG** 写入（非 A2I1），体积较大，仍受 chunk / 封面预算约束
-- **设备阅读**时按原生 EPUB 同款路径：`DecodeImageToL8` → RGB 加权灰度 + Bayer 4×4 抖动
+- 设备将 JPEG 解码为 L8 灰度。470 以灰阶显示封面，397 使用抖点显示。若原书封面有灰度细节，转换时选择「保留彩色」可避免二值化造成的细节损失。
 - 与 `--binarize` 互斥；需要转换侧控制二值化效果时请用默认 A2I1 流程
 
 ## CLI

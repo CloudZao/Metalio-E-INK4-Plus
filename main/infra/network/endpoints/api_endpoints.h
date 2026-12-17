@@ -7,6 +7,7 @@ inline const char* const kApiDefaultAppStoreUrl = cloudzao_app_store_url;
 inline const char* const kApiHost = cloudzao_host;
 inline const char* const kApiDefaultOtaUrl = cloudzao_ota_url;
 inline const char* const kApiBookToolsUrl = cloudzao_book_tools_url;
+inline const char* const kApiFontPackDownloadUrl = cloudzao_font_pack_download_url;
 
 inline const char* const kApiAsrTranscribe = cloudzao_path_asr_transcribe;
 inline const char* const kApiChecklistItemsAll = cloudzao_path_checklist_items_all;
@@ -14,6 +15,9 @@ inline const char* const kApiChecklistItemPrefix = cloudzao_path_checklist_item_
 inline const char* const kApiChecklistItemCompleteSuffix = cloudzao_path_checklist_item_complete_suffix;
 inline const char* const kApiWeatherLatest = cloudzao_path_weather_latest;
 inline const char* const kApiDeviceSettingsTts = cloudzao_path_device_settings_tts;
+inline const char* const kApiAudiobookPreviewUrl = cloudzao_audiobook_preview_url;
+inline const char* const kApiAudiobookVoicesUrl = cloudzao_audiobook_voices_url;
+inline const char* const kApiAudiobookWsUrl = cloudzao_audiobook_ws_url;
 inline const char* const kApiPushResourcesNext = cloudzao_path_push_resources_next;
 inline const char* const kApiPushResources = cloudzao_path_push_resources;
 inline const char* const kApiVisionUpload = cloudzao_path_vision_upload;
@@ -58,7 +62,6 @@ inline std::string ApiChecklistItemUrl(const char* item_id) {
     return base + item_id;
 }
 
-// POST /items/{id}/complete
 inline std::string ApiChecklistItemCompleteUrl(const char* item_id) {
     std::string base = ApiChecklistItemUrl(item_id);
     if (base.empty() || kApiChecklistItemCompleteSuffix[0] == '\0') {
@@ -88,6 +91,14 @@ inline std::string ApiVisionUploadUrl() {
         return {};
     }
     return std::string(cloudzao_vision_upload_host) + kApiVisionUpload;
+}
+
+/** @brief 设备套餐余额：GET …/plan/balance?deviceId=<mac> */
+inline std::string ApiPlanBalanceUrl(const std::string& device_id) {
+    if (!cloudzao_plan_balance_url[0] || device_id.empty()) {
+        return {};
+    }
+    return std::string(cloudzao_plan_balance_url) + "?deviceId=" + device_id;
 }
 
 inline const char* const kApiWorkBuddyAuthorization = cloudzao_path_workbuddy_authorization;

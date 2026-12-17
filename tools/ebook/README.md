@@ -61,7 +61,7 @@ Use the web keep-color option or:
 .venv/bin/python convert_ebook.py '<book.epub>' -o '<out.ebook>' --keep-color
 ```
 
-Color uses JPEG rather than A2I1 and remains subject to chunk/cover limits. Device rendering converts to L8 grayscale and Bayer dithering like native EPUB images. `--keep-color` and `--binarize` are mutually exclusive.
+Color uses JPEG rather than A2I1 and remains subject to chunk/cover limits. The device decodes JPEG images to L8 grayscale. The 470 displays covers in grayscale and the 397 uses dithering. Choose `--keep-color` to preserve tonal detail in the source cover during conversion. `--keep-color` and `--binarize` are mutually exclusive.
 
 ## CLI and device reading
 

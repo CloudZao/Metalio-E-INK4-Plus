@@ -1,7 +1,7 @@
 /**
  * @file epd_board_adapter.c
  * @brief 并行墨水屏的总线、电源与共享外设适配
- * @note 引脚来自板级 config.h / 原理图 V1.5；TPS 控制脚经 TCA9555
+ * @note 引脚来自板级 config.h，屏幕电源控制脚经 TCA9555
  */
 
 #include <driver/gpio.h>
@@ -20,6 +20,7 @@
 #include "boards/common/display/epdiy/epdiy.h"
 #include "boards/common/display/epdiy/output_lcd/lcd_driver.h"
 #include "boards/common/display/epdiy/tps65185/tps65185.h"
+#include "boards/common/display/epdiy/sy7636a/sy7636a.h"
 #include "epd_board_adapter.h"
 #include "boards/common/storage/sdmmc/sdmmc_storage.h"
 #include "boards/common/io/pca9555/pca9555.h"
@@ -40,6 +41,7 @@
 
 #define CFG_PIN_VCOM_CTRL CFG_IO_BIT(EPD_TPS_IO_VCOM_CTRL)
 #define CFG_PIN_PWRUP CFG_IO_BIT(EPD_TPS_IO_PWRUP)
+#define CFG_PIN_SY_ENABLE CFG_IO_BIT(EPD_SY_IO_ENABLE)
 #define CFG_PIN_WAKEUP CFG_IO_BIT(EPD_TPS_IO_WAKEUP)
 #define CFG_PIN_PWRGOOD CFG_IO_BIT(EPD_TPS_IO_PWR_GOOD)
 #define CFG_PIN_INT CFG_IO_BIT(EPD_TPS_IO_INT)
@@ -55,8 +57,8 @@
 #define CFG_PORT_INT CFG_IO_PORT(EPD_TPS_IO_INT)         // Port1：TPS_INT / TP_RST / 关机脉冲
 
 // 控制口输出包含屏幕电源、马达、功放及音频选路，其他位保留为输入。
-#define CFG_P0_TPS_OUT_MASK (CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP | CFG_PIN_WAKEUP)
-#define CFG_P0_OUTPUT_MASK (CFG_P0_TPS_OUT_MASK | CFG_PIN_MOTOR | CFG_PIN_PA_EN | CFG_PIN_CAM_SCR | CFG_PIN_AUDIO_SEL)
+#define CFG_P0_PMIC_OUT_MASK (CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP | CFG_PIN_WAKEUP)
+#define CFG_P0_OUTPUT_MASK (CFG_P0_PMIC_OUT_MASK | CFG_PIN_MOTOR | CFG_PIN_PA_EN | CFG_PIN_CAM_SCR | CFG_PIN_AUDIO_SEL)
 #define CFG_P0_INPUT_MASK ((uint8_t)(~CFG_P0_OUTPUT_MASK))
 
 /* Port1：TP_RST/P14/关机脉冲为输出；P16=RTC_INT 等为输入 */
@@ -183,7 +185,16 @@ esp_err_t epd_board_adapter_camera_acquire(uint32_t timeout_ms) {
 void epd_board_adapter_camera_release(void) {
     xSemaphoreGive(shared_reset_mutex());
 }
-static bool s_tps_ok = false;
+typedef enum {
+    EPD_PMIC_UNKNOWN,
+    EPD_PMIC_TPS65185,
+    EPD_PMIC_SY7636A,
+} epd_pmic_type_t;
+
+static epd_pmic_type_t s_pmic_type = EPD_PMIC_UNKNOWN;
+static bool s_sy_awake = false; // EN 可能已拉高，失败路径也必须执行关断
+static bool s_sy_rails_started = false; // 开轨写入失败也可能已生效
+static bool s_pmic_ok = false;
 static bool s_lcd_bus_held = false;  // 入睡已拆 LCD 并置低总线脚
 typedef struct {
     uint8_t desired;    // 各功能请求合并后的输出锁存值
@@ -249,8 +260,52 @@ static esp_err_t output_update(int port, uint8_t mask, uint8_t value) {
     return err;
 }
 
-bool epd_board_adapter_tps_ok(void) {
-    return s_tps_ok;
+// 保持单一日志调用点，避免 LTO 将日志展开到每个失败出口。
+static esp_err_t __attribute__((noinline)) panel_power_error(const char* stage, esp_err_t err) {
+    ESP_LOGE(TAG, "PMIC stage=%s err=0x%x", stage, (unsigned)err);
+    return err;
+}
+
+static void sy7636a_wait_ms(unsigned ms) {
+    // 100Hz tick 下 5ms 会被 pdMS_TO_TICKS 截为零，按实际时间保证最短等待。
+    const int64_t deadline = esp_timer_get_time() + (int64_t)ms * 1000;
+    while (esp_timer_get_time() < deadline) {
+        vTaskDelay(1);
+    }
+}
+
+static esp_err_t sy7636a_enter_sleep(void) {
+    if (!s_sy_awake) {
+        return ESP_OK;
+    }
+    s_pmic_ok = false;
+    esp_err_t err = output_update(CFG_PORT_CTRL, CFG_PIN_VCOM_CTRL, 0);
+    if (err != ESP_OK) {
+        panel_power_error("sy_vcom_off", err);
+    }
+    sy7636a_wait_ms(SY7636A_VCOM_OFF_MS);
+    esp_err_t rails_err = ESP_OK;
+    if (s_sy_rails_started) {
+        rails_err = sy7636a_set_rails(s_ioexp_port, false);
+    }
+    if (s_sy_rails_started && rails_err == ESP_OK) {
+        sy7636a_wait_ms(SY7636A_DISCHARGE_MS);
+    }
+    // I²C 失败时以 EN 强制关断，仍保留完整放电时间。
+    const esp_err_t disable_err = output_update(CFG_PORT_CTRL, CFG_P0_PMIC_OUT_MASK, 0);
+    if (disable_err != ESP_OK) {
+        return panel_power_error("sy_disable", disable_err);
+    }
+    if (s_sy_rails_started && rails_err != ESP_OK) {
+        sy7636a_wait_ms(SY7636A_DISCHARGE_MS);
+    }
+    s_sy_awake = false;
+    s_sy_rails_started = false;
+    return err != ESP_OK ? err : rails_err;
+}
+
+bool epd_board_adapter_pmic_ok(void) {
+    return s_pmic_ok;
 }
 
 bool epd_board_adapter_ioexp_ok(void) {
@@ -404,14 +459,17 @@ void epd_board_adapter_gpio2_irq_subscribe(TaskHandle_t task) {
     s_gpio2_irq_task = task;
 }
 
-esp_err_t epd_board_adapter_tps_enter_sleep(void) {
+esp_err_t epd_board_adapter_pmic_enter_sleep(void) {
     if (!s_ioexp_ok) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (s_sy_awake || s_pmic_type == EPD_PMIC_SY7636A) {
+        return sy7636a_enter_sleep();
     }
     // tip 的 poweroff 往往已把三脚拉低；SLEEP 过渡期勿再打 I2C，只补等待
     output_lock();
     const ioexp_output_t* p0 = &s_outputs[CFG_PORT_CTRL];
-    const bool already = p0->valid && ((p0->confirmed | p0->desired) & CFG_P0_TPS_OUT_MASK) == 0;
+    const bool already = p0->valid && ((p0->confirmed | p0->desired) & CFG_P0_PMIC_OUT_MASK) == 0;
     output_unlock();
     if (!already) {
         // 手册 8.4：PWRUP/VCOM↓ → WAKEUP↓ → 等 ≥100ms
@@ -552,7 +610,7 @@ esp_err_t epd_board_adapter_ioexp_mask_for_sleep(void) {
     }
     // Port0：TPS 三位与 PWR_GOOD 输出低；Motor/PA/P5 保持当前锁存
     output_lock();
-    s_outputs[CFG_PORT_CTRL].desired &= (uint8_t)~CFG_P0_TPS_OUT_MASK;
+    s_outputs[CFG_PORT_CTRL].desired &= (uint8_t)~CFG_P0_PMIC_OUT_MASK;
     esp_err_t err = output_write_locked(CFG_PORT_CTRL);
     if (err == ESP_OK) {
         err = pca9555_set_config(s_ioexp_port, 0x00, CFG_PORT_CTRL);
@@ -795,6 +853,9 @@ static void epd_board_init(uint32_t epd_row_width) {
 static void epd_board_deinit(void) {
     gpio_set_level(EPD_OE, 0);
     gpio_set_level(EPD_MODE, 0);
+    if (s_ioexp_ok) {
+        epd_board_adapter_pmic_enter_sleep();
+    }
     gpio_set_direction(EPD_OE, GPIO_MODE_INPUT);
     gpio_set_direction(EPD_MODE, GPIO_MODE_INPUT);
 
@@ -829,10 +890,12 @@ static void epd_board_deinit(void) {
         ESP_LOGW(TAG, "new I2C1 deinit: %s", esp_err_to_name(i2c_err));
     }
     gpio_isr_handler_remove(CFG_INTR);
+    s_pmic_ok = false;
+    s_pmic_type = EPD_PMIC_UNKNOWN;
 }
 
-static esp_err_t set_ctrl_with_tps(epd_ctrl_state_t* state, const epd_ctrl_state_t* mask, uint8_t tps_mask,
-                                   uint8_t tps_value) {
+static esp_err_t set_ctrl_with_pmic(epd_ctrl_state_t* state, const epd_ctrl_state_t* mask, uint8_t pmic_mask,
+                                   uint8_t pmic_value) {
     if (mask->ep_output_enable) {
         gpio_set_level(EPD_OE, state->ep_output_enable ? 1 : 0);
     }
@@ -843,22 +906,105 @@ static esp_err_t set_ctrl_with_tps(epd_ctrl_state_t* state, const epd_ctrl_state
     if (!s_ioexp_ok) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (tps_mask || mask->ep_output_enable || mask->ep_mode || mask->ep_stv) {
-        return output_update(CFG_PORT_CTRL, tps_mask, tps_value);
+    if (pmic_mask || mask->ep_output_enable || mask->ep_mode || mask->ep_stv) {
+        return output_update(CFG_PORT_CTRL, pmic_mask, pmic_value);
     }
     return ESP_OK;
 }
 
 static void epd_board_set_ctrl(epd_ctrl_state_t* state, const epd_ctrl_state_t* const mask) {
-    set_ctrl_with_tps(state, mask, 0, 0);
+    set_ctrl_with_pmic(state, mask, 0, 0);
 }
 
-/**
- * @brief 上电：PWRUP 保持低、WAKEUP 高进 STANDBY；读 REVID → 写 UPSEQ0 → 写 UPSEQ1；
- *        配置成功后拉高 PWRUP（上升沿启动升压）。GPIO PG 后再写 ENABLE/VCOM。
- */
+static esp_err_t detect_panel_pmic(void) {
+    if (s_pmic_type != EPD_PMIC_UNKNOWN) {
+        return ESP_OK;
+    }
+    // 先保持旧板原有的 STANDBY 组合：PWRUP 低，WAKEUP 高。
+    esp_err_t err = output_update(CFG_PORT_CTRL, CFG_P0_PMIC_OUT_MASK, CFG_PIN_WAKEUP);
+    if (err != ESP_OK) {
+        return panel_power_error("tps_wake", err);
+    }
+    esp_rom_delay_us(EPD_TPS_WAKEUP_DELAY_US);
+    err = tps_probe(s_ioexp_port);
+    if (err == ESP_OK) {
+        uint8_t revid = 0;
+        err = tps_read_register_ex(s_ioexp_port, TPS_REG_REVID, &revid);
+        if (err != ESP_OK) {
+            return panel_power_error("tps_revid", err);
+        }
+        s_pmic_type = EPD_PMIC_TPS65185;
+    } else {
+        if (err != ESP_ERR_NOT_FOUND) {
+            return panel_power_error("tps_probe", err);
+        }
+        // SY 的 EN 接原 PWRUP；原 WAKEUP 不参与 SY 控制。
+        s_sy_awake = true;
+        err = output_update(CFG_PORT_CTRL, CFG_P0_PMIC_OUT_MASK, CFG_PIN_SY_ENABLE);
+        if (err != ESP_OK) {
+            return panel_power_error("sy_detect_enable", err);
+        }
+        esp_rom_delay_us(EPD_SY_ENABLE_DELAY_MS * 1000);
+        err = sy7636a_probe(s_ioexp_port);
+        if (err != ESP_OK) {
+            return panel_power_error("sy_probe", err);
+        }
+        uint8_t status = 0;
+        err = sy7636a_read_status(s_ioexp_port, &status);
+        if (err != ESP_OK) {
+            return err;
+        }
+        s_pmic_type = EPD_PMIC_SY7636A;
+    }
+    ESP_LOGI("EpdPanel", "PMIC detected %s", s_pmic_type == EPD_PMIC_TPS65185 ? "TPS65185" : "SY7636A");
+    return ESP_OK;
+}
+
+static bool sy7636a_poweron(void) {
+    if (s_sy_rails_started && sy7636a_enter_sleep() != ESP_OK) {
+        return false;
+    }
+    s_sy_awake = true;
+    esp_err_t err = output_update(CFG_PORT_CTRL, CFG_P0_PMIC_OUT_MASK, CFG_PIN_SY_ENABLE);
+    if (err != ESP_OK) {
+        panel_power_error("sy_enable", err);
+        return false;
+    }
+    esp_rom_delay_us(EPD_SY_ENABLE_DELAY_MS * 1000);
+    if (sy7636a_configure(s_ioexp_port, vcom) != ESP_OK) {
+        return false;
+    }
+    s_sy_rails_started = true;
+    if (sy7636a_set_rails(s_ioexp_port, true) != ESP_OK) {
+        return false;
+    }
+    const int64_t deadline = esp_timer_get_time() + SY7636A_POWER_TIMEOUT_MS * 1000;
+    uint8_t status = 0;
+    while (esp_timer_get_time() < deadline) {
+        if (sy7636a_read_status(s_ioexp_port, &status) != ESP_OK) {
+            return false;
+        }
+        if (status & SY7636A_FAULT_MASK) {
+            break;
+        }
+        if (status & SY7636A_POWER_GOOD) {
+            err = output_update(CFG_PORT_CTRL, CFG_PIN_VCOM_CTRL, CFG_PIN_VCOM_CTRL);
+            if (err != ESP_OK) {
+                panel_power_error("sy_vcom_enable", err);
+                return false;
+            }
+            sy7636a_wait_ms(SY7636A_VCOM_SETTLE_MS);
+            return true;
+        }
+        vTaskDelay(1);
+    }
+    ESP_LOGE(TAG, "SY power-on %s status=0x%02x", (status & SY7636A_FAULT_MASK) ? "fault" : "timeout", status);
+    return false;
+}
+
+// 自动识别电源后按芯片时序上电，所有电源轨就绪后才启用面板输出。
 static void epd_board_poweron_once(epd_ctrl_state_t* state) {
-    s_tps_ok = false;
+    s_pmic_ok = false;
     if (!s_ioexp_ok) {
         ESP_LOGE(TAG, "poweron skipped: no IO expander");
         return;
@@ -877,8 +1023,27 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     state->ep_stv = true;
     state->ep_mode = false;
 
+    // 所有型号识别和电源配置期间保持面板输出关闭。
+    epd_board_set_ctrl(state, &mask);
+    if (detect_panel_pmic() != ESP_OK) {
+        return;
+    }
+    if (s_pmic_type == EPD_PMIC_SY7636A) {
+        if (!sy7636a_poweron()) {
+            return;
+        }
+        state->ep_sth = true;
+        state->ep_output_enable = true;
+        epd_ctrl_state_t out_mask = {.ep_sth = true, .ep_output_enable = true};
+        if (set_ctrl_with_pmic(state, &out_mask, 0, 0) == ESP_OK) {
+            s_pmic_ok = true;
+            ESP_LOGD(TAG, "SY power-on ok vcom=%d mV", vcom);
+        }
+        return;
+    }
+
     // 1) PWRUP 低 + WAKEUP 高 → STANDBY，I2C 可用
-    if (set_ctrl_with_tps(state, &mask, CFG_P0_TPS_OUT_MASK, CFG_PIN_WAKEUP) != ESP_OK) {
+    if (set_ctrl_with_pmic(state, &mask, CFG_P0_PMIC_OUT_MASK, CFG_PIN_WAKEUP) != ESP_OK) {
         return;
     }
     // 等待板级配置指定的 TPS 唤醒时间，再访问寄存器。
@@ -887,7 +1052,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     esp_err_t probe = ESP_FAIL;
     probe = tps_probe(s_ioexp_port);
     if (probe != ESP_OK) {
-        ESP_LOGE(TAG, "TPS probe failed: %s", esp_err_to_name(probe));
+        panel_power_error("tps_probe", probe);
         return;
     }
 
@@ -909,7 +1074,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     }
 
     // 4) 配置成功后拉高 PWRUP（上升沿）
-    if (set_ctrl_with_tps(state, &mask, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL) != ESP_OK)
+    if (set_ctrl_with_pmic(state, &mask, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL, CFG_PIN_PWRUP | CFG_PIN_VCOM_CTRL) != ESP_OK)
         return;
     bool success = false;
     const int64_t power_good_deadline = esp_timer_get_time() + 200000;
@@ -918,7 +1083,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
         uint8_t p0 = 0;
         const esp_err_t read_err = pca9555_read_input_ex(s_ioexp_port, CFG_PORT_CTRL, &p0);
         if (read_err != ESP_OK) {
-            ESP_LOGE(TAG, "TPS power-on stage=read_power_good err=%s", esp_err_to_name(read_err));
+            panel_power_error("tps_read_pg", read_err);
             return;
         }
         if (p0 & CFG_PIN_PWRGOOD) {
@@ -938,7 +1103,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
                  "TPS PowerOn failed; p0=0x%02X REVID=0x%02X ENABLE=0x%02X INT1=0x%02X INT2=0x%02X "
                  "PG=0x%02X (check VDD4.2V / L6 L7)",
                  p0, revid, en, int1, int2, pg);
-        s_tps_ok = false;
+        s_pmic_ok = false;
         return;
     }
 
@@ -946,8 +1111,8 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     if (probe == ESP_OK) {
         esp_err_t err = tps_write_register(s_ioexp_port, TPS_REG_ENABLE, 0x3F);
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "tps ENABLE write: %s", esp_err_to_name(err));
-            s_tps_ok = false;
+            panel_power_error("tps_enable", err);
+            s_pmic_ok = false;
             return;
         }
         const unsigned value = vcom / 10;
@@ -956,7 +1121,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
             err = tps_write_register(s_ioexp_port, 3, value & 0xff);
         }
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "TPS VCOM write: %s", esp_err_to_name(err));
+            panel_power_error("tps_vcom", err);
             return;
         }
     }
@@ -969,7 +1134,7 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
     while (probe == ESP_OK && !((tps_read_register(s_ioexp_port, TPS_REG_PG) & 0xFA) == 0xFA)) {
         if (tries >= 200) {
             ESP_LOGE(TAG, "TPS PG register timeout");
-            s_tps_ok = false;
+            s_pmic_ok = false;
             return;
         }
         tries++;
@@ -978,34 +1143,34 @@ static void epd_board_poweron_once(epd_ctrl_state_t* state) {
 
     state->ep_output_enable = true;
     epd_ctrl_state_t out_mask = {.ep_output_enable = true};
-    if (set_ctrl_with_tps(state, &out_mask, 0, 0) != ESP_OK) {
+    if (set_ctrl_with_pmic(state, &out_mask, 0, 0) != ESP_OK) {
         return;
     }
-    s_tps_ok = true;
-    ESP_LOGI(TAG, "TPS PowerOn ok vcom=%d mV", vcom);
+    s_pmic_ok = true;
+    ESP_LOGD(TAG, "TPS PowerOn ok vcom=%d mV", vcom);
 }
 
 static void epd_board_poweroff(epd_ctrl_state_t* state);
 
 static void epd_board_poweron(epd_ctrl_state_t* state) {
     if (!s_ioexp_ok) {
-        s_tps_ok = false;
+        s_pmic_ok = false;
         ESP_LOGE(TAG, "poweron skipped: no IO expander");
         return;
     }
     // Initial attempt plus at most three complete power-cycle retries.
     for (int attempt = 0; attempt <= 3; ++attempt) {
         epd_board_poweron_once(state);
-        if (s_tps_ok) {
+        if (s_pmic_ok) {
             return;
         }
         epd_board_poweroff(state);
         if (attempt < 3) {
-            ESP_LOGW(TAG, "TPS power-on retry %d/3", attempt + 1);
+            ESP_LOGW(TAG, "PMIC power-on retry %d/3", attempt + 1);
             vTaskDelay(pdMS_TO_TICKS(100));
         }
     }
-    ESP_LOGE(TAG, "TPS power-on failed after 3 retries; restarting");
+    ESP_LOGE(TAG, "PMIC power-on failed after 3 retries; restarting");
     esp_restart();
 }
 
@@ -1015,7 +1180,7 @@ static void epd_board_measure_vcom(epd_ctrl_state_t* state) {
 }
 
 static void epd_board_poweroff(epd_ctrl_state_t* state) {
-    s_tps_ok = false;
+    s_pmic_ok = false;
     epd_ctrl_state_t mask = {
         .ep_stv = true,
         .ep_output_enable = true,
@@ -1027,11 +1192,15 @@ static void epd_board_poweroff(epd_ctrl_state_t* state) {
     epd_board_set_ctrl(state, &mask);
     // E0470A14-AF 6.1: XOE LOW must precede VPOS/VNEG OFF by >=12us.
     esp_rom_delay_us(12);
-    if (set_ctrl_with_tps(state, &mask, CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP, 0) != ESP_OK) {
+    if (s_sy_awake || s_pmic_type == EPD_PMIC_SY7636A) {
+        sy7636a_enter_sleep();
+        return;
+    }
+    if (set_ctrl_with_pmic(state, &mask, CFG_PIN_VCOM_CTRL | CFG_PIN_PWRUP, 0) != ESP_OK) {
         return;
     }
     vTaskDelay(1);
-    set_ctrl_with_tps(state, &mask, CFG_PIN_WAKEUP, 0);
+    set_ctrl_with_pmic(state, &mask, CFG_PIN_WAKEUP, 0);
 }
 
 static float epd_board_ambient_temperature(void) {

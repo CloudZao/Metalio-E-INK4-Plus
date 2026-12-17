@@ -18,6 +18,7 @@
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/runtime/input/boot_key_handler.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/widgets/screen_layout.h"
 
 constexpr const char* TAG = "AssistantScreen";
 

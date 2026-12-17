@@ -19,7 +19,7 @@ static constexpr const char* TAG = "VkKey";
 static constexpr const char* kNoneScreen = "none";
 static constexpr const char* kHomeScreen = "home";
 static constexpr int kMaxStack = 8;
-static constexpr int kMaxRegistry = 24;
+static constexpr int kMaxRegistry = 28;
 
 static const char* s_stack[kMaxStack] = {};
 static int s_depth = 0;
@@ -310,10 +310,11 @@ bool VkKey_OnLongPress(const char* key_name) {
         ESP_LOGD(TAG, "%s long-press blocked (standby overlay active)", key_name);
         return false;
     }
-    if (std::strcmp(key_name, "vk_home") == 0) {
+    const bool home = std::strcmp(key_name, "vk_home") == 0;
+    if (home) {
         ScreenCommon_CancelPendingNavigation();
     }
-    if (UiModal::HandleInput(UiModalInput::Other)) {
+    if (UiModal::HandleInput(home ? UiModalInput::Home : UiModalInput::Other)) {
         return true;
     }
     const char* screen = StackTop();
@@ -325,7 +326,7 @@ bool VkKey_OnLongPress(const char* key_name) {
         }
     }
     // 默认：长按 vk_home 一键回系统首页（页未消费时；OTA 已拦截）
-    if (std::strcmp(key_name, "vk_home") == 0) {
+    if (home) {
         if (std::strcmp(screen, kHomeScreen) == 0) {
             ESP_LOGD(TAG, "vk_home long-press no-op (already home)");
             return true;  // 吞松手 Click

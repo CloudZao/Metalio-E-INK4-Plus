@@ -9,6 +9,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <sys/stat.h>
 #include <esp_heap_caps.h>
@@ -156,6 +157,7 @@ static UiPageLifecycle s_download_lifecycle;
 struct ScreenPinyinInput {
     lv_obj_t* root = nullptr;  // 包含候选顶部部件和原四行键盘
     lv_obj_t* textarea = nullptr;  // 原页面的输入框
+    lv_obj_t* form_footer = nullptr;  // 可收起键盘的表单提交栏
     lv_obj_t* keyboard = nullptr;  // 系统键盘
     lv_obj_t* dictionary_notice = nullptr; // 文件缺失或损坏时的下载入口
     lv_obj_t* dictionary_message = nullptr; // 词表状态提示
@@ -209,6 +211,9 @@ static void PinyinTextareaEvent(lv_event_t* event) {
         input->textarea = nullptr;
     } else if (lv_event_get_code(event) == LV_EVENT_CLICKED) {
         input->CheckCursor();
+        if (input->form_footer) {
+            lv_obj_add_flag(input->form_footer, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 
@@ -238,10 +243,7 @@ static lv_obj_t* PinyinButton(lv_obj_t* parent, const char* text, lv_event_cb_t 
 void ScreenPinyinInput::Resize(lv_coord_t candidate_height) {
     const lv_coord_t notice_height = dictionary_notice && !lv_obj_has_flag(dictionary_notice, LV_OBJ_FLAG_HIDDEN)
         ? 2 * UiFont()->line_height + UiSy(12) : 0;
-    const lv_coord_t height = ScreenPinyinInputPreferredHeight() + candidate_height + notice_height;
-    if (lv_obj_get_height(root) != height) {
-        lv_obj_set_height(root, height);
-    }
+    lv_obj_set_height(root, ScreenPinyinInputPreferredHeight() + candidate_height + notice_height);
 }
 
 void ScreenPinyinInput::CloseDownloadDialog() {
@@ -642,6 +644,23 @@ void ScreenPinyinInput::Keyboard(ScreenKeyboardEvent event, const char* text) {
     }
 }
 
+static void PinyinInputDeleted(lv_event_t* event) {
+    auto* input = static_cast<ScreenPinyinInput*>(lv_event_get_user_data(event));
+    if (lv_event_get_target_obj(event) != input->root) {
+        return;
+    }
+    input->CloseDownloadDialog();
+    input->lookup->cancelled.store(true);
+    ++input->lookup->generation;
+    if (input->textarea) {
+        lv_obj_remove_event_cb_with_user_data(input->textarea, PinyinTextareaEvent, input);
+    }
+    if (input->poll) {
+        lv_timer_delete(input->poll);
+    }
+    delete input;
+}
+
 lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, std::function<void()> confirm) try {
     const size_t state_bytes = sizeof(ScreenPinyinInput) + sizeof(PinyinLookupSession) + sizeof(size_t);
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < state_bytes) {
@@ -651,7 +670,7 @@ lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, std::fun
     auto state = std::make_unique<ScreenPinyinInput>();
     state->lookup = std::make_shared<PinyinLookupSession>();
     state->textarea = textarea;
-    state->confirm = confirm;
+    state->confirm = std::move(confirm);
     auto* root = ScreenKeyboardCardCreate(parent);
     if (!root) {
         return nullptr;
@@ -660,25 +679,16 @@ lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, std::fun
     state->root = root;
     lv_obj_set_style_text_font(root, UiFont(), 0);
     lv_obj_set_style_text_color(root, UiColorForeground(), 0);
-    auto* input = state.release();
-    lv_obj_set_user_data(root, input);
-    lv_obj_add_event_cb(root, [](lv_event_t* event) {
-        auto* input = static_cast<ScreenPinyinInput*>(lv_event_get_user_data(event));
-        if (lv_event_get_target_obj(event) != input->root) {
-            return;
-        }
-        input->CloseDownloadDialog();
-        input->lookup->cancelled.store(true);
-        ++input->lookup->generation;
-        if (input->textarea) {
-            lv_obj_remove_event_cb_with_user_data(input->textarea, PinyinTextareaEvent, input);
-        }
-        if (input->poll) {
-            lv_timer_delete(input->poll);
-        }
-        delete input;
-    }, LV_EVENT_DELETE, input);
-    lv_obj_add_event_cb(textarea, PinyinTextareaEvent, LV_EVENT_ALL, input);
+    auto* input = state.get();
+    if (!lv_obj_add_event_cb(root, PinyinInputDeleted, LV_EVENT_DELETE, input)) {
+        ESP_LOGE(TAG, "operation=create stage=delete_callback result=no_memory");
+        return nullptr;
+    }
+    lv_obj_set_user_data(root, state.release());
+    if (!lv_obj_add_event_cb(textarea, PinyinTextareaEvent, LV_EVENT_ALL, input)) {
+        ESP_LOGE(TAG, "operation=create stage=input_callback result=no_memory");
+        return nullptr;
+    }
     input->dictionary_notice = lv_obj_create(root);
     PinyinContainer(input->dictionary_notice);
     lv_obj_set_height(input->dictionary_notice, 2 * UiFont()->line_height + UiSy(12));
@@ -750,7 +760,7 @@ lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, std::fun
     }
     input->next = PinyinButton(input->candidates, ">", page, input);
     lv_obj_set_width(input->next, UiSx(28));
-    input->keyboard = ScreenKeyboardCreate(root, [](ScreenKeyboardEvent event, const char* text, void* context) {
+    input->keyboard = ScreenKeyboardCreate(root, nullptr, [](ScreenKeyboardEvent event, const char* text, void* context) {
         static_cast<ScreenPinyinInput*>(context)->Keyboard(event, text);
     }, input, true);
     if (!input->keyboard) {
@@ -811,11 +821,26 @@ lv_obj_t* ScreenPinyinInputCreate(lv_obj_t* parent, lv_obj_t* textarea, std::fun
         return nullptr;
     }
     input->Query();
+    ScreenKeyboardBindInput(root, textarea);
     guard.release();
     return root;
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "operation=create stage=allocate result=no_memory");
     return nullptr;
+}
+
+bool ScreenPinyinInputBindForm(lv_obj_t* layer, lv_obj_t* textarea, lv_obj_t* footer) {
+    auto* keyboard = ScreenPinyinInputCreate(layer, textarea, nullptr);
+    if (keyboard == nullptr) {
+        return false;
+    }
+    auto* input = static_cast<ScreenPinyinInput*>(lv_obj_get_user_data(keyboard));
+    input->form_footer = footer;
+    lv_obj_add_flag(footer, LV_OBJ_FLAG_HIDDEN);
+    ScreenKeyboardBindInput(keyboard, textarea, [input]() {
+        lv_obj_remove_flag(input->form_footer, LV_OBJ_FLAG_HIDDEN);
+    });
+    return true;
 }
 
 lv_coord_t ScreenPinyinInputPreferredHeight() {

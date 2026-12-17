@@ -5,12 +5,12 @@ import re
 import struct
 
 
-def narrow_base(values):
-    """选择覆盖最多映射值、宽度为 256 的数值区间。"""
+def narrow_base(values, bits):
+    """选择指定位宽可覆盖最多映射值的数值区间。"""
     ordered = sorted(values)
     base, count, end = 0, 0, 0
     for start, value in enumerate(ordered):
-        while end < len(ordered) and ordered[end] - value <= 255:
+        while end < len(ordered) and ordered[end] - value < (1 << bits):
             end += 1
         if end - start > count:
             base, count = value, end - start
@@ -48,6 +48,11 @@ def extract_ranges(pairs):
     return ranges
 
 
+def pack_values(values, bits):
+    packed = sum(value << (index * bits) for index, value in enumerate(values))
+    return packed.to_bytes((len(values) * bits + 7) // 8, "little")
+
+
 def compact_blocks(pairs):
     offsets = []
     blocks = bytearray()
@@ -58,31 +63,39 @@ def compact_blocks(pairs):
             continue
         mask = sum(1 << bit for bit, _ in entries)
         values = [value for _, value in entries]
-        raw = struct.pack(f"<Q{len(values)}H", mask, *values)
-        anchor = narrow_base(values)
-        narrow_mask = 0
-        narrow, wide = bytearray(), bytearray()
-        for bit, value in entries:
-            delta = value - anchor
-            if 0 <= delta <= 255:
-                narrow_mask |= 1 << bit
-                narrow.append(delta)
-            else:
-                wide.extend(struct.pack("<H", value))
-        packed = struct.pack("<QQH", mask, narrow_mask, anchor) + narrow + wide
-        if len(packed) % 2:
-            packed += b"\0"
+        best = struct.pack(f"<Q{len(values)}H", mask, *values)
+        mode = 0
+        anchor = min(values)
+        bits = (max(values) - anchor).bit_length()
+        packed = struct.pack("<QHB", mask, anchor, bits)
+        packed += pack_values([value - anchor for value in values], bits)
+        if (len(packed) + 1) // 2 < (len(best) + 1) // 2:
+            best, mode = packed, 2
+        for bits in range(1, 16):
+            anchor = narrow_base(values, bits)
+            narrow_mask = 0
+            narrow, wide = [], []
+            for bit, value in entries:
+                delta = value - anchor
+                if 0 <= delta < (1 << bits):
+                    narrow_mask |= 1 << bit
+                    narrow.append(delta)
+                else:
+                    wide.append(value)
+            packed = struct.pack("<QQHB", mask, narrow_mask, anchor, bits)
+            packed += pack_values(narrow, bits)
+            packed += struct.pack(f"<{len(wide)}H", *wide)
+            if (len(packed) + 1) // 2 < (len(best) + 1) // 2:
+                best, mode = packed, 1
 
-        # 偏移以 16 位字为单位，最高位区分原值块与差值块。
+        # 偏移以 16 位字为单位，高两位区分原值、混合差值和全差值块。
         offset = len(blocks) // 2
-        if offset >= 0x7fff:
-            raise ValueError("CP936 table exceeds 15-bit block offset")
-        if len(packed) < len(raw):
-            offsets.append(offset | 0x8000)
-            blocks.extend(packed)
-        else:
-            offsets.append(offset)
-            blocks.extend(raw)
+        if offset >= 0x4000:
+            raise ValueError("CP936 table exceeds 14-bit block offset")
+        offsets.append(offset | (mode << 14))
+        blocks.extend(best)
+        if len(blocks) % 2:
+            blocks.append(0)
     return offsets, blocks
 
 
@@ -132,13 +145,25 @@ static WCHAR Cp936LookupRange(uint16_t code, const Cp936Range *ranges, unsigned 
     return 0;
 }
 
+static uint16_t Cp936ReadBits(const uint8_t *values, unsigned index, unsigned bits)
+{
+    unsigned position = index * bits;
+    unsigned shift = position & 7;
+    const uint8_t *entry = values + (position >> 3);
+    uint32_t value = 0;
+    for (unsigned byte = 0; byte * 8 < shift + bits; ++byte) {
+        value |= (uint32_t)entry[byte] << (byte * 8);
+    }
+    return (uint16_t)((value >> shift) & ((UINT32_C(1) << bits) - 1));
+}
+
 static WCHAR Cp936LookupBlock(uint16_t code, const uint16_t *offsets, const uint8_t *blocks)
 {
     uint16_t offset = offsets[code >> 6];
     if (offset == UINT16_MAX) {
         return 0;
     }
-    const uint8_t *block = blocks + (uint32_t)(offset & 0x7fff) * 2;
+    const uint8_t *block = blocks + (uint32_t)(offset & 0x3fff) * 2;
     uint64_t mask;
     memcpy(&mask, block, sizeof(mask));
     uint64_t bit = UINT64_C(1) << (code & 63);
@@ -146,20 +171,27 @@ static WCHAR Cp936LookupBlock(uint16_t code, const uint16_t *offsets, const uint
         return 0;
     }
     const uint8_t *entry;
-    if (offset & 0x8000) {
+    unsigned mode = offset >> 14;
+    if (mode != 0) {
         uint64_t narrow_mask;
-        memcpy(&narrow_mask, block + sizeof(mask), sizeof(narrow_mask));
-        const uint8_t *base = block + sizeof(mask) + sizeof(narrow_mask);
-        const uint8_t *values = base + sizeof(uint16_t);
+        const uint8_t *base = block + sizeof(mask);
+        if (mode == 1) {
+            memcpy(&narrow_mask, base, sizeof(narrow_mask));
+            base += sizeof(narrow_mask);
+        } else {
+            narrow_mask = mask;
+        }
+        uint16_t anchor;
+        memcpy(&anchor, base, sizeof(anchor));
+        unsigned bits = base[sizeof(anchor)];
+        const uint8_t *values = base + sizeof(anchor) + 1;
         if (narrow_mask & bit) {
-            uint16_t anchor;
-            memcpy(&anchor, base, sizeof(anchor));
             unsigned index = __builtin_popcountll(narrow_mask & (bit - 1));
-            return (WCHAR)(anchor + values[index]);
+            return (WCHAR)(anchor + Cp936ReadBits(values, index, bits));
         }
         unsigned narrow_count = __builtin_popcountll(narrow_mask);
         unsigned wide_index = __builtin_popcountll((mask & ~narrow_mask) & (bit - 1));
-        entry = values + narrow_count + wide_index * sizeof(uint16_t);
+        entry = values + (narrow_count * bits + 7) / 8 + wide_index * sizeof(uint16_t);
     } else {
         unsigned index = __builtin_popcountll(mask & (bit - 1));
         entry = block + sizeof(mask) + index * sizeof(uint16_t);

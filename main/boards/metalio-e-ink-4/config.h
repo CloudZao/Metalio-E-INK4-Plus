@@ -100,6 +100,8 @@
 #define BOARD_CPU_SAVING_MHZ {240, 80, 80}        // 省电模式：特定场景、活跃、空闲，MHz
 #define BOARD_CPU_MODE_DEFAULT 1                // 默认正常模式；0性能、1正常、2省电
 #define BOARD_CPU_ACTIVE_HOLD_MS 1500            // 最后一次活动结束后保持活跃的时长，毫秒
+#define BOARD_BATTERY_USE_CHIP_SOC 1           // 允许使用芯片 SOC，关闭时使用电压换算
+#define BOARD_BATTERY_DESIGN_CAPACITY_MAH 1000 // 电池标称容量，mAh
 #define BOARD_BATTERY_FULL_MV 4330              // 满电确认电压
 #define BOARD_BATTERY_FULL_EXIT_MV 4280         // 退出满电显示的电压，毫伏；须低于满电确认电压
 #define BOARD_BATTERY_STEP_PERCENT 1            // 电量显示步长
@@ -142,7 +144,8 @@
 #define BOARD_READER_FOOTER_MASK_DEFAULT 3            // 默认底栏信息：bit0章节、bit1进度、bit2电量、bit3时间
 #define BOARD_READER_TOC_ROWS 9                       // 目录每页目标行数，含存在时的正文入口；空间不足时减少
 #define BOARD_THEME_DARK_DEFAULT 0                    // 默认深色模式开关
-#define BOARD_HOME_STYLE_DEFAULT 2                    // 默认首页样式：0白底、1灰底、2描边、3斜线、4像素
+#define BOARD_SUPPORTS_READING_THEME 0                // 是否允许选择和恢复阅读主题
+#define BOARD_HOME_STYLE_DEFAULT 2                    // 默认首页主题编号，见 HomeCardStyle
 #define BOARD_IDLE_TO_STANDBY_SECONDS (5 * 60) // 无操作进入浅睡待机的秒数
 #define BOARD_NET_GRACE_OPTIONS_SECONDS {30, 60, 120, 0} // 空闲保网档位，秒；0表示永不因空闲断网
 #define BOARD_NET_GRACE_SECONDS 30                    // 默认空闲保网时长，秒；0表示永不自动断网

@@ -13,6 +13,7 @@
 #include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/io/IOExpander.hpp"
 #include "boards/common/power/cx25601n/cx25601n.h"
+#include "boards/common/input/input.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/storage/SdCardManager.hpp"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
@@ -25,8 +26,6 @@ static const char* TAG = "PowerHw";
 static bool s_main_rail_known = false;
 static bool s_main_rail_on = false;
 static std::atomic<uint32_t> s_key_wake_latch{0};
-static bool s_gpio_wake_boot_low = false;
-static bool s_gpio_wake_power_low = false;
 
 // 浅睡时 SPI 外设掉电，EPD_RST 易漂；钉住高电平，避免误复位导致墨水漂移
 static void EpdRstHoldForLightSleep(void) {
@@ -181,6 +180,9 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
             }
         }
     } button_resume;
+    if (InputHasStandbyKey()) {
+        return ESP_ERR_INVALID_STATE;
+    }
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     gpio_wakeup_disable(BOOT_BUTTON_GPIO);
@@ -234,10 +236,10 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
     err = esp_light_sleep_start();
     cx25601n_vreg_resume_after_sleep();
 
-    // 醒瞬间先锁存 POWER 电平，再打日志（UART 刷写会拖过短按）
-    s_gpio_wake_boot_low = gpio_get_level(BOOT_BUTTON_GPIO) == 0;
-    s_gpio_wake_power_low = gpio_get_level(POWER_BUTTON_GPIO) == 0;
-    uint32_t latch = (s_gpio_wake_boot_low ? 1u : 0u) | (s_gpio_wake_power_low ? 2u : 0u);
+    // 醒瞬间先锁存实体键电平，再打日志（UART 刷写会拖过短按）
+    const bool boot_low = gpio_get_level(BOOT_BUTTON_GPIO) == 0;
+    const bool power_low = gpio_get_level(POWER_BUTTON_GPIO) == 0;
+    uint32_t latch = (boot_low ? 1u : 0u) | (power_low ? 2u : 0u);
     uint8_t level = 1;
     auto& io = IOExpander::getInstance();
     if (io.getLevel(IOExpander::Pin::VOLUME_UP, &level) == ESP_OK && level == 0) latch |= 1u << 2;
@@ -249,24 +251,13 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
     EpdRstReleaseAfterLightSleep();
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     ESP_LOGD(TAG, "woke from light sleep: %s cause=%d power=%d wake_us=%llu", esp_err_to_name(err), (int)cause,
-             s_gpio_wake_power_low ? 1 : 0, static_cast<unsigned long long>(esp_timer_get_time()));
+             power_low ? 1 : 0, static_cast<unsigned long long>(esp_timer_get_time()));
     return err;
     #else
     (void)max_sleep_us;
-    s_gpio_wake_boot_low = false;
-    s_gpio_wake_power_low = false;
     ESP_LOGW(TAG, "light sleep skipped (CONFIG_PM_ENABLE off)");
     return ESP_ERR_NOT_SUPPORTED;
     #endif
-}
-
-void power_hw_gpio_wake_latch_get(bool* boot_low, bool* power_low) {
-    if (boot_low != nullptr) {
-        *boot_low = s_gpio_wake_boot_low;
-    }
-    if (power_low != nullptr) {
-        *power_low = s_gpio_wake_power_low;
-    }
 }
 
 esp_err_t power_hw_sleep_init(void) {

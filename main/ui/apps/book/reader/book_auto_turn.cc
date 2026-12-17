@@ -1,19 +1,23 @@
 #include <atomic>
 #include <esp_timer.h>
+#include <esp_log.h>
 #include "ui/apps/book/reader/book_auto_turn.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/apps/book/book_nav.h"
 #include "ui/apps/book/book_screen_priv.h"
 #include "business/reader/book_reader_prefs.h"
+#include "business/audiobook/audiobook_prefs.h"
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/apps/standby/standby_screen.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
 
-static lv_timer_t* s_auto_turn_timer = nullptr;
 static std::atomic<bool> s_auto_turn_enabled{false};
 static std::atomic<bool> s_auto_turn_pending{false};
 static bool s_auto_turn_ready = false;
 static std::atomic<int64_t> s_auto_turn_due_us{0};
+
+static void ExecuteReaderAutoTurn(void*);
 
 static bool AutoTurnReadingVisible() {
     const auto& st = Book_State();
@@ -27,14 +31,15 @@ static bool AutoTurnReadingVisible() {
            !st.reader.deferred_cleanup && !st.reader.prefs_reopen_pending && !st.reader.layout_again;
 }
 
-static void OnReaderAutoTurnTick(lv_timer_t*) {
+void PollReaderAutoTurn() {
     auto& st = Book_State();
     if (!s_auto_turn_enabled) {
         return;
     }
     // 菜单、触摸和前台翻页完成后重新计时，后台编排不推迟当前可读页。
-    if (!AutoTurnReadingVisible() || TouchUiFingerIsDown() || TouchUiHasPendingEdges() || s_auto_turn_pending.load() ||
-        ReaderPageWorkPending() || s_reader_paint.seq.load() != s_reader_paint.done.load()) {
+    if (AudiobookPrefsEnabled() || !AutoTurnReadingVisible() || TouchUiFingerIsDown() || TouchUiHasPendingEdges() ||
+        s_auto_turn_pending.load() || ReaderPageWorkPending() ||
+        s_reader_paint.seq.load() != s_reader_paint.done.load()) {
         s_auto_turn_ready = false;
         ResetReaderAutoTurnDeadline();
         return;
@@ -52,9 +57,12 @@ static void OnReaderAutoTurnTick(lv_timer_t*) {
         return;
     }
     ResetReaderAutoTurnDeadline();
-    // Keep auto turns separate so a manual event can cancel one before rendering.
+    // 导航必须在重绘之外提交，否则会被尚未完成的重绘序号拦截。
     s_auto_turn_pending.store(true);
-    RequestRenderReaderPage();
+    if (!ScreenLvAsync(ExecuteReaderAutoTurn)) {
+        s_auto_turn_pending.store(false);
+        ESP_LOGW("BookAutoTurn", "operation=enqueue result=queue_full retry=next_interval");
+    }
 }
 
 bool ReaderAutoTurnEnabled() {
@@ -66,10 +74,7 @@ void SetReaderAutoTurnEnabled(bool enabled) {
         StopReaderAutoTurn();
         return;
     }
-    if (!s_auto_turn_timer) {
-        s_auto_turn_timer = lv_timer_create(OnReaderAutoTurnTick, 200, nullptr);
-    }
-    s_auto_turn_enabled = s_auto_turn_timer != nullptr;
+    s_auto_turn_enabled = true;
     s_auto_turn_ready = false;
     ResetReaderAutoTurnDeadline();
 }
@@ -78,10 +83,6 @@ void StopReaderAutoTurn() {
     s_auto_turn_enabled = false;
     s_auto_turn_pending.store(false);
     s_auto_turn_ready = false;
-    if (s_auto_turn_timer) {
-        lv_timer_del(s_auto_turn_timer);
-        s_auto_turn_timer = nullptr;
-    }
 }
 
 void ResetReaderAutoTurnDeadline() {
@@ -104,14 +105,14 @@ void ReaderAutoTurnManualInput() {
     ResetReaderAutoTurnDeadline();
 }
 
-bool ConsumeReaderAutoTurnRequest() {
+static void ExecuteReaderAutoTurn(void*) {
     if (!s_auto_turn_pending.exchange(false)) {
-        return false;
+        return;
     }
-    if (!s_auto_turn_enabled.load() || !AutoTurnReadingVisible() || ReaderPageWorkPending() || TouchUiFingerIsDown() ||
-        TouchUiHasPendingEdges()) {
+    if (!s_auto_turn_enabled.load() || AudiobookPrefsEnabled() || !AutoTurnReadingVisible() ||
+        ReaderPageWorkPending() || TouchUiFingerIsDown() || TouchUiHasPendingEdges()) {
         ResetReaderAutoTurnDeadline();
-        return false;
+        return;
     }
-    return true;
+    RequestReaderNavigation(BookSession::NavigationKind::kDelta, 1);
 }

@@ -8,7 +8,7 @@ void Network_OnPwdCancel(lv_event_t* e);
 /** @brief 清空当前密码缓冲 */
 void Network_ClearPassword();
 
-/** @brief 刷新密码与末尾静态 I 光标 */
+/** @brief 刷新密码输入框内容 */
 void Network_RefreshPasswordDisplay();
 
 /** @brief 构建 WiFi 密码输入页 */
@@ -21,7 +21,7 @@ void Network_OpenPasswordPage(const std::string& ssid, wifi_auth_mode_t authmode
 void Network_OnPwdConnect(lv_event_t* e);
 
 /** @brief 关闭密码页并清理临时 UI */
-void Network_ClosePasswordPage(const char* reason);
+void Network_ClosePasswordPage();
 
 /** @brief 密码缓冲退一格 */
 void Network_BackspacePassword();

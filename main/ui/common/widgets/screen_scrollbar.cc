@@ -180,9 +180,10 @@ void ScreenScrollbarPoll() {
     DiscoverScrollbars(lv_screen_active());
     DiscoverScrollbars(lv_layer_top());
     DiscoverScrollbars(lv_layer_sys());
+    const uint32_t checked_at = lv_tick_get();
     for (auto* state = s_scrollbars; state; state = state->next) {
         state->active = state->seen;
-        if (state->active && state->visible && now - state->shown_at >= kScrollbarVisibleMs &&
+        if (state->active && state->visible && checked_at - state->shown_at >= kScrollbarVisibleMs &&
             !lv_obj_has_state(state->viewport, LV_STATE_SCROLLED)) {
             SetScrollbarVisible(state, false);
         }

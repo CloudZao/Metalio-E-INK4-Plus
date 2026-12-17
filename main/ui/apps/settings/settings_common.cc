@@ -4,6 +4,7 @@
 #include <esp_log.h>
 #include "assets/lang_config.h"
 #include "assets/lang_reader.h"
+#include "infra/network/endpoints/api_endpoints.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/common/drawing/ui_theme.h"
@@ -13,11 +14,12 @@
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/screen_scrollbar.h"
+#include "ui/common/widgets/ui_qrcode.h"
+#include "ui/home/reading/reading_nav.h"
 
 LV_FONT_DECLARE(font_awesome_30_1);
 
 struct SettingsPagingState {
-    int full_height; // 初始视口高度
     int index; // 当前目录批次
     int count; // 已知目录批数
 };
@@ -130,29 +132,6 @@ static void LayoutSettingsListRow(lv_event_t* event) {
     }
 }
 
-static bool TextCrossesEdge(lv_obj_t* object, int edge) {
-    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) {
-        return false;
-    }
-    if (lv_obj_check_type(object, &lv_label_class)) {
-        lv_area_t area;
-        lv_obj_get_coords(object, &area);
-        const auto* font = lv_obj_get_style_text_font(object, LV_PART_MAIN);
-        const int stride = font->line_height + lv_obj_get_style_text_line_space(object, LV_PART_MAIN);
-        for (int top = area.y1; top <= area.y2; top += std::max(1, stride)) {
-            if (edge > top && edge < top + font->line_height) {
-                return true;
-            }
-        }
-    }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i) {
-        if (TextCrossesEdge(lv_obj_get_child(object, i), edge)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static void SettingsPagingEvent(lv_event_t* event) {
     auto* page = lv_event_get_current_target_obj(event);
     if (lv_event_get_target_obj(event) != page) {
@@ -162,35 +141,8 @@ static void SettingsPagingEvent(lv_event_t* event) {
     if (lv_event_get_code(event) == LV_EVENT_DELETE) {
         lv_free(state);
     } else if (lv_event_get_code(event) == LV_EVENT_LAYOUT_CHANGED) {
-        const int full_height = state->full_height;
-        if (state->count == 1 && lv_obj_get_scroll_y(page) == 0 && full_height > 0) {
-            lv_area_t area;
-            lv_obj_get_coords(page, &area);
-            for (int inset = 0; inset <= ScreenTextHeight(); ++inset) {
-                if (!TextCrossesEdge(page, area.y1 + full_height - inset - 1)) {
-                    if (lv_obj_get_style_height(page, LV_PART_MAIN) != full_height - inset) {
-                        lv_obj_set_height(page, full_height - inset);
-                    }
-                    break;
-                }
-            }
-        }
         UpdateSettingsDrag(page, *state);
     }
-}
-
-static int LastSettingsScrollStop(lv_obj_t* page) {
-    lv_area_t area;
-    lv_obj_get_coords(page, &area);
-    const int current = lv_obj_get_scroll_y(page);
-    const int maximum = current + lv_obj_get_scroll_bottom(page);
-    for (int candidate = maximum; candidate >= std::max<int>(0, maximum - lv_area_get_height(&area)); --candidate) {
-        const int delta = candidate - current;
-        if (!TextCrossesEdge(page, area.y1 + delta) && !TextCrossesEdge(page, area.y2 + delta)) {
-            return candidate;
-        }
-    }
-    return 0;
 }
 
 static void PageGesture(lv_event_t* event) {
@@ -211,7 +163,7 @@ static void DrawSettingsScrollbar(lv_event_t* event) {
             return;
         }
     }
-    const int local_maximum = LastSettingsScrollStop(page);
+    const int local_maximum = std::max<int>(0, lv_obj_get_scroll_y(page) + lv_obj_get_scroll_bottom(page));
     const int current = std::clamp<int>(lv_obj_get_scroll_y(page), 0, local_maximum);
     ScreenScrollbarDrawRange(event, current, local_maximum, lv_obj_get_height(page) - 2 * UiSy(4),
                              {UiSx(3), UiSx(2) + 2, UiSy(16)});
@@ -262,6 +214,18 @@ static void LayoutSettingsListGroup(lv_event_t* event) {
             lv_obj_set_style_border_width(row, border, 0);
         }
     }
+}
+
+lv_coord_t SettingsNavigationHeight() {
+    return UiThemeIsReading() ? kReadingNavigationHeight : 0;
+}
+
+lv_coord_t SettingsCreateNavigation(lv_obj_t* screen) {
+    const lv_coord_t height = SettingsNavigationHeight();
+    if (height > 0) {
+        ReadingCreateNavigation(screen, ReadingTab::Settings);
+    }
+    return height;
 }
 
 void SettingsStyleBrightnessButton(lv_obj_t* button) {
@@ -400,44 +364,35 @@ bool SettingsScrollPage(lv_obj_t* page, int direction) {
     if (const auto* paging = FindSettingsPaging(page); paging && paging->count != 1) {
         return false;
     }
+    if (!page) {
+        return false;
+    }
+    lv_obj_update_layout(page);
     ScreenScrollbarShow(page);
-    if (!page || lv_obj_get_scroll_top(page) + lv_obj_get_scroll_bottom(page) <= 0) {
-        return false;
-    }
-    lv_area_t area;
-    lv_obj_get_coords(page, &area);
     const int current = lv_obj_get_scroll_y(page);
-    const int maximum = LastSettingsScrollStop(page);
-    const int step = lv_area_get_height(&area) * 9 / 10;
-    int target = std::clamp(current + (direction > 0 ? step : -step), 0, maximum);
-    // 控件边框可以露出半行；停靠边界须避开文字行。
+    const int maximum = std::max<int>(0, current + lv_obj_get_scroll_bottom(page));
+    const int step = std::max<int>(1, lv_obj_get_height(page) * 9 / 10);
+    const int target = std::clamp(current + (direction > 0 ? step : -step), 0, maximum);
     if (target == current) {
-        return false;
-    }
-    const int preferred = target;
-    bool found = false;
-    for (int distance = 0; distance < lv_area_get_height(&area); ++distance) {
-        for (int candidate : {preferred - distance, preferred + distance}) {
-            if (candidate < 0 || candidate > maximum || (direction > 0 ? candidate <= current : candidate >= current)) {
-                continue;
-            }
-            const int delta = candidate - current;
-            if (!TextCrossesEdge(page, area.y1 + delta) && !TextCrossesEdge(page, area.y2 + delta)) {
-                target = candidate;
-                found = true;
-                break;
-            }
-        }
-        if (found) {
-            break;
-        }
-    }
-    if (!found) {
         return false;
     }
     lv_obj_scroll_to_y(page, target, LV_ANIM_OFF);
     lv_obj_invalidate(page);
     return true;
+}
+
+bool SettingsHandleScrollKey(lv_obj_t* page, const char* key, bool consume_boundary) {
+    if (!page || !key) {
+        return false;
+    }
+    if (std::strcmp(key, "vk_prev") == 0) {
+        return SettingsScrollPage(page, -1) || consume_boundary;
+    }
+    if (std::strcmp(key, "vk_next") == 0) {
+        SettingsScrollPage(page, 1);
+        return true;
+    }
+    return false;
 }
 
 void SettingsScrollToListRow(lv_obj_t* viewport, lv_obj_t* row) {
@@ -469,7 +424,7 @@ void SettingsAttachPagedScroll(lv_obj_t* page) {
         ESP_LOGE("Settings", "operation=paging stage=allocate result=no_memory");
         return;
     }
-    *state = {lv_obj_get_style_height(page, LV_PART_MAIN), 0, 1};
+    *state = {0, 1};
     if (!lv_obj_add_event_cb(page, SettingsPagingEvent, LV_EVENT_ALL, state)) {
         lv_free(state);
         ESP_LOGE("Settings", "operation=paging stage=events result=no_memory");
@@ -480,9 +435,6 @@ void SettingsSetPagedRange(lv_obj_t* page, int index, int count) {
     if (auto* state = FindSettingsPaging(page)) {
         state->count = std::max(0, count);
         state->index = state->count > 0 ? std::clamp(index, 0, state->count - 1) : 0;
-        if (state->count != 1 && state->full_height > 0) {
-            lv_obj_set_height(page, state->full_height);
-        }
         UpdateSettingsDrag(page, *state);
         ScreenScrollbarShow(page);
         lv_obj_invalidate(page);
@@ -536,24 +488,6 @@ lv_obj_t* SettingsCreateListGroup(lv_obj_t* page) {
     lv_obj_clear_flag(group, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
     lv_obj_add_event_cb(group, LayoutSettingsListGroup, LV_EVENT_LAYOUT_CHANGED, nullptr);
     return group;
-}
-
-lv_obj_t* SettingsCreateBackButton(lv_obj_t* parent, lv_event_cb_t callback) {
-    auto* button = lv_button_create(parent);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, UiSx(48), UiSy(48));
-    lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLLABLE);
-    HapticAttachClick(button);
-    auto* arrow = lv_label_create(button);
-    lv_label_set_text(arrow, FONT_AWESOME_ANGLE_LEFT);
-    lv_obj_set_style_text_font(arrow, &font_awesome_30_1, 0);
-    lv_obj_set_style_text_color(arrow, UiColorForeground(), 0);
-    lv_obj_clear_flag(arrow, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_center(arrow);
-    if (callback) {
-        lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
-    }
-    return button;
 }
 
 static lv_obj_t *SettingsHelpContainer(lv_obj_t *parent) {
@@ -672,6 +606,9 @@ static void BuildBookFontHelp(lv_obj_t *content) {
         const char *body; // 操作说明
     };
     SettingsHelpText(content, LangString_BOOK_FONT_HELP_INTRO);
+    auto *qr_row = SettingsHelpContainer(content);
+    lv_obj_set_flex_align(qr_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ApQrPaint(ApQrCreate(qr_row), kApiFontPackDownloadUrl);
     const Step groups[][4] = {
         {{LangString_BOOK_FONT_HELP_USB_1_TITLE, LangString_BOOK_FONT_HELP_USB_1},
          {LangString_BOOK_FONT_HELP_USB_2_TITLE, LangString_BOOK_FONT_HELP_USB_2},

@@ -7,14 +7,14 @@
 #include <new>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
-#include "sysmgmt/power/policy/power_policy.h"
-#include "infra/tasks/task_create.h"
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
 #include <lvgl.h>
 #include <unistd.h>
+#include "sysmgmt/power/policy/power_policy.h"
+#include "infra/tasks/task_create.h"
 #include "assets/lang_screen.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/apps/book/shelf/book_shelf_ops.h"
@@ -207,26 +207,26 @@ void OpenBookWorker(void* arg) {
     vTaskDeleteWithCaps(nullptr);
 }
 
-void BackToLibraryAsync(void* /*user_data*/) {
-    CancelBookDetails();
-    ScreenNavigateReplace(Book_State().shelf.back_root == BookUiState::NavRoot::kShelf
-                              ? CreateBookshelfScreen : BookScreen::Create);
-}
-
 void LeaveReaderToLibraryAsync(void* /*user_data*/) {
-    ReleaseReaderSessionForLeave();
-    BackToLibraryAsync(nullptr);
+    if (Book_State().reader.read_scr != lv_screen_active()) {
+        return;
+    }
+    // 切页落地后由目标页入口或系统导航释放会话，导航取消时保留可用正文。
+    CancelBookDetails();
+    if (Book_State().shelf.back_root == BookUiState::NavRoot::kShelf) {
+        ScreenNavigateReplace(CreateBookshelfScreen);
+    } else {
+        BackToReadingHomeAsync(nullptr);
+    }
 }
 
 void OpenShelfBookAsync(void* user_data) {
-    CancelListCoverFill();
-    CancelShelfDirectory();
     const int index = static_cast<int>(reinterpret_cast<intptr_t>(user_data));
     auto& st = Book_State();
-    if (index < 0 || index >= static_cast<int>(st.shelf.books.size())) {
+    if (st.shelf.list_scr != lv_screen_active() || st.shelf.directory_loading || index < 0 ||
+        index >= static_cast<int>(st.shelf.books.size())) {
         return;
     }
-    st.shelf.selected = index;
     const char* screen = VkKey_ActiveScreen();
     if (screen != nullptr && std::strcmp(screen, kScreenBookshelf) == 0) {
         st.shelf.back_root = BookUiState::NavRoot::kShelf;
@@ -242,7 +242,15 @@ void OpenBookshelfAsync(void* /*user_data*/) {
 }
 
 void BackToReadingHomeAsync(void* /*user_data*/) {
-    ScreenNavigateReplace(BookScreen::Create);
+    const auto& st = Book_State();
+    if (lv_screen_active() != st.shelf.list_scr && lv_screen_active() != st.reader.read_scr) {
+        return;
+    }
+    if (UiThemeIsReading()) {
+        ScreenNavigateBack();
+    } else {
+        ScreenNavigateReplace(BookScreen::Create);
+    }
 }
 
 void OnContinueReadingClicked(lv_event_t* e) {
@@ -414,9 +422,15 @@ void StartReadAsync(void* user_data) {
     ESP_LOGI(TAG, "start read idx=%d ", index);
     ScreenNavigateReplace([] {
         auto& shelf = Book_State().shelf;
+        if (shelf.directory_loading || shelf.shelf_multi) {
+            return lv_screen_active();
+        }
         if (shelf.selected < 0 || shelf.selected >= static_cast<int>(shelf.books.size())) {
             return BookScreen::Create();
         }
+        // 确认切入正文后再停止目录计数和封面回填，导航取消时保留书架翻页能力。
+        CancelListCoverFill();
+        CancelShelfDirectory();
         return CreateReaderScreen(shelf.books[static_cast<size_t>(shelf.selected)]);
     });
 }

@@ -10,6 +10,7 @@
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
 #include "bluetooth_audio.h"
+#include "bt_chip_ota.h"
 #include "infra/tasks/task_create.h"
 #include "boards/common/audio/audio_codec.h"
 #include "boards/common/board/board.h"
@@ -22,7 +23,6 @@ static constexpr const char* TAG = "BluetoothAudio";
 
 static BluetoothAudioConfig s_config{};
 
-static constexpr int kRetries = 3;                    // 首次失败后的最大重试次数
 static constexpr int kAckTimeoutMs = 1000;            // 模式成功应答等待上限
 static constexpr int64_t kBootSettleUs = 700000;      // 重新上电后的稳定时间
 static std::atomic<bool> s_powered{true};             // 蓝牙芯片供电状态
@@ -269,8 +269,27 @@ static void NotifyBootResetDone() {
     }
 }
 
+/**
+ * @brief AT 一直无应答时的兜底：芯片可能因升级中途 ESP 复位而停在 OTA 模式，发 0x0B 中止重启后重试
+ */
+static bool RecoverUnresponsiveChip(unsigned epoch) {
+    if (!BtChipOta_SendAbortReboot()) {
+        return false;
+    }
+    for (int attempt = 0; attempt < 2 && PowerUnchanged(epoch); ++attempt) {
+        if (ApplyMode(epoch)) {
+            ESP_LOGI(TAG, "Audio mode recovered after chip recovery");
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    return false;
+}
+
 static void ModeWorker(void*) {
     bool boot_reset = s_config.reset_on_boot;
+    // GPIO 共享串口需尽快交还板级初始化，音频失败时不自动发送 OTA 中止命令。
+    const int retries = s_config.shared_gpio_uart ? 0 : 3;
     if (!boot_reset) {
         NotifyBootResetDone();
     }
@@ -279,7 +298,7 @@ static void ModeWorker(void*) {
         PowerNeedHold power(PowerNeed::PeripheralReset);
         unsigned epoch = s_power_epoch.load();
         bool success = false;
-        for (int attempt = 0; attempt <= kRetries; ++attempt) {
+        for (int attempt = 0; attempt <= retries; ++attempt) {
             const char* stage = "reset";
             bool reset_ok = true;
             if (boot_reset) {
@@ -307,11 +326,14 @@ static void ModeWorker(void*) {
                 }
                 stage = "mode_ack";
             }
-            ESP_LOGW(TAG, "Audio initialization failed stage=%s attempt=%d/%d", stage, attempt + 1, kRetries + 1);
-            if (attempt == kRetries || (reset_ok && !PowerUnchanged(epoch))) {
+            ESP_LOGW(TAG, "Audio initialization failed stage=%s attempt=%d/%d", stage, attempt + 1, retries + 1);
+            if (attempt == retries || (reset_ok && !PowerUnchanged(epoch))) {
                 break;
             }
             vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        if (!success && !s_config.shared_gpio_uart && PowerUnchanged(epoch)) {
+            success = RecoverUnresponsiveChip(epoch);
         }
         if (s_power_epoch.load() == epoch) {
             s_ready_epoch.store(success ? epoch : ~0U);
@@ -333,9 +355,11 @@ AudioCodec* BluetoothAudio_GetCodec() {
 void BluetoothAudio_Init(const BluetoothAudioConfig& config, void (*on_boot_reset_done)()) {
     s_config = config;
     s_boot_reset_done = on_boot_reset_done;
-    BluetoothAudio_SetPa(false);
+    if (!s_config.shared_gpio_uart) {
+        BluetoothAudio_SetPa(false);
+    }
     auto& uart = SimpleUart::getInstance();
-    if (!uart.begin(BT_AUDIO_TX_PIN, BT_AUDIO_RX_PIN, 115200, config.uart_port)) {
+    if (!uart.begin(BT_AUDIO_TX_PIN, BT_AUDIO_RX_PIN, 115200, config.uart_port, config.shared_gpio_uart)) {
         s_completed_epoch.store(s_power_epoch.load());
         ESP_LOGE(TAG, "BT UART initialization failed");
         NotifyBootResetDone();
@@ -351,7 +375,9 @@ void BluetoothAudio_Init(const BluetoothAudioConfig& config, void (*on_boot_rese
         return;
     }
     s_worker.store(worker);
-    BluetoothAudio_RequestModeInit();
+    if (!s_config.shared_gpio_uart) {
+        BluetoothAudio_RequestModeInit();
+    }
 }
 
 void BluetoothAudio_RequestModeInit() {

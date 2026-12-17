@@ -4,7 +4,7 @@
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/settings/settings_test/settings_test_battery_screen.h"
 #include "assets/lang_config.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/cx25601n.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/widgets/screen_common.h"
@@ -27,10 +27,16 @@ struct SettingsTestBatRow {
 };
 
 static lv_obj_t* s_scr = nullptr;
+static lv_obj_t* s_body = nullptr;
 static bool s_alive = false;
 
 static SettingsTestBatRow s_gauge;
 static SettingsTestBatRow s_soc;
+static SettingsTestBatRow s_mode;
+static SettingsTestBatRow s_chip;
+static SettingsTestBatRow s_design;
+static SettingsTestBatRow s_fcc;
+static SettingsTestBatRow s_rm;
 static SettingsTestBatRow s_soc_raw;
 static SettingsTestBatRow s_volt;
 static SettingsTestBatRow s_volt_range;
@@ -154,71 +160,59 @@ static void Poll() {
     }
 
     char buf[48];
-    auto& gauge = Bq27220Gauge::GetInstance();
+    auto& gauge = BatteryGauge::GetInstance();
 
-    bool gauge_ok = false;
     int level = 0;
     bool charging = false;
     bool discharging = false;
-    uint16_t mv = 0;
-    int16_t ma = 0;
-    bool have_mv = false;
-    bool have_ma = false;
-    int raw_pct = -1;
+    BatteryGauge::Sample sample;
+    const bool ready = gauge.IsReady();
+    const bool gauge_ok = ready && gauge.GetBatteryLevel(level, charging, discharging, &sample);
+    const bool chip = sample.chip_soc;
+    const uint16_t mv = sample.mv;
+    const int16_t ma = sample.ma;
+    const char* unavailable = ready ? LangString_SETTINGS_TEST_READ_FAIL : "--";
+    SetValue(s_gauge, ready ? gauge.GetModelName() : LangString_SETTINGS_TEST_NOT_DETECTED);
+    SetValue(s_mode, !ready ? "--" : (chip ? LangString_SETTINGS_TEST_BATTERY_CHIP
+                                           : LangString_SETTINGS_TEST_BATTERY_CURVE));
+    if (lv_obj_has_flag(lv_obj_get_parent(s_chip.value), LV_OBJ_FLAG_HIDDEN) == chip) {
+        lv_obj_set_flag(lv_obj_get_parent(s_soc_raw.value), LV_OBJ_FLAG_HIDDEN, chip);
+        for (auto* row : {&s_chip, &s_design, &s_fcc, &s_rm}) {
+            lv_obj_set_flag(lv_obj_get_parent(row->value), LV_OBJ_FLAG_HIDDEN, !chip);
+        }
+    }
 
-    if (!gauge.IsReady()) {
-        SetValue(s_gauge, LangString_SETTINGS_TEST_NOT_DETECTED);
-        SetValue(s_soc, "--");
-        SetValue(s_soc_raw, "--");
-        SetValue(s_volt, "--");
-        SetValue(s_volt_range, "--");
-        SetValue(s_curr, "--");
-        SetValue(s_gauge_chg, "--");
+    auto show = [&](SettingsTestBatRow& row, unsigned value, const char* unit) {
+        std::snprintf(buf, sizeof(buf), "%u%s", value, unit);
+        SetValue(row, gauge_ok ? buf : "--");
+    };
+    show(s_soc, level, "%");
+    int raw_pct = sample.percent;
+    if (gauge_ok && !chip) {
+        raw_pct = static_cast<int>(BatteryGauge::VoltageToPercent(mv, ma > 5) + 0.5f);
+    }
+    show(chip ? s_chip : s_soc_raw, raw_pct, "%");
+    if (chip) {
+        show(s_design, sample.design_mah, " mAh");
+        show(s_fcc, sample.full_mah, " mAh");
+        show(s_rm, sample.remaining_mah, " mAh");
+    }
+    SetValue(s_gauge_chg, !gauge_ok ? "--" : charging ? LangString_SETTINGS_TEST_BATTERY_CHARGING
+                            : discharging ? LangString_SETTINGS_TEST_BATTERY_DISCHARGING
+                                          : LangString_SETTINGS_TEST_BATTERY_IDLE_LOAD);
+    if (mv) {
+        TrackVoltage(mv);
+        std::snprintf(buf, sizeof(buf), "%u mV", static_cast<unsigned>(mv));
+        SetValue(s_volt, buf);
+        std::snprintf(buf, sizeof(buf), "%u~%u Δ%u", static_cast<unsigned>(s_volt_min),
+                      static_cast<unsigned>(s_volt_max), static_cast<unsigned>(s_volt_max - s_volt_min));
+        SetValue(s_volt_range, buf);
+        std::snprintf(buf, sizeof(buf), "%+d mA", static_cast<int>(ma));
+        SetValue(s_curr, buf);
     } else {
-        SetValue(s_gauge, LangString_SETTINGS_TEST_OK);
-        gauge_ok = gauge.GetBatteryLevel(level, charging, discharging);
-        have_mv = gauge.ReadVoltageMv(mv);
-        have_ma = gauge.ReadCurrentMa(ma);
-        if (gauge_ok && have_mv && have_ma) {
-            raw_pct = static_cast<int>(Bq27220Gauge::VoltageToPercent(mv, ma > 5) + 0.5f);
-        }
-
-        if (gauge_ok) {
-            std::snprintf(buf, sizeof(buf), "%d%%", level);
-            SetValue(s_soc, buf);
-            SetValue(s_gauge_chg, charging ? LangString_SETTINGS_TEST_BATTERY_CHARGING
-                                           : (discharging ? LangString_SETTINGS_TEST_BATTERY_DISCHARGING
-                                                          : LangString_SETTINGS_TEST_BATTERY_IDLE_LOAD));
-        } else {
-            SetValue(s_soc, "--");
-            SetValue(s_gauge_chg, "--");
-        }
-
-        if (have_mv) {
-            TrackVoltage(mv);
-            std::snprintf(buf, sizeof(buf), "%u mV", static_cast<unsigned>(mv));
-            SetValue(s_volt, buf);
-            if (raw_pct >= 0) {
-                std::snprintf(buf, sizeof(buf), "%d%%", raw_pct);
-            } else {
-                std::snprintf(buf, sizeof(buf), "--");
-            }
-            SetValue(s_soc_raw, buf);
-            std::snprintf(buf, sizeof(buf), "%u~%u Δ%u", static_cast<unsigned>(s_volt_min),
-                          static_cast<unsigned>(s_volt_max), static_cast<unsigned>(s_volt_max - s_volt_min));
-            SetValue(s_volt_range, buf);
-        } else {
-            SetValue(s_volt, LangString_SETTINGS_TEST_READ_FAIL);
-            SetValue(s_soc_raw, "--");
-            SetValue(s_volt_range, "--");
-        }
-
-        if (have_ma) {
-            std::snprintf(buf, sizeof(buf), "%+d mA", static_cast<int>(ma));
-            SetValue(s_curr, buf);
-        } else {
-            SetValue(s_curr, LangString_SETTINGS_TEST_READ_FAIL);
-        }
+        SetValue(s_volt, unavailable);
+        SetValue(s_volt_range, "--");
+        SetValue(s_curr, unavailable);
     }
 
     bool cx_ok = cx25601n_is_ready();
@@ -298,13 +292,27 @@ static void Poll() {
         SetValue(s_mismatch, "--");
     }
 
-    if (have_mv || have_ma) {
-        ESP_LOGI(TAG, "soc=%d%% raw=%d%% mv=%u(%u~%u) ma=%+d chg=%d cx=%s/%s en=%d", gauge_ok ? level : -1, raw_pct,
+    if (mv) {
+        ESP_LOGD(TAG, "soc=%d%% raw=%d%% mv=%u(%u~%u) ma=%+d chg=%d cx=%s/%s en=%d", gauge_ok ? level : -1, gauge_ok ? raw_pct : -1,
                  static_cast<unsigned>(mv), static_cast<unsigned>(s_volt_min), static_cast<unsigned>(s_volt_max),
-                 have_ma ? static_cast<int>(ma) : 0, charging ? 1 : 0,
+                 static_cast<int>(ma), charging ? 1 : 0,
                  have_vbus ? cx25601n_vbus_stat_str(vbus_stat) : "-",
                  have_chrg ? cx25601n_chrg_stat_str(chrg_stat) : "-", chg_en ? 1 : 0);
     }
+}
+
+static bool OnBatteryKey(const char* key) {
+    return s_alive && SettingsHandleScrollKey(s_body, key);
+}
+
+static bool OnBatteryPageKey(const char* key, bool long_press) {
+    if (!s_alive || !s_body) {
+        return false;
+    }
+    if (!long_press) {
+        return SettingsHandleScrollKey(s_body, key, true);
+    }
+    return true;
 }
 
 static void OnDeleted(lv_event_t* e) {
@@ -313,8 +321,14 @@ static void OnDeleted(lv_event_t* e) {
     }
     s_alive = false;
     s_scr = nullptr;
+    s_body = nullptr;
     s_gauge = {};
     s_soc = {};
+    s_mode = {};
+    s_chip = {};
+    s_design = {};
+    s_fcc = {};
+    s_rm = {};
     s_soc_raw = {};
     s_volt = {};
     s_volt_range = {};
@@ -329,12 +343,12 @@ static void OnDeleted(lv_event_t* e) {
     s_have_volt = false;
     s_volt_min = 0;
     s_volt_max = 0;
-    ESP_LOGI(TAG, "battery test screen deleted");
+    ESP_LOGD(TAG, "battery test screen deleted");
 }
 
 
 lv_obj_t* SettingsTestBatteryScreen::Create() {
-    ESP_LOGI(TAG, "create battery test screen");
+    ESP_LOGD(TAG, "create battery test screen");
 
     s_alive = false;
     s_have_volt = false;
@@ -352,6 +366,7 @@ lv_obj_t* SettingsTestBatteryScreen::Create() {
     EpdStatusBar status = ScreenCreateStatusBar(scr);
 
     lv_obj_t* body = lv_obj_create(scr);
+    s_body = body;
     lv_obj_remove_style_all(body);
     lv_obj_set_size(body, LV_HOR_RES, LV_VER_RES - status.height);
     lv_obj_align(body, LV_ALIGN_TOP_MID, 0, status.height);
@@ -360,8 +375,7 @@ lv_obj_t* SettingsTestBatteryScreen::Create() {
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(body, 0, 0);
-    lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
+    SettingsAttachPagedScroll(body);
 
     lv_obj_t* title = lv_label_create(body);
     lv_label_set_text(title, LangString_SETTINGS_TEST_BATTERY);
@@ -369,16 +383,15 @@ lv_obj_t* SettingsTestBatteryScreen::Create() {
     lv_obj_set_style_text_color(title, UiColorForeground(), 0);
     lv_obj_clear_flag(title, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* hint = lv_label_create(body);
-    lv_label_set_text(hint, LangString_SETTINGS_TEST_BATTERY_HINT);
-    lv_obj_set_style_text_font(hint, UiFont(), 0);
-    lv_obj_set_style_text_color(hint, UiColorForeground(), 0);
-    lv_obj_set_style_pad_bottom(hint, 4, 0);
-    lv_obj_clear_flag(hint, LV_OBJ_FLAG_CLICKABLE);
-
     s_gauge = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_GAUGE);
-    s_soc = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_SOC_SMOOTH);
+    s_mode = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_MODE);
+    s_soc = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_SOC);
     s_soc_raw = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_SOC_RAW);
+    s_chip = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_CHIP);
+    lv_obj_add_flag(lv_obj_get_parent(s_soc_raw.value), LV_OBJ_FLAG_HIDDEN);
+    s_design = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_DESIGN);
+    s_fcc = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_FCC);
+    s_rm = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_RM);
     s_volt = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_VOLT);
     s_volt_range = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_VOLT_RANGE);
     s_curr = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_CURR);
@@ -391,7 +404,10 @@ lv_obj_t* SettingsTestBatteryScreen::Create() {
     s_mismatch = CreateRow(body, LangString_SETTINGS_TEST_BATTERY_MATCH);
 
     ScreenSetIsHome(false);
-    VkKey_AttachScreen(scr, kScreenId, VkKeyScreenDesc{SettingsTestBatteryScreen::Create});
+    VkKeyScreenDesc keys{SettingsTestBatteryScreen::Create};
+    keys.on_key = OnBatteryKey;
+    keys.on_page_key = OnBatteryPageKey;
+    VkKey_AttachScreen(scr, kScreenId, keys);
 
     s_alive = true;
     Poll();

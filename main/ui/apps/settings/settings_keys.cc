@@ -25,6 +25,7 @@
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/screen_layout.h"
 #include "ui/common/widgets/screen_options.h"
 #include "ui/common/widgets/screen_text.h"
 
@@ -128,17 +129,6 @@ static lv_obj_t *Text(lv_obj_t *parent, const char *text, bool centered = false)
     lv_obj_set_style_text_color(label, UiColorForeground(), 0);
     lv_obj_set_style_text_align(label, centered ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     return label;
-}
-
-static void Arrow(lv_obj_t *parent, bool left) {
-    static const lv_point_precise_t right_points[] = {{0, 0}, {UiSx(5), UiSy(5)}, {0, UiSy(10)}};
-    static const lv_point_precise_t left_points[] = {{UiSx(5), 0}, {0, UiSy(5)}, {UiSx(5), UiSy(10)}};
-    auto *arrow = lv_line_create(parent);
-    lv_line_set_points(arrow, left ? left_points : right_points, 3);
-    lv_obj_set_style_line_color(arrow, UiColorForeground(), 0);
-    lv_obj_set_style_line_width(arrow, UiSx(2), 0);
-    lv_obj_align(arrow, left ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, left ? UiSx(10) : -UiSx(14), 0);
-    lv_obj_clear_flag(arrow, LV_OBJ_FLAG_CLICKABLE);
 }
 
 static void BuildEditor();
@@ -418,24 +408,49 @@ lv_obj_t *SettingsKeysCreate() {
     lv_obj_set_style_bg_opa(s_editor, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_editor, LV_OBJ_FLAG_SCROLLABLE);
     const auto bar = ScreenCreateStatusBar(s_editor);
-    auto *back = lv_obj_create(s_editor);
-    lv_obj_remove_style_all(back);
-    lv_obj_set_pos(back, UiSx(16), bar.height + UiSy(8));
-    lv_obj_set_size(back, LV_HOR_RES - UiSx(32), UiSy(48));
-    lv_obj_clear_flag(back, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(back);
-    lv_obj_add_event_cb(back, [](lv_event_t *) { ScreenNavigateBack(); }, LV_EVENT_CLICKED, nullptr);
-    auto *title = lv_label_create(back);
-    lv_label_set_text(title, KeyName(s_key));
-    lv_obj_set_style_text_font(title, UiFont(UiFontRole::Emphasis), 0);
-    lv_obj_set_style_text_color(title, UiColorForeground(), 0);
-    lv_obj_align(title, LV_ALIGN_LEFT_MID, UiSx(40), 0);
-    Arrow(back, true);
+    const bool reading = UiThemeIsReading();
+    const int side = ScreenPageInset(UiSx(16));
+    const int width = reading ? kScreenListContentWidth : LV_HOR_RES - UiSx(32);
+    auto go_back = [](lv_event_t *) { ScreenNavigateBack(); };
+    auto *header = ScreenCreatePageHeader(s_editor, bar.height);
+    // 两种标题布局均保留整行点按返回。
+    if (reading) {
+        auto *back = ScreenCreateBackButton(header, go_back);
+        lv_obj_set_width(back, width);
+        lv_obj_align(back, LV_ALIGN_LEFT_MID, side, 0);
+        ScreenCreatePageTitle(back, KeyName(s_key), kScreenTitleSide);
+    } else {
+        lv_obj_set_x(header, side);
+        lv_obj_set_width(header, width);
+        lv_obj_add_flag(header, LV_OBJ_FLAG_CLICKABLE);
+        HapticAttachClick(header);
+        lv_obj_add_event_cb(header, go_back, LV_EVENT_CLICKED, nullptr);
+        auto *title = lv_label_create(header);
+        lv_label_set_text(title, KeyName(s_key));
+        lv_obj_set_style_text_font(title, ScreenListTitleFont(), 0);
+        lv_obj_set_style_text_color(title, UiColorForeground(), 0);
+        lv_obj_align(title, LV_ALIGN_LEFT_MID, UiSx(40), 0);
+        static const lv_point_precise_t points[] = {{UiSx(5), 0}, {0, UiSy(5)}, {UiSx(5), UiSy(10)}};
+        auto *arrow = lv_line_create(header);
+        lv_line_set_points(arrow, points, 3);
+        lv_obj_set_style_line_color(arrow, UiColorForeground(), 0);
+        lv_obj_set_style_line_width(arrow, UiSx(2), 0);
+        lv_obj_align(arrow, LV_ALIGN_LEFT_MID, UiSx(10), 0);
+        lv_obj_clear_flag(arrow, LV_OBJ_FLAG_CLICKABLE);
+    }
     s_body = Container(s_editor);
-    const int top = bar.height + UiSy(68);
-    lv_obj_set_pos(s_body, UiSx(16), top);
-    lv_obj_set_size(s_body, LV_HOR_RES - UiSx(32), LV_VER_RES - top - UiSy(12));
+    const int top = bar.height + kScreenListContentTop;
+    lv_obj_set_pos(s_body, side, top);
+    const int navigation = SettingsCreateNavigation(s_editor);
+    lv_obj_set_size(s_body, width, LV_VER_RES - top - UiSy(12) - navigation);
+    VkKeyScreenDesc keys{SettingsKeysCreate};
+    if (reading) {
+        SettingsAttachPagedScroll(s_body);
+        keys.on_key = [](const char *key) { return SettingsHandleScrollKey(s_body, key); };
+        keys.on_page_key = [](const char *key, bool long_press) {
+            return long_press || SettingsHandleScrollKey(s_body, key, true);
+        };
+    }
     lv_obj_add_event_cb(
         s_editor,
         [](lv_event_t *event) {
@@ -445,7 +460,7 @@ lv_obj_t *SettingsKeysCreate() {
             }
         },
         LV_EVENT_DELETE, nullptr);
-    VkKey_AttachScreen(s_editor, "key_settings", VkKeyScreenDesc{SettingsKeysCreate});
+    VkKey_AttachScreen(s_editor, "key_settings", keys);
     ScreenSetIsHome(false);
     BuildEditor();
     lv_obj_add_event_cb(s_editor, [](lv_event_t *) { BuildEditor(); }, LV_EVENT_REFRESH, nullptr);

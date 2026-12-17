@@ -11,7 +11,7 @@
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/fixed_footer.h"
 #include "ui/apps/app_store/app_store_screen.h"
-#include "ui/apps/settings/settings_common.h"
+#include "ui/common/widgets/screen_layout.h"
 #include "assets/lang_app_store.h"
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
@@ -28,6 +28,7 @@
 #include "ui/common/widgets/screen_options.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/ime/zh_CN/screen_pinyin_input.h"
+#include "ui/common/widgets/screen_keyboard.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/runtime/haptic_feedback.h"
@@ -54,23 +55,17 @@ struct AppStoreScreenPage {
     bool standby = false;                                     // 待机暂停轮询和网络请求
     bool reload_on_wake = false;                              // 有在途操作时，唤醒后重新读取实际安装状态
     lv_obj_t* root = nullptr;                                 // 页面根对象
-    lv_obj_t* list_frame = nullptr;                           // 列表外框
     lv_obj_t* count = nullptr;                                // 当前筛选及应用数量
     lv_obj_t* list = nullptr;                                 // 横向应用行列表
     lv_obj_t* page_label = nullptr;                           // 底栏页码 current/total
     lv_obj_t* detail_title = nullptr;                         // 详情标题
-    lv_obj_t* toolbar = nullptr;                              // 筛选与刷新工具栏
     lv_obj_t* search_row = nullptr;                           // 标题与工具栏之间的搜索框
     lv_obj_t* search_input = nullptr;                         // 搜索输入
     lv_obj_t* search_clear = nullptr;                         // 清空搜索
-    lv_obj_t* search_panel = nullptr;                         // 拼音输入遮罩层
     lv_obj_t* search_keyboard = nullptr;                      // 拼音键盘
-    UiModal search_modal;                                    // 搜索输入期间的按键与离页处理
     lv_obj_t* refresh_button = nullptr;                       // 刷新入口
     lv_obj_t* notice = nullptr;                               // 仅覆盖标题区域的通知
-    lv_obj_t* filter_button = nullptr;                        // 工具栏左侧筛选入口
     lv_obj_t* filter_overlay = nullptr;                       // 点击外部关闭的悬浮筛选层
-    lv_obj_t* filters = nullptr;                              // 带边框的筛选面板
     lv_obj_t* choices[7] = {};                                // 应用类别筛选按钮
     lv_obj_t* status = nullptr;                               // 仅显示空状态
     lv_obj_t* detail = nullptr;                               // 应用详情页面层
@@ -195,7 +190,7 @@ static bool CategoryMatches(const AppStoreItem& item, AppStoreScreenFilter filte
            EqualsIgnoreAsciiCase(item.category_en, zh[index]) || EqualsIgnoreAsciiCase(item.category_en, en[index]);
 }
 
-static void Layout(AppStoreScreenPage* page);
+static void RefreshStoreOverlays(AppStoreScreenPage* page);
 static void Render(AppStoreScreenPage* page);
 static void RefreshStoreSearchClear(AppStoreScreenPage* page);
 static void ApplyStoreSearch(AppStoreScreenPage* page, const char* query);
@@ -237,7 +232,7 @@ static bool FlipStoreList(int direction);
 
 static bool ScrollStorePage(int direction) {
     auto* page = s_current;
-    if (!page || page->expanded || page->confirmation || page->search_panel || page->feedback) {
+    if (!page || page->expanded || page->confirmation || page->search_keyboard || page->feedback) {
         return false;
     }
     if (page->detail) {
@@ -259,21 +254,35 @@ static lv_obj_t* Label(lv_obj_t* parent, const char* text, int width, UiFontRole
     return label;
 }
 
-static lv_obj_t* Title(lv_obj_t* parent, const char* text, int top) {
-    auto* title = Label(parent, text, LV_HOR_RES - 48, UiFontRole::Title);
-    const auto* bold = UiFont(UiFontRole::TitleEmphasis);
-    lv_obj_set_style_text_font(title, bold ? bold : UiFont(UiFontRole::Title), 0);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(title, 24, top + 24);
-    return title;
-}
+static lv_obj_t* CreateStoreSubpage(AppStoreScreenPage* page, lv_obj_t*& layer, ScreenFixedFooter& frame,
+                                    const char* text, int footer_height, lv_event_cb_t on_back) {
+    const int bar = ScreenStatusBarHeight();
+    const int height = LV_VER_RES - bar;
+    layer = Container(page->root);
+    lv_obj_set_pos(layer, 0, bar);
+    lv_obj_set_size(layer, LV_HOR_RES, height);
+    lv_obj_add_flag(layer, LV_OBJ_FLAG_CLICKABLE);
 
-static void BackButton(lv_obj_t* parent, lv_obj_t* title, lv_event_cb_t callback, void* context) {
-    auto* back = SettingsCreateBackButton(parent, nullptr);
-    lv_obj_update_layout(title);
-    lv_obj_set_pos(back, UiSx(6), lv_obj_get_y(title) + (lv_obj_get_height(title) - UiSy(48)) / 2);
-    lv_obj_add_event_cb(back, callback, LV_EVENT_CLICKED, context);
-    lv_obj_move_foreground(back);
+    auto* header = ScreenCreatePageHeader(layer, 0);
+    auto* title = ScreenCreatePageTitle(header, text, UiThemeIsReading() ? kScreenTitleSide : 24);
+    auto* back = ScreenCreateBackButton(header, nullptr);
+    lv_obj_align(back, LV_ALIGN_LEFT_MID, ScreenPageInset(UiSx(6)), 0);
+    lv_obj_add_event_cb(back, on_back, LV_EVENT_CLICKED, page);
+
+    const int inset = ScreenPageInset(20);
+    frame.Create(layer, LV_HOR_RES - 2 * inset, height - kScreenListContentTop - 16, footer_height,
+                 UiColorForeground());
+    lv_obj_set_pos(frame.Root(), inset, kScreenListContentTop);
+    Frame(frame.Root(), 1, 2);
+    auto* footer = frame.Footer();
+    lv_obj_set_height(footer, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(footer, footer_height, 0);
+    lv_obj_set_style_pad_top(footer, 16, 0);
+    lv_obj_set_style_pad_hor(footer, 16, 0);
+    lv_obj_set_style_border_width(footer, 1, 0);
+    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(footer, 14, 0);
+    return title;
 }
 
 static lv_obj_t* Button(lv_obj_t* parent, const char* text, int width, int height, lv_event_cb_t callback,
@@ -293,9 +302,10 @@ static lv_obj_t* Button(lv_obj_t* parent, const char* text, int width, int heigh
         lv_obj_set_style_bg_color(button, UiColorForeground(), 0);
         lv_obj_set_style_text_color(button, UiColorBackground(), 0);
     }
-    auto* label = Label(button, text, width - 16, UiFontRole::Body);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    ScreenLayoutTextButton(button, label, height);
+    if (text) {
+        auto* label = Label(button, text, LV_PCT(100));
+        ScreenLayoutTextButton(button, label, height);
+    }
     lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, context);
     return button;
 }
@@ -325,51 +335,30 @@ static void ApplyStoreSearch(AppStoreScreenPage* page, const char* query) {
 
 static void CloseStoreSearch(bool apply) {
     auto* page = s_current;
-    if (!page || !page->search_panel) {
+    if (!page || !page->search_keyboard) {
         return;
     }
     if (apply) {
         ApplyStoreSearch(page, lv_textarea_get_text(page->search_input));
-    } else {
-        lv_textarea_set_text(page->search_input, page->search_query.c_str());
     }
-    lv_obj_remove_state(page->search_input, LV_STATE_FOCUSED);
-    lv_obj_set_style_opa(page->search_input, LV_OPA_TRANSP, LV_PART_CURSOR);
-    page->search_modal.Unbind();
-    lv_obj_delete(page->search_panel);
-    page->search_panel = nullptr;
+    lv_obj_delete(page->search_keyboard);
     page->search_keyboard = nullptr;
 }
 
 static void OpenStoreSearch(lv_event_t* event) {
     auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
-    if (!page || page->search_panel || page->detail || page->confirmation) {
+    if (!page || page->search_keyboard || page->detail || page->confirmation) {
         return;
     }
     page->expanded = false;
-    Layout(page);
-    auto* panel = lv_obj_create(page->root);
-    page->search_panel = panel;
-    lv_obj_remove_style_all(panel);
-    lv_obj_set_size(panel, lv_pct(100), lv_pct(100));
-    Fixed(panel);
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(panel, [](lv_event_t* e) {
-        if (lv_event_get_target(e) == lv_event_get_current_target(e)) {
-            CloseStoreSearch(false);
-        }
-    }, LV_EVENT_CLICKED, nullptr);
-    auto* keyboard = ScreenPinyinInputCreate(panel, page->search_input, []() { CloseStoreSearch(true); });
+    RefreshStoreOverlays(page);
+    auto* keyboard = ScreenPinyinInputCreate(page->root, page->search_input, []() { CloseStoreSearch(true); });
     if (!keyboard) {
-        lv_obj_delete(panel);
-        page->search_panel = nullptr;
         ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
         return;
     }
     page->search_keyboard = keyboard;
-    lv_obj_set_style_opa(page->search_input, LV_OPA_COVER, LV_PART_CURSOR);
-    lv_obj_add_state(page->search_input, LV_STATE_FOCUSED);
-    page->search_modal.Bind(panel, [](void*) { CloseStoreSearch(false); });
+    ScreenKeyboardBindInput(keyboard, page->search_input, []() { CloseStoreSearch(false); }, page->search_row);
     lv_obj_move_foreground(page->search_row);
 }
 
@@ -453,48 +442,26 @@ static void CancelInstall(AppStoreScreenPage* page, const std::string& id) {
     }
 }
 
-static void Layout(AppStoreScreenPage* page) {
-    const int bar = ScreenStatusBarHeight();
-    const int search_top = bar + 8;
-    const int toolbar_top = search_top + kStoreSearchH + kStoreSearchGap;
-    const int top = toolbar_top + kStoreSearchH + 16;
-    if (page->search_row) {
-        lv_obj_set_pos(page->search_row, 20, search_top);
-        lv_obj_set_size(page->search_row, LV_HOR_RES - 40, kStoreSearchH);
-    }
-    if (page->toolbar) {
-        lv_obj_set_pos(page->toolbar, 20, toolbar_top);
-        lv_obj_set_size(page->toolbar, LV_HOR_RES - 40, kStoreSearchH);
-    }
-    if (page->filters) {
-        lv_obj_set_pos(page->filters, 20, top);
-    }
-    lv_obj_set_pos(page->list_frame, 20, top);
-    lv_obj_set_size(page->list_frame, LV_HOR_RES - 40, LV_VER_RES - top - kStoreListBottomInset);
-    if (page->page_label) {
-        lv_obj_set_width(page->page_label, LV_PCT(100));
-        lv_obj_set_height(page->page_label, kStorePageLabelH);
-    }
-    lv_obj_move_foreground(page->status);
+static void RefreshStoreOverlays(AppStoreScreenPage* page) {
     if (page->expanded) {
         lv_obj_remove_flag(page->filter_overlay, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(page->filter_overlay);
     } else {
         lv_obj_add_flag(page->filter_overlay, LV_OBJ_FLAG_HIDDEN);
     }
-    const bool searching = !page->search_query.empty();
-    const bool no_installed = !searching && page->filter == AppStoreScreenFilter::All && page->catalog_failed &&
-                              page->catalog.empty();
-    lv_label_set_text(page->status, no_installed ? LangString_STORE_NO_INSTALLED
-                                    : searching || page->filter != AppStoreScreenFilter::All
-                                        ? LangString_STORE_NO_MATCH
-                                        : LangString_STORE_EMPTY);
-    lv_obj_set_style_text_align(page->status, LV_TEXT_ALIGN_CENTER, 0);
     if (page->detail || !page->empty || Working(page)) {
         lv_obj_add_flag(page->status, LV_OBJ_FLAG_HIDDEN);
     } else {
+        const char* text = LangString_STORE_EMPTY;
+        if (!page->search_query.empty() || page->filter != AppStoreScreenFilter::All) {
+            text = LangString_STORE_NO_MATCH;
+        } else if (page->catalog_failed && page->catalog.empty()) {
+            text = LangString_STORE_NO_INSTALLED;
+        }
+        if (std::strcmp(lv_label_get_text(page->status), text) != 0) {
+            lv_label_set_text(page->status, text);
+        }
         lv_obj_remove_flag(page->status, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_align(page->status, LV_ALIGN_CENTER, 0, top / 2);
     }
     const bool notice_visible = !lv_obj_has_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
     if (page->detail_title) {
@@ -509,9 +476,8 @@ static void Notice(AppStoreScreenPage* page, const char* text, bool sticky = fal
     page->notice_sticky = sticky;
     page->notice_tick = lv_tick_get();
     lv_label_set_text(page->notice, text);
-    lv_obj_align(page->notice, LV_ALIGN_TOP_MID, 0, ScreenStatusBarHeight() + 8);
     lv_obj_remove_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
-    Layout(page);
+    RefreshStoreOverlays(page);
 }
 
 static void SetBlocked(lv_obj_t* button, bool blocked) {
@@ -552,7 +518,7 @@ static void Feedback(AppStoreScreenPage* page) {
     for (int i = 0; i < 7; ++i) {
         lv_label_set_text_fmt(lv_obj_get_child(page->choices[i], 0), "%s %u", labels[i], counts[i]);
     }
-    Layout(page);
+    RefreshStoreOverlays(page);
     SetBlocked(page->refresh_button, Working(page));
     for (unsigned i = 0; i < lv_obj_get_child_count(page->list); ++i) {
         auto* object = lv_obj_get_child(page->list, i);
@@ -747,50 +713,6 @@ static void CloseFeedback(AppStoreScreenPage* page) {
     page->feedback_footer = nullptr;
 }
 
-static bool Inside(const lv_obj_t* object, const lv_obj_t* ancestor) {
-    while (object) {
-        if (object == ancestor) {
-            return true;
-        }
-        object = lv_obj_get_parent(object);
-    }
-    return false;
-}
-
-static void ShowFeedbackKeyboard(AppStoreScreenPage* page, bool show) {
-    if (!page->feedback_keyboard || !page->feedback_footer) {
-        return;
-    }
-    if (show) {
-        lv_obj_remove_flag(page->feedback_keyboard, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(page->feedback_footer, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_state(page->feedback_input, LV_STATE_FOCUSED);
-        lv_obj_set_style_opa(page->feedback_input, LV_OPA_COVER, LV_PART_CURSOR);
-    } else {
-        lv_obj_add_flag(page->feedback_keyboard, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(page->feedback_footer, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_state(page->feedback_input, LV_STATE_FOCUSED);
-        lv_obj_set_style_opa(page->feedback_input, LV_OPA_TRANSP, LV_PART_CURSOR);
-    }
-    EpdRequestScreenChange();
-    lv_obj_invalidate(page->root);
-}
-
-static void FeedbackOutsideClick(lv_event_t* event) {
-    auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
-    auto* target = lv_event_get_target_obj(event);
-    if (!page || !page->feedback_keyboard || Inside(target, page->feedback_keyboard)) {
-        return;
-    }
-    if (lv_obj_has_flag(page->feedback_keyboard, LV_OBJ_FLAG_HIDDEN)) {
-        if (Inside(target, page->feedback_input)) {
-            ShowFeedbackKeyboard(page, true);
-        }
-        return;
-    }
-    ShowFeedbackKeyboard(page, false);
-}
-
 static void SubmitFeedback(AppStoreScreenPage* page) {
     if (!page || !page->feedback_input) {
         return;
@@ -815,39 +737,20 @@ static void OpenFeedback(lv_event_t* event) {
     if (!page || page->feedback || page->confirmation || Working(page) || !Find(page->installed, page->selected.app_id)) {
         return;
     }
-    auto* layer = Container(page->root);
-    lv_obj_set_pos(layer, 0, ScreenStatusBarHeight());
-    lv_obj_set_size(layer, LV_HOR_RES, LV_VER_RES - ScreenStatusBarHeight());
-    lv_obj_add_flag(layer, LV_OBJ_FLAG_CLICKABLE);
-    page->feedback = layer;
-    page->feedback_modal.Bind(layer, [](void* context) { CloseFeedback(static_cast<AppStoreScreenPage*>(context)); }, page);
-    auto* title = Title(layer, LangString_STORE_FEEDBACK_TITLE, 0);
-    BackButton(layer, title, [](lv_event_t* event) {
-        CloseFeedback(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
-    }, page);
-    const int shell_height = LV_VER_RES - ScreenStatusBarHeight() - 100;
     ScreenFixedFooter frame;
-    frame.Create(layer, LV_HOR_RES - 40, shell_height, 200, UiColorForeground());
-    auto* shell = frame.Root();
-    lv_obj_set_pos(shell, 20, 84);
-    Frame(shell, 1, 2);
+    CreateStoreSubpage(page, page->feedback, frame, LangString_STORE_FEEDBACK_TITLE, 200, [](lv_event_t* event) {
+        CloseFeedback(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
+    });
+    auto* layer = page->feedback;
+    page->feedback_modal.Bind(layer, [](void* context) { CloseFeedback(static_cast<AppStoreScreenPage*>(context)); }, page);
     auto* footer = frame.Footer();
     page->feedback_footer = footer;
-    lv_obj_set_height(footer, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(footer, 200, 0);
-    lv_obj_set_style_pad_top(footer, 16, 0);
-    lv_obj_set_style_pad_hor(footer, 16, 0);
-    lv_obj_set_style_border_width(footer, 1, 0);
-    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(footer, 14, 0);
-    lv_obj_update_layout(footer);
-    const int footer_width = lv_obj_get_content_width(footer);
     auto* limit_row = Container(footer);
     lv_obj_set_size(limit_row, LV_PCT(100), 72);
-    auto* limit = Label(limit_row, LangString_STORE_FEEDBACK_LIMIT, footer_width);
+    auto* limit = Label(limit_row, LangString_STORE_FEEDBACK_LIMIT, LV_PCT(100));
     lv_obj_set_style_text_align(limit, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(limit, LV_ALIGN_CENTER, 0, 0);
-    Button(footer, LangString_STORE_FEEDBACK, footer_width, 72, [](lv_event_t* event) {
+    Button(footer, LangString_STORE_FEEDBACK, LV_PCT(100), 72, [](lv_event_t* event) {
         SubmitFeedback(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
     }, page);
     lv_obj_add_flag(footer, LV_OBJ_FLAG_HIDDEN);
@@ -862,11 +765,6 @@ static void OpenFeedback(lv_event_t* event) {
     lv_obj_set_style_bg_opa(input, LV_OPA_TRANSP, 0);
     lv_textarea_set_max_length(input, 300);
     lv_textarea_set_placeholder_text(input, LangString_STORE_FEEDBACK_HINT);
-    lv_obj_set_style_border_color(input, UiColorForeground(), LV_PART_CURSOR);
-    lv_obj_set_style_border_width(input, 2, LV_PART_CURSOR);
-    lv_obj_set_style_border_side(input, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
-    lv_obj_set_style_pad_left(input, -2, LV_PART_CURSOR);
-    lv_obj_set_style_anim_duration(input, 0, LV_PART_CURSOR);
     auto* keyboard = ScreenPinyinInputCreate(layer, input, nullptr);
     if (!keyboard) {
         CloseFeedback(page);
@@ -874,14 +772,15 @@ static void OpenFeedback(lv_event_t* event) {
         return;
     }
     page->feedback_keyboard = keyboard;
-    for (lv_obj_t* object : {title, shell, content, footer, input}) {
-        lv_obj_add_flag(object, LV_OBJ_FLAG_EVENT_BUBBLE);
-    }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(input); ++i) {
-        lv_obj_add_flag(lv_obj_get_child(input, i), LV_OBJ_FLAG_EVENT_BUBBLE);
-    }
-    lv_obj_add_event_cb(layer, FeedbackOutsideClick, LV_EVENT_CLICKED, page);
-    lv_obj_add_state(input, LV_STATE_FOCUSED);
+    ScreenKeyboardBindInput(keyboard, input, [page]() {
+        if (page->feedback_footer) {
+            lv_obj_remove_flag(page->feedback_footer, LV_OBJ_FLAG_HIDDEN);
+        }
+    });
+    lv_obj_add_event_cb(input, [](lv_event_t* event) {
+        auto* current = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
+        lv_obj_add_flag(current->feedback_footer, LV_OBJ_FLAG_HIDDEN);
+    }, LV_EVENT_CLICKED, page);
     EpdRequestScreenChange();
     lv_obj_invalidate(page->root);
 }
@@ -897,7 +796,7 @@ static void CloseDetails(AppStoreScreenPage* page) {
     page->detail = nullptr;
     page->detail_title = nullptr;
     std::fill(std::begin(page->detail_buttons), std::end(page->detail_buttons), nullptr);
-    Layout(page);
+    RefreshStoreOverlays(page);
 }
 
 static void SetFilter(AppStoreScreenPage* page, AppStoreScreenFilter filter);
@@ -912,7 +811,6 @@ static lv_obj_t* ResumeStore() {
 
         Details(s_current);
     }
-    Layout(s_current);
     return root;
 }
 
@@ -958,7 +856,7 @@ static void CancelRemove(lv_event_t* event) {
     CloseConfirmation(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
 }
 
-static void Confirmation(AppStoreScreenPage* page, const char* text, const char* confirm, lv_event_cb_t callback) {
+static void Confirmation(AppStoreScreenPage* page, const char* text, lv_event_cb_t callback) {
     if (!page->detail || page->confirmation) {
         return;
     }
@@ -985,7 +883,7 @@ static void Confirmation(AppStoreScreenPage* page, const char* text, const char*
     lv_obj_update_layout(dialog);
     const int width = (lv_obj_get_content_width(row) - 16) / 2;
     Button(row, LangString_STORE_CANCEL, width, 66, CancelRemove, page);
-    Button(row, confirm, width, 66, callback, page, true);
+    Button(row, LangString_STORE_CONFIRM, width, 66, callback, page, true);
     lv_obj_center(dialog);
 }
 
@@ -1009,7 +907,7 @@ static void UpdateAvailable(AppStoreScreenPage* page, const AppStoreItem& candid
     page->update_candidate = candidate;
     char text[192];
     std::snprintf(text, sizeof(text), LangString_STORE_UPDATE_CONFIRM_FMT, candidate.version.c_str());
-    Confirmation(page, text, LangString_STORE_CONFIRM, ConfirmUpdate);
+    Confirmation(page, text, ConfirmUpdate);
 }
 
 static void Remove(lv_event_t* event) {
@@ -1017,7 +915,7 @@ static void Remove(lv_event_t* event) {
     if (Working(page)) {
         return;
     }
-    Confirmation(page, LangString_STORE_REMOVE_CONFIRM, LangString_STORE_REMOVE, ConfirmRemove);
+    Confirmation(page, LangString_STORE_REMOVE_CONFIRM, ConfirmRemove);
 }
 
 static std::string SizeText(size_t bytes) {
@@ -1130,23 +1028,14 @@ static void Details(AppStoreScreenPage* page) {
         lv_obj_delete(page->detail);
     }
     std::fill(std::begin(page->detail_buttons), std::end(page->detail_buttons), nullptr);
-    page->detail = Container(page->root);
-    lv_obj_set_pos(page->detail, 0, ScreenStatusBarHeight());
-    lv_obj_set_size(page->detail, LV_HOR_RES, LV_VER_RES - ScreenStatusBarHeight());
-    lv_obj_add_flag(page->detail, LV_OBJ_FLAG_CLICKABLE);
-    page->detail_title = Title(page->detail, LangString_STORE_DETAILS, 0);
-    BackButton(page->detail, page->detail_title, [](lv_event_t* event) {
+    const auto* local = Find(page->installed, page->selected.app_id);
+    const bool installed = local != nullptr;
+    page->detail_title = CreateStoreSubpage(page, page->detail, page->detail_frame, LangString_STORE_DETAILS,
+                                           installed ? 200 : 112, [](lv_event_t* event) {
         CloseDetails(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
-    }, page);
-    const bool installed = Find(page->installed, page->selected.app_id) != nullptr;
-    const int actions_height = installed ? 200 : 112;
-    const int shell_height = LV_VER_RES - ScreenStatusBarHeight() - 100;
-    page->detail_frame.Create(page->detail, LV_HOR_RES - 40, shell_height, actions_height, UiColorForeground());
-    auto* shell = page->detail_frame.Root();
-    lv_obj_set_pos(shell, 20, 84);
-    Frame(shell, 1, 2);
+    });
     auto* content = page->detail_frame.Content();
-    ScreenConfigurePagedViewport(content, false, StoreViewportGesture, shell);
+    ScreenConfigurePagedViewport(content, false, StoreViewportGesture, page->detail_frame.Root());
     lv_obj_set_style_pad_top(content, 16, 0);
     lv_obj_set_style_pad_left(content, 16, 0);
     lv_obj_set_style_pad_bottom(content, 16, 0);
@@ -1162,7 +1051,7 @@ static void Details(AppStoreScreenPage* page) {
     lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(heading, 28, 0);
     Icon(heading, page->selected, kStoreListIcon);
-    auto* name = Label(heading, AppStoreName(page->selected), LV_HOR_RES - 240, UiFontRole::Large);
+    auto* name = Label(heading, AppStoreName(page->selected), 0, UiFontRole::Large);
     lv_obj_set_flex_grow(name, 1);
     Metadata(info, LangString_STORE_VERSION, page->selected.version);
     Metadata(info, LangString_STORE_SIZE, SizeText(page->selected.size));
@@ -1174,7 +1063,6 @@ static void Details(AppStoreScreenPage* page) {
              page->selected.provider.empty() ? LangString_STORE_NOT_PROVIDED : page->selected.provider);
     Metadata(info, LangString_STORE_LAST_UPDATED, UploadTimeText(page->selected.uploaded_at));
     if (installed) {
-        const AppStoreItem* local = Find(page->installed, page->selected.app_id);
         const std::string path = std::string(SdUserPath(SD_PATH_APPS)) + "/" + local->installed_name;
         Metadata(info, LangString_STORE_LOCATION, path);
     }
@@ -1186,16 +1074,6 @@ static void Details(AppStoreScreenPage* page) {
     Description(page, info, LangString_STORE_RELEASE_NOTES, notes, 1);
     auto* actions = page->detail_frame.Footer();
     lv_obj_add_flag(actions, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_height(actions, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(actions, actions_height, 0);
-    lv_obj_set_style_pad_top(actions, 16, 0);
-    lv_obj_set_style_pad_hor(actions, 16, 0);
-    lv_obj_set_style_border_width(actions, 1, 0);
-    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(actions, 14, 0);
-    lv_obj_update_layout(actions);
-    const int content_width = lv_obj_get_content_width(actions);
-    const int half = (content_width - 16) / 2;
     const bool has_update = AvailableUpdate(page, page->selected.app_id) != nullptr;
     lv_obj_t* primary = nullptr;
     if (installed) {
@@ -1203,12 +1081,14 @@ static void Details(AppStoreScreenPage* page) {
         lv_obj_set_size(primary_row, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(primary_row, LV_FLEX_FLOW_ROW);
         lv_obj_set_style_pad_column(primary_row, 16, 0);
-        auto* feedback = Button(primary_row, LangString_STORE_FEEDBACK, half, 72, OpenFeedback, page);
-        primary = Button(primary_row, has_update ? LangString_STORE_UPDATE : LangString_STORE_RUN, half, 72,
+        auto* feedback = Button(primary_row, LangString_STORE_FEEDBACK, 0, 72, OpenFeedback, page);
+        primary = Button(primary_row, has_update ? LangString_STORE_UPDATE : LangString_STORE_RUN, 0, 72,
                          has_update ? Install : Run, page, true);
+        lv_obj_set_flex_grow(feedback, 1);
+        lv_obj_set_flex_grow(primary, 1);
         page->detail_buttons[3] = feedback;
     } else {
-        primary = Button(actions, LangString_STORE_INSTALL, content_width, 72, Install, page, true);
+        primary = Button(actions, LangString_STORE_INSTALL, LV_PCT(100), 72, Install, page, true);
     }
     page->detail_buttons[0] = primary;
     if (installed) {
@@ -1216,12 +1096,13 @@ static void Details(AppStoreScreenPage* page) {
         lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_style_pad_column(row, 16, 0);
-        auto* update = Button(row, LangString_STORE_CHECK_UPDATE, half, 72, Update, page);
-        auto* remove = Button(row, LangString_STORE_REMOVE, half, 72, Remove, page);
+        auto* update = Button(row, LangString_STORE_CHECK_UPDATE, 0, 72, Update, page);
+        auto* remove = Button(row, LangString_STORE_REMOVE, 0, 72, Remove, page);
+        lv_obj_set_flex_grow(update, 1);
+        lv_obj_set_flex_grow(remove, 1);
         page->detail_buttons[1] = update;
         page->detail_buttons[2] = remove;
     }
-    lv_obj_update_layout(actions);
     Feedback(page);
     if (entering) {
         EpdRequestScreenChange();
@@ -1369,7 +1250,6 @@ static void SetFilter(AppStoreScreenPage* page, AppStoreScreenFilter filter) {
         lv_obj_set_style_bg_color(page->choices[i], selected ? UiColorForeground() : UiColorBackground(), 0);
         lv_obj_set_style_text_color(page->choices[i], selected ? UiColorBackground() : UiColorForeground(), 0);
     }
-    Layout(page);
     Render(page);
 }
 
@@ -1383,13 +1263,13 @@ static void OnCategoryClicked(lv_event_t* event) {
 static void DismissFilter(lv_event_t* event) {
     auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
     page->expanded = false;
-    Layout(page);
+    RefreshStoreOverlays(page);
 }
 
 static void ToggleFilter(lv_event_t* event) {
     auto* page = static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event));
     page->expanded = !page->expanded;
-    Layout(page);
+    RefreshStoreOverlays(page);
 }
 
 static bool Key(const char* key) {
@@ -1411,7 +1291,7 @@ static bool Key(const char* key) {
     }
     if (page->expanded) {
         page->expanded = false;
-        Layout(page);
+        RefreshStoreOverlays(page);
         return true;
     }
     return false;
@@ -1422,7 +1302,7 @@ static void Tick(AppStoreScreenPage* page) {
     if (!page->notice_sticky && !lv_obj_has_flag(page->notice, LV_OBJ_FLAG_HIDDEN) &&
         lv_tick_elaps(page->notice_tick) >= 3000) {
         lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
-        Layout(page);
+        RefreshStoreOverlays(page);
     }
     if (!page->pending) {
         if (page->loading && lv_tick_elaps(page->retry_tick) >= 1000) {
@@ -1604,17 +1484,23 @@ lv_obj_t* AppStoreScreen::Create() {
     ScreenSetIsHome(false);
     page->root = Container(nullptr);
     lv_obj_set_style_text_font(page->root, UiFont(), 0);
-    ScreenCreateStatusBar(page->root);
+    const auto status = ScreenCreateStatusBar(page->root);
+    const int inset = ScreenPageInset(20);
+    const int width = LV_HOR_RES - 2 * inset;
+    const int search_top = status.height + 8;
+    const int toolbar_top = search_top + kStoreSearchH + kStoreSearchGap;
+    const int list_top = toolbar_top + kStoreSearchH + 16;
 
     // 顶栏下方复用书架风格搜索框，高度与工具栏一致。
     page->search_row = Container(page->root);
+    lv_obj_set_pos(page->search_row, inset, search_top);
+    lv_obj_set_size(page->search_row, width, kStoreSearchH);
     lv_obj_set_flex_flow(page->search_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(page->search_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_border_width(page->search_row, 2, 0);
     lv_obj_set_style_radius(page->search_row, UiSx(6), 0);
     lv_obj_set_style_pad_hor(page->search_row, UiSx(10), 0);
     lv_obj_set_style_pad_column(page->search_row, UiSx(10), 0);
-    Fixed(page->search_row);
     lv_obj_add_flag(page->search_row, LV_OBJ_FLAG_CLICKABLE);
     HapticAttachClick(page->search_row);
     lv_obj_add_event_cb(page->search_row, OpenStoreSearch, LV_EVENT_CLICKED, page);
@@ -1632,16 +1518,11 @@ lv_obj_t* AppStoreScreen::Create() {
     lv_obj_set_scroll_dir(page->search_input, LV_DIR_HOR);
     lv_textarea_set_placeholder_text(page->search_input, LangString_STORE_SEARCH_HINT);
     lv_textarea_set_text(page->search_input, "");
-    lv_obj_set_style_border_color(page->search_input, UiColorForeground(), LV_PART_CURSOR);
-    lv_obj_set_style_border_width(page->search_input, 2, LV_PART_CURSOR);
-    lv_obj_set_style_border_side(page->search_input, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
-    lv_obj_set_style_anim_duration(page->search_input, 0, LV_PART_CURSOR);
-    lv_obj_set_style_opa(page->search_input, LV_OPA_TRANSP, LV_PART_CURSOR);
+    ScreenKeyboardPrepareInput(page->search_input);
     HapticAttachClick(page->search_input);
     lv_obj_add_event_cb(page->search_input, OpenStoreSearch, LV_EVENT_CLICKED, page);
     page->search_clear = Container(page->search_row);
     lv_obj_set_size(page->search_clear, UiSx(36), kStoreSearchH - UiSy(8));
-    Fixed(page->search_clear);
     lv_obj_add_flag(page->search_clear, LV_OBJ_FLAG_CLICKABLE);
     HapticAttachClick(page->search_clear);
     lv_obj_add_event_cb(page->search_clear, [](lv_event_t* event) {
@@ -1664,18 +1545,19 @@ lv_obj_t* AppStoreScreen::Create() {
     }, LV_EVENT_VALUE_CHANGED, page);
     RefreshStoreSearchClear(page);
 
-    page->toolbar = Container(page->root);
-    lv_obj_set_size(page->toolbar, LV_HOR_RES - 40, kStoreSearchH);
-    lv_obj_set_style_border_width(page->toolbar, 2, 0);
-    lv_obj_set_style_border_post(page->toolbar, true, 0);
-    lv_obj_set_style_radius(page->toolbar, 12, 0);
-    page->count = Label(page->toolbar, "", LV_HOR_RES - 220, UiFontRole::Body);
+    auto* toolbar = Container(page->root);
+    lv_obj_set_pos(toolbar, inset, toolbar_top);
+    lv_obj_set_size(toolbar, width, kStoreSearchH);
+    lv_obj_set_style_border_width(toolbar, 2, 0);
+    lv_obj_set_style_border_post(toolbar, true, 0);
+    lv_obj_set_style_radius(toolbar, 12, 0);
+    page->count = Label(toolbar, "", width - 180);
     lv_obj_align(page->count, LV_ALIGN_LEFT_MID, 86, 0);
-    auto icon_button = [page](int x, lv_event_cb_t callback, const lv_point_precise_t* points, size_t count) {
-        auto* button = Button(page->toolbar, "", 60, 60, callback, page);
+    auto icon_button = [page, toolbar](lv_align_t align, lv_event_cb_t callback,
+                                       const lv_point_precise_t* points, size_t count) {
+        auto* button = Button(toolbar, nullptr, 60, 60, callback, page);
         lv_obj_set_style_border_width(button, 1, 0);
-        lv_obj_clean(button);
-        lv_obj_align(button, LV_ALIGN_LEFT_MID, x, 0);
+        lv_obj_align(button, align, align == LV_ALIGN_LEFT_MID ? 10 : -10, 0);
         auto* line = lv_line_create(button);
         lv_line_set_points(line, points, count);
         lv_obj_set_style_line_color(line, UiColorForeground(), 0);
@@ -1687,50 +1569,57 @@ lv_obj_t* AppStoreScreen::Create() {
     static const lv_point_precise_t funnel[] = {{0, 0}, {28, 0}, {17, 13}, {17, 28}, {10, 23}, {10, 13}, {0, 0}};
     static const lv_point_precise_t refresh[] = {{18, 9}, {27, 9}, {27, 0}, {27, 9},  {23, 3},  {16, 0}, {8, 2},
                                                  {2, 8},  {0, 16}, {3, 23}, {10, 28}, {18, 28}, {25, 23}};
-    page->filter_button = icon_button(10, ToggleFilter, funnel, 7);
-    page->refresh_button = icon_button(LV_HOR_RES - 114, Refresh, refresh, 13);
+    icon_button(LV_ALIGN_LEFT_MID, ToggleFilter, funnel, 7);
+    page->refresh_button = icon_button(LV_ALIGN_RIGHT_MID, Refresh, refresh, 13);
     page->filter_overlay = Container(page->root);
     lv_obj_set_pos(page->filter_overlay, 0, 0);
     lv_obj_set_size(page->filter_overlay, LV_HOR_RES, LV_VER_RES);
     lv_obj_set_style_bg_opa(page->filter_overlay, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(page->filter_overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(page->filter_overlay, DismissFilter, LV_EVENT_CLICKED, page);
-    page->filters = Container(page->filter_overlay);
-    lv_obj_set_size(page->filters, LV_HOR_RES - 40, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(page->filters, 360, 0);
-    lv_obj_set_flex_flow(page->filters, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(page->filters, 16, 0);
-    lv_obj_set_style_pad_all(page->filters, 16, 0);
-    lv_obj_set_style_border_width(page->filters, 2, 0);
-    lv_obj_set_style_radius(page->filters, 12, 0);
-    lv_obj_add_flag(page->filters, LV_OBJ_FLAG_CLICKABLE);
-    auto* choices = ScreenCreateOptionGrid(page->filters, 2);
+    constexpr int filter_padding = 16;
+    constexpr int filter_border = 2;
+    auto* filters = Container(page->filter_overlay);
+    lv_obj_set_pos(filters, inset, list_top);
+    lv_obj_set_size(filters, width, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(filters, 360, 0);
+    lv_obj_set_flex_flow(filters, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(filters, 16, 0);
+    lv_obj_set_style_pad_all(filters, filter_padding, 0);
+    lv_obj_set_style_border_width(filters, filter_border, 0);
+    lv_obj_set_style_radius(filters, 12, 0);
+    lv_obj_add_flag(filters, LV_OBJ_FLAG_CLICKABLE);
+    auto* choices = ScreenCreateOptionGrid(filters, 2);
     const char* labels[] = {LangString_STORE_CAT_OFFICIAL, LangString_STORE_CAT_RECOMMEND, LangString_STORE_CAT_GAME,
                             LangString_STORE_CAT_OFFICE,   LangString_STORE_CAT_PUZZLE,    LangString_STORE_CAT_FOCUS,
                             LangString_STORE_CAT_TREND};
-    const int width = (LV_HOR_RES - 92) / 2;
+    const int choice_width = (width - 2 * (filter_padding + filter_border) - kScreenOptionGap) / 2;
     for (int i = 0; i < 7; ++i) {
-        page->choices[i] = Button(choices, labels[i], width, 68, OnCategoryClicked,
+        page->choices[i] = Button(choices, labels[i], choice_width, 68, OnCategoryClicked,
                                   reinterpret_cast<void*>(static_cast<intptr_t>(i)), i == 0);
     }
-    page->status = Label(page->root, "", LV_HOR_RES - 48, UiFontRole::Body);
-    page->list_frame = Container(page->root);
-    Frame(page->list_frame, 1, 2);
-    lv_obj_set_style_pad_all(page->list_frame, 8, 0);
-    lv_obj_set_flex_flow(page->list_frame, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(page->list_frame, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(page->list_frame, 0, 0);
-    page->list = Container(page->list_frame);
+    auto* list_frame = Container(page->root);
+    lv_obj_set_pos(list_frame, inset, list_top);
+    lv_obj_set_size(list_frame, width, LV_VER_RES - list_top - kStoreListBottomInset);
+    Frame(list_frame, 1, 2);
+    lv_obj_set_style_pad_all(list_frame, 8, 0);
+    lv_obj_set_flex_flow(list_frame, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(list_frame, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(list_frame, 0, 0);
+    page->list = Container(list_frame);
     lv_obj_set_width(page->list, LV_PCT(100));
     lv_obj_set_flex_grow(page->list, 1);
     ScreenConfigurePagedViewport(page->list, false);
     lv_obj_add_event_cb(page->list, StoreViewportGesture, LV_EVENT_GESTURE, page->list);
     lv_obj_set_flex_flow(page->list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(page->list, 0, 0);
-    page->page_label = Label(page->list_frame, "1/1", LV_PCT(100), UiFontRole::Body);
+    page->page_label = Label(list_frame, "1/1", LV_PCT(100), UiFontRole::Body);
     lv_obj_set_style_text_align(page->page_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_height(page->page_label, kStorePageLabelH);
     Fixed(page->page_label);
+    page->status = Label(page->root, "", width - 8);
+    lv_obj_set_style_text_align(page->status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(page->status, LV_ALIGN_CENTER, 0, list_top / 2);
     page->notice = ScreenCreateToast(page->root, "");
     lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
     Settings settings("app_store", false);
@@ -1740,7 +1629,7 @@ lv_obj_t* AppStoreScreen::Create() {
         page->server = saved_server;
     }
     ESP_LOGI("AppStore", "operation=configure source=%s", !saved_server.empty() ? "saved" : "default");
-    Layout(page);
+    RefreshStoreOverlays(page);
     lv_obj_add_event_cb(page->root, Delete, LV_EVENT_DELETE, page);
     lv_obj_add_event_cb(page->root, Lifecycle, LV_EVENT_SCREEN_LOADED, page);
     lv_obj_add_event_cb(page->root, Lifecycle, LV_EVENT_SCREEN_UNLOADED, page);
@@ -1774,7 +1663,7 @@ void AppStoreScreen::SetStandby(bool standby) {
     }
     page->standby = standby;
     if (standby) {
-        if (page->search_panel) {
+        if (page->search_keyboard) {
             CloseStoreSearch(false);
         }
         CloseFeedback(page);

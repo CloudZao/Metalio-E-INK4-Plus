@@ -12,7 +12,7 @@ enum class EpdContentRole {
     Photo,               // 照片
     ReaderAntialias,     // 阅读文字抗锯齿
     AssistantImage,      // 助手图片
-    ApplicationImage,    // 应用已完成量化的图片，不再施加系统图片压暗
+    ApplicationImage,    // 应用提供的灰度图片
     UiMonochrome,        // 随界面主题转换的二值文字与纹理
     UiAntialias          // 随界面主题转换并保留抗锯齿的文字与纹理
 };

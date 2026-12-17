@@ -23,8 +23,8 @@ public:
     /** @brief 创建设置页并打开按键与手势。 */
     static lv_obj_t* CreateKeys();
 
-    /** @brief 切换语言或明暗模式后重建当前设置页 */
-    static void ReloadAppearance();
+    /** @brief 按当前主题与语言重建设置页，保留子页及列表位置。 */
+    static lv_obj_t* CreateCurrent();
 
     /** @brief 更新当前设置子页的导航标题。 */
     static void SetTitle(const char* title);

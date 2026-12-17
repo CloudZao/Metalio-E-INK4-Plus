@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -222,6 +223,9 @@ void AudioService::Stop() {
         esp_timer_stop_blocking(audio_power_timer_, portMAX_DELAY);
     }
     service_stopped_ = true;
+    if (codec_) {
+        codec_->EnableOutput(false);
+    }
     if (audio_processor_ != nullptr) {
         audio_processor_->Stop();
     }
@@ -485,18 +489,30 @@ void AudioService::AudioOutputTask() {
             if (service_stopped_) {
                 break;
             }
-
             auto task = std::move(audio_playback_queue_.front());
             audio_playback_queue_.pop_front();
             audio_queue_cv_.notify_all();
             lock.unlock();
 
+            if (task->playback && !task->playback->active.load()) {
+                continue;
+            }
+            if (task->playback) {
+                task->playback->text_offset.store(task->text_offset);
+            }
             if (!codec_->output_enabled()) {
                 esp_timer_stop(audio_power_timer_);
                 esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
                 codec_->EnableOutput(true);
             }
-            codec_->OutputData(task->pcm);
+            const bool written = codec_->OutputData(task->pcm);
+            if (task->playback && task->playback->active.load()) {
+                if (written) {
+                    task->playback->played_packets.fetch_add(1);
+                } else {
+                    task->playback->failed.store(true);
+                }
+            }
 
             /* Update the last output time */
             last_output_time_us_.store(esp_timer_get_time());
@@ -527,17 +543,27 @@ void AudioService::OpusCodecTask() {
             break;
         }
 
-        /* Decode the audio from decode queue */
+        // 解码与采集编码交替处理，扩大播放缓冲时仍保留编码调度机会。
         if (!audio_decode_queue_.empty() && audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
             auto packet = std::move(audio_decode_queue_.front());
             audio_decode_queue_.pop_front();
             audio_queue_cv_.notify_all();
             lock.unlock();
 
+            if (packet->playback && !packet->playback->active.load()) {
+                lock.lock();
+                continue;
+            }
+            bool pushed = false;
             try {
                 if (SetDecodeSampleRate(packet->sample_rate, packet->frame_duration)) {
+                    if (packet->reset_decoder) {
+                        opus_decoder_->ResetState();
+                    }
                     auto task = std::make_unique<AudioTask>();
                     task->type = kAudioTaskTypeDecodeToPlaybackQueue;
+                    task->playback = packet->playback;
+                    task->text_offset = packet->text_offset;
                     if (opus_decoder_->Decode(std::move(packet->payload), task->pcm)) {
                         if (opus_decoder_->sample_rate() != codec_->output_sample_rate()) {
                             const int target_size = output_resampler_.GetOutputSamples(task->pcm.size());
@@ -546,9 +572,10 @@ void AudioService::OpusCodecTask() {
                             task->pcm = std::move(resampled);
                         }
                         lock.lock();
-                        if (!service_stopped_) {
+                        if (!service_stopped_ && (!packet->playback || packet->playback->active.load())) {
                             audio_playback_queue_.push_back(std::move(task));
                             audio_queue_cv_.notify_all();
+                            pushed = true;
                         }
                     }
                 }
@@ -557,6 +584,11 @@ void AudioService::OpusCodecTask() {
             }
             if (!lock.owns_lock()) {
                 lock.lock();
+            }
+            if (!pushed) {
+                if (packet->playback && packet->playback->active.load()) {
+                    packet->playback->failed.store(true);
+                }
             }
         }
 
@@ -680,7 +712,7 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
 
 bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait) try {
     std::unique_lock<std::mutex> lock(audio_queue_mutex_);
-    if (!packet || service_stopped_) {
+    if (!packet || service_stopped_ || (packet->playback && !packet->playback->active.load())) {
         return false;
     }
     if (!IsValidOpusStreamParameters(packet->sample_rate, packet->frame_duration) || packet->payload.empty() ||
@@ -695,14 +727,20 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
     }
     if (audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
         if (wait) {
-            audio_queue_cv_.wait(lock, [this]() {
-                return service_stopped_ || audio_decode_queue_.size() < MAX_DECODE_PACKETS_IN_QUEUE;
-            });
+            while (!service_stopped_ && audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
+                if (packet->playback && !packet->playback->active.load()) {
+                    return false;
+                }
+                audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(50));
+            }
         } else {
             return false;
         }
     }
     if (service_stopped_) {
+        return false;
+    }
+    if (packet->playback && !packet->playback->active.load()) {
         return false;
     }
     audio_decode_queue_.push_back(std::move(packet));

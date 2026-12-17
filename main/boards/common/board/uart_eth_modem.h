@@ -84,7 +84,6 @@ public:
 
     // 回调中的 detail 为可选原因说明，可能为空；不得未经检查直接记录上游响应。
     using UartEthModemEventCallback = std::function<void(UartEthModemEvent event, const std::string& detail)>;
-
     // 在模组主任务中调用，回调不得阻塞或发送 AT 命令；内容可能包含号码，不得直接记录。
     using UrcCallback = std::function<void(const std::string& urc)>;
 
@@ -116,9 +115,11 @@ public:
      * @param cmd 不带末尾回车的 AT 命令
      * @param response 接收命令响应
      * @param timeout_ms 超时时间，单位毫秒
+     * @param deadline_us 可选绝对截止时间，非零时通道忙则直接返回，发送与应答共用剩余时间
      * @return 成功返回 ESP_OK，超时返回 ESP_ERR_TIMEOUT
      */
-    esp_err_t SendAt(const std::string& cmd, std::string& response, uint32_t timeout_ms = 1000);
+    esp_err_t SendAt(const std::string& cmd, std::string& response, uint32_t timeout_ms = 1000,
+                     int64_t deadline_us = 0);
 
     /**
      * @brief 同步发送 AT 命令并收集后续通知，直到出现完成标记
@@ -128,6 +129,15 @@ public:
     esp_err_t SendAtCollectUntil(const std::string& cmd, std::string& response, uint32_t timeout_ms,
                                  const char* done_marker);
 
+    /**
+     * @brief 发送需先等提示符再写载荷的 AT（如 CMGS：等 '>' 后发正文 + Ctrl+Z）
+     * @param prompt 第一阶段完成标记，例如 ">"
+     * @param payload 提示符后原样下发的字节（调用方自行附加 Ctrl+Z）
+     * @param done_marker 第二阶段完成标记，通常为 "OK"
+     */
+    esp_err_t SendAtWithPayload(const std::string& cmd, const char* prompt, const uint8_t* payload, size_t payload_len,
+                                std::string& response, uint32_t timeout_ms, const char* done_marker);
+
     /** @brief 查询网络初始化是否完成 */
     bool IsInitialized() const {
         return initialized_.load();
@@ -136,7 +146,7 @@ public:
     /** @brief 设置网络状态回调，接收初始化后的连接变化与错误原因 */
     void SetNetworkEventCallback(UartEthModemEventCallback callback);
 
-    /** @brief 设置来电振铃、来电号码和呼叫结束通知的回调，须在 Start 前调用 */
+    /** @brief 设置模组应答分流回调，供来电及短信主动通知使用，须在 Start 前调用 */
     void SetUrcCallback(UrcCallback callback);
 
     /** @brief 查询模组设备标识 */
@@ -276,7 +286,7 @@ private:
     static bool IRAM_ATTR UhciRxCallbackStatic(const UartUhci::RxEventData& data, void* user_data);
 
     // Frame processing
-    esp_err_t SendFrame(const uint8_t* data, size_t length, FrameType type);
+    esp_err_t SendFrame(const uint8_t* data, size_t length, FrameType type, int64_t deadline_us = 0);
     esp_err_t EnqueueTxFrame(const uint8_t* buf, size_t len);
     void ProcessReceivedFrame(uint8_t* data, size_t size);
     void HandleEthFrame(uint8_t* data, size_t length);
@@ -389,7 +399,8 @@ private:
     iot_eth_handle_t eth_handle_ = nullptr;
     iot_eth_mediator_t* mediator_ = nullptr;
     iot_eth_netif_glue_handle_t glue_ = nullptr;
-    esp_netif_t* eth_netif_ = nullptr;
+    std::atomic<esp_netif_t*> eth_netif_{nullptr}; // 初始化成功后供接收任务使用，任务退出后销毁
+    int64_t next_rx_warning_us_ = 0; // 限制连续丢包时的告警频率
     esp_event_handler_instance_t ip_event_handler_instance_ = nullptr;
 
     // Event bits

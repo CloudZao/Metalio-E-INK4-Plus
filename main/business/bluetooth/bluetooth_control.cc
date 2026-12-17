@@ -257,6 +257,9 @@ static void HandleLineLocked(const std::string& raw_line) {
     }
 
     // 校准记录不进入页面日志或状态提示。
+    if (line.rfind("AT+GVER=", 0) == 0) {
+        return;
+    }
     if (line.rfind("AT+WDATA=", 0) == 0 || line.rfind("AT+RDATA=", 0) == 0 || line.rfind("AT+FLUSHDATA=", 0) == 0) {
         return;
     }

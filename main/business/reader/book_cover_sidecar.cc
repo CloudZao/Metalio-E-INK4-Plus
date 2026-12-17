@@ -1,23 +1,28 @@
+#include <algorithm>
+#include <cerrno>
 #include <cstring>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
 #include <esp_log.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "config.h"
+#include "infra/image/image_decode.h"
+#include "infra/image/image_geometry.h"
 #include "infra/storage/file_write.h"
-#include "book_cover_sidecar.h"
 #include "infra/storage/sd_data_layout.h"
 #include "infra/storage/sd_paths.h"
+#include "book_cover_sidecar.h"
 #include "book_library.h"
 #include "ebook_document.h"
 #include "epub_document.h"
-#include "infra/image/image_decode.h"
 #include "reader_image_budget.h"
-#include "list_thumbnail_cache.h"
 
 static constexpr const char* TAG = "BookCoverSidecar";
 static constexpr size_t kSidecarMaxFileBytes = 2 * 1024 * 1024;
+static constexpr bool kGrayCover = BOARD_DISPLAY_GRAY_LEVELS > 2;
 
 static bool IsUnderBooksDir(const char* path) {
     if (path == nullptr || path[0] == '\0') {
@@ -27,17 +32,23 @@ static bool IsUnderBooksDir(const char* path) {
     return std::strncmp(path, prefix.c_str(), prefix.size()) == 0;
 }
 
-static bool BuildSidecarPath(const char* book_path, char* out, size_t out_sz) {
+static bool BuildSidecarPath(const char* book_path, char* out, size_t out_sz, bool gray_only = false) {
     if (book_path == nullptr || out == nullptr || out_sz == 0) {
         return false;
     }
-    const std::string gray = SdDataBookPath(book_path, ".a2l8");
-    const std::string legacy = SdDataBookPath(book_path, ".a2i1");
-    if (gray.empty() || legacy.empty()) {
+    auto path = SdDataBookPath(book_path, ".a2l8");
+    if (path.empty()) {
         return false;
     }
-    const std::string& path =
-        access(gray.c_str(), F_OK) == 0 ? gray : (access(legacy.c_str(), F_OK) == 0 ? legacy : gray);
+    if (!gray_only && access(path.c_str(), F_OK) != 0) {
+        auto legacy = SdDataBookPath(book_path, ".a2i1");
+        if (legacy.empty()) {
+            return false;
+        }
+        if (access(legacy.c_str(), F_OK) == 0) {
+            path = std::move(legacy);
+        }
+    }
     if (path.size() + 1 > out_sz) {
         return false;
     }
@@ -67,57 +78,6 @@ static bool ShouldUpgradeSidecar(const char* sidecar_path, int new_w, int new_h)
     return new_area > old_area;
 }
 
-static bool EncodeCoverBytesToSidecar(const char* book_path, const uint8_t* data, size_t len, char* sidecar,
-                                      size_t sidecar_sz) {
-    if (data == nullptr || len == 0 || !BuildSidecarPath(book_path, sidecar, sidecar_sz)) {
-        return false;
-    }
-
-    std::vector<uint8_t> file_bytes;
-    int new_w = 0;
-    int new_h = 0;
-    if (ValidateA2i1Bytes(data, len)) {
-        if (access(sidecar, F_OK) == 0) {
-            return true;
-        }
-        const size_t path_len = std::strlen(sidecar);
-        if (path_len >= 5) {
-            std::memcpy(sidecar + path_len - 5, ".a2i1", 6);
-        }
-        if (!PeekA2i1Size(data, len, &new_w, &new_h)) {
-            return false;
-        }
-        if (!ShouldUpgradeSidecar(sidecar, new_w, new_h)) {
-            ESP_LOGD(TAG, "sidecar retained format=a2i1 width=%d height=%d", new_w, new_h);
-            return true;
-        }
-        file_bytes.assign(data, data + len);
-    } else {
-        RasterImage l8;
-        if (!DecodeImageToL8(data, len, kCoverSidecarTargetW, kCoverSidecarTargetH, l8) || l8.empty()) {
-            ESP_LOGW(TAG, "sidecar decode failed bytes=%u", static_cast<unsigned>(len));
-            return false;
-        }
-        new_w = l8.width;
-        new_h = l8.height;
-        if (!ShouldUpgradeSidecar(sidecar, new_w, new_h)) {
-            ESP_LOGD(TAG, "sidecar retained width=%d height=%d", new_w, new_h);
-            return true;
-        }
-        if (!EncodeL8ToA2l8(l8, file_bytes) || !ValidateA2l8Bytes(file_bytes.data(), file_bytes.size())) {
-            ESP_LOGW(TAG, "sidecar encode failed width=%d height=%d", new_w, new_h);
-            return false;
-        }
-    }
-
-    if (!WriteSidecarBytes(sidecar, file_bytes)) {
-        ESP_LOGW(TAG, "sidecar write failed bytes=%u", static_cast<unsigned>(file_bytes.size()));
-        return false;
-    }
-    ESP_LOGD(TAG, "sidecar saved bytes=%u width=%d height=%d", static_cast<unsigned>(file_bytes.size()), new_w, new_h);
-    return true;
-}
-
 bool BookCoverSidecarPath(const char* book_path, char* out, size_t out_sz) {
     if (!IsUnderBooksDir(book_path)) {
         return false;
@@ -136,7 +96,7 @@ bool BookCoverSidecarAdequate(const char* book_path, int need_w, int need_h) {
         return false;
     }
     if (std::strstr(sidecar, ".a2i1")) {
-        return true;
+        return !kGrayCover;
     }
     return RasterCoversNeed(w, h, need_w, need_h);
 }
@@ -167,13 +127,33 @@ bool SaveBookCoverSidecar(const char* book_path) {
         return true;
     }
 
-    char sidecar[SD_FILE_PATH_CAPACITY];
-    std::vector<uint8_t> cover_bytes;
-
+    RasterImage l8;
     if (fmt == BookFormat::kEbook) {
-        if (!EbookDocument::PeekCoverImageBytes(book_path, cover_bytes)) {
-            DeleteBookCoverSidecar(book_path);
+        std::vector<uint8_t> bytes;
+        if (!EbookDocument::PeekCoverImageBytes(book_path, bytes)) {
+            if constexpr (!kGrayCover) {
+                DeleteBookCoverSidecar(book_path);
+            }
             ESP_LOGW(TAG, "sidecar cover extraction failed format=ebook");
+            return false;
+        }
+        if (!kGrayCover && ValidateA2i1Bytes(bytes.data(), bytes.size())) {
+            char sidecar[SD_FILE_PATH_CAPACITY];
+            if (!BuildSidecarPath(book_path, sidecar, sizeof(sidecar))) {
+                return false;
+            }
+            if (access(sidecar, F_OK) == 0) {
+                return true;
+            }
+            const auto mono = SdDataBookPath(book_path, ".a2i1");
+            if (mono.empty() || !WriteSidecarBytes(mono.c_str(), bytes)) {
+                ESP_LOGW(TAG, "sidecar write failed format=a2i1 bytes=%u", static_cast<unsigned>(bytes.size()));
+                return false;
+            }
+            return true;
+        }
+        if (!DecodeImageToL8(bytes.data(), bytes.size(), kCoverSidecarTargetW, kCoverSidecarTargetH, l8) || l8.empty()) {
+            ESP_LOGW(TAG, "sidecar decode failed bytes=%u", static_cast<unsigned>(bytes.size()));
             return false;
         }
     } else {
@@ -182,18 +162,17 @@ bool SaveBookCoverSidecar(const char* book_path) {
             ESP_LOGW(TAG, "sidecar skipped reason=epub_open_failed");
             return false;
         }
-        RasterImage l8;
         const bool ok = doc.DecodeCoverImageToL8(kCoverSidecarTargetW, kCoverSidecarTargetH, l8);
         doc.Close();
         if (!ok || l8.empty()) {
-            DeleteBookCoverSidecar(book_path);
+            if constexpr (!kGrayCover) {
+                DeleteBookCoverSidecar(book_path);
+            }
             ESP_LOGW(TAG, "sidecar cover extraction failed format=epub");
             return false;
         }
-        return SaveBookCoverSidecarFromL8(book_path, l8);
     }
-
-    return EncodeCoverBytesToSidecar(book_path, cover_bytes.data(), cover_bytes.size(), sidecar, sizeof(sidecar));
+    return SaveBookCoverSidecarFromL8(book_path, l8);
 }
 
 bool SaveBookCoverSidecarFromL8(const char* book_path, const RasterImage& l8) {
@@ -204,7 +183,8 @@ bool SaveBookCoverSidecarFromL8(const char* book_path, const RasterImage& l8) {
         return false;
     }
     char sidecar[SD_FILE_PATH_CAPACITY];
-    if (!BuildSidecarPath(book_path, sidecar, sizeof(sidecar))) {
+    // 灰阶封面单独写入 A2L8，旧 A2I1 仍可在提取或写入失败时使用。
+    if (!BuildSidecarPath(book_path, sidecar, sizeof(sidecar), kGrayCover)) {
         return false;
     }
     if (!ShouldUpgradeSidecar(sidecar, l8.width, l8.height)) {
@@ -230,8 +210,22 @@ void DeleteBookCoverSidecar(const char* book_path) {
     if (!BookCoverSidecarPath(book_path, sidecar, sizeof(sidecar))) {
         return;
     }
-    unlink(sidecar);
-    unlink((std::string(sidecar) + ".tmp").c_str());
+    const auto remove_cover = [](const std::string& path) {
+        if (unlink(path.c_str()) != 0 && errno != ENOENT) {
+            ESP_LOGW(TAG, "operation=remove_cover stage=sidecar errno=%d", errno);
+        }
+        if (unlink((path + ".tmp").c_str()) != 0 && errno != ENOENT) {
+            ESP_LOGW(TAG, "operation=remove_cover stage=temporary errno=%d", errno);
+        }
+    };
+    remove_cover(sidecar);
+    // 灰阶屏升级过的书籍可能同时有两份缓存，云端替换整本书时一并作废。
+    if (kGrayCover && !std::strstr(sidecar, ".a2i1")) {
+        const auto legacy = SdDataBookPath(book_path, ".a2i1");
+        if (!legacy.empty()) {
+            remove_cover(legacy);
+        }
+    }
 }
 
 static bool CoverLoadCancelled(void* context) {
@@ -293,23 +287,89 @@ static bool LoadCoverFromDocument(BookInfo& info, RasterImage& auth_out, bool& u
     return false;
 }
 
-static bool LoadSidecarScaled(const BookInfo& info, int max_w, int max_h, RasterImage& out,
-                                const std::atomic<bool>* abort = nullptr) {
-    out.Reset();
-    char sidecar[SD_FILE_PATH_CAPACITY];
-    if (!BookCoverSidecarPath(info.path.c_str(), sidecar, sizeof(sidecar))) {
+static bool HasGrayPixels(const RasterImage& image) {
+    return std::any_of(image.pixels.begin(), image.pixels.end(),
+                       [](uint8_t value) { return value != 0 && value != 255; });
+}
+
+static bool FitBookCover(RasterImage& source, int max_w, int max_h, RasterImage& out,
+                         ThumbnailFit fit, const std::atomic<bool>* abort) try {
+    const bool fill = fit == ThumbnailFit::Cover;
+    const bool binary = kGrayCover && !HasGrayPixels(source);
+    if (!fill && !binary) {
+        if ((source.width <= max_w && source.height <= max_h) || !ScaleRasterToFit(source, max_w, max_h, out)) {
+            out = std::move(source);
+        }
+        return !out.empty();
+    }
+
+    int width = max_w;
+    int height = max_h;
+    if (!fill && !FitImageSize(source.width, source.height, max_w, max_h, &width, &height)) {
         return false;
     }
-    if (!DecodeImageFileToL8(sidecar, max_w, max_h, out, CoverLoadCancelled,
-                             const_cast<std::atomic<bool>*>(abort)) || out.empty()) {
-        out.Reset();
-        return false;
+    if (!binary && source.width == width && source.height == height) {
+        out = std::move(source);
+        return true;
     }
+
+    // 铺满时两轴采用相同的源像素步长，以图像中心为原点，保留裁切边界的分数权重。
+    int step_x = source.width;
+    int step_y = source.height;
+    int dx = 2 * width;
+    int dy = 2 * height;
+    if (fill) {
+        if (source.width * height <= source.height * width) {
+            step_y = step_x;
+            dy = dx;
+        } else {
+            step_x = step_y;
+            dx = dy;
+        }
+    }
+    // 缩小时按覆盖面积加权。放大时灰阶图按相邻像素插值，二值图至少覆盖两个像素以平滑抖点。
+    const int half_w = std::max(step_x, binary ? dx : dx / 2);
+    const int half_h = std::max(step_y, binary ? dy : dy / 2);
+    out.pixels.resize(size_t(width) * height);
+    for (int y = 0; y < height; ++y) {
+        if (abort && abort->load()) {
+            out.Reset();
+            return false;
+        }
+        const int cy = source.height * (dy / 2) + (2 * y + 1 - height) * step_y;
+        const int top = std::max(0, cy - half_h);
+        const int bottom = std::min(source.height * dy, cy + half_h);
+        for (int x = 0; x < width; ++x) {
+            const int cx = source.width * (dx / 2) + (2 * x + 1 - width) * step_x;
+            const int left = std::max(0, cx - half_w);
+            const int right = std::min(source.width * dx, cx + half_w);
+            unsigned sum = 0;
+            for (int sy = top / dy; sy * dy < bottom; ++sy) {
+                const int rows = std::min(bottom, (sy + 1) * dy) - std::max(top, sy * dy);
+                const auto* row = source.pixels.data() + size_t(sy) * source.width;
+                unsigned row_sum = 0;
+                for (int sx = left / dx; sx * dx < right; ++sx) {
+                    const int cols = std::min(right, (sx + 1) * dx) - std::max(left, sx * dx);
+                    row_sum += row[sx] * cols;
+                }
+                sum += row_sum * rows;
+            }
+            const unsigned area = (right - left) * (bottom - top);
+            out.pixels[size_t(y) * width + x] = (sum + area / 2) / area;
+        }
+    }
+    out.width = width;
+    out.height = height;
+    out.BindDsc();
     return true;
+} catch (const std::bad_alloc&) {
+    ESP_LOGW(TAG, "operation=scale_cover result=no_memory fallback=placeholder");
+    out.Reset();
+    return false;
 }
 
 bool BookCoverLoader_LoadBookDetailCover(BookInfo& info, int max_w, int max_h, RasterImage& out,
-                                        const std::atomic<bool>* abort) {
+                                        ThumbnailFit fit, const std::atomic<bool>* abort) {
     out.Reset();
     if (max_w <= 0 || max_h <= 0 || info.path.empty() || (abort && abort->load())) {
         return false;
@@ -317,32 +377,63 @@ bool BookCoverLoader_LoadBookDetailCover(BookInfo& info, int max_w, int max_h, R
     if (ListThumbnailUnavailable(info.path.c_str(), info.file_size, info.mtime)) {
         return false;
     }
-    // 旁路分辨率足够时直接缩放到槽位。
-    if (BookCoverSidecarAdequate(info.path.c_str(), max_w, max_h) &&
-        LoadSidecarScaled(info, max_w, max_h, out, abort)) {
+
+    // 文件解码中途失败时可能已分配部分像素，不能将其作为完整封面回退。
+    const auto decode = [abort](const char* path, int width, int height, RasterImage& image) {
+        if (DecodeImageFileToL8(path, width, height, image, CoverLoadCancelled,
+                                const_cast<std::atomic<bool>*>(abort)) && !image.empty()) {
+            return true;
+        }
+        image.Reset();
+        return false;
+    };
+    char sidecar[SD_FILE_PATH_CAPACITY];
+    const bool in_library = IsUnderBooksDir(info.path.c_str());
+    RasterImage source;
+    if constexpr (kGrayCover) {
+        if (in_library && BuildSidecarPath(info.path.c_str(), sidecar, sizeof(sidecar), true) &&
+            access(sidecar, R_OK) == 0 &&
+            decode(sidecar, kCoverSidecarTargetW, kCoverSidecarTargetH, source)) {
+            // 达到旁路尺寸上限或原图为二值时，重新提取无法提高分辨率。
+            const bool enough = fit == ThumbnailFit::Cover
+                                    ? source.width >= max_w && source.height >= max_h
+                                    : RasterCoversNeed(source.width, source.height, max_w, max_h);
+            if (enough || source.width >= kCoverSidecarTargetW || source.height >= kCoverSidecarTargetH ||
+                !HasGrayPixels(source)) {
+                return FitBookCover(source, max_w, max_h, out, fit, abort);
+            }
+        }
+    } else if (BookCoverSidecarAdequate(info.path.c_str(), max_w, max_h) &&
+               BookCoverSidecarPath(info.path.c_str(), sidecar, sizeof(sidecar)) &&
+               decode(sidecar, max_w, max_h, out)) {
         return true;
     }
     if (abort && abort->load()) {
-        out.Reset();
         return false;
     }
-    // 内嵌封面按旁路目标尺寸解码，保存后再缩放到显示槽位。
+
+    // 旁路仅保存完整封面。提取失败或原书封面更小时，仍从已有旁路生成目标尺寸。
     RasterImage auth;
     bool unavailable = false;
-    if (LoadCoverFromDocument(info, auth, unavailable, abort) && !auth.empty()) {
-        if (abort && abort->load()) {
-            return false;
-        }
+    const bool loaded = LoadCoverFromDocument(info, auth, unavailable, abort);
+    if (abort && abort->load()) {
+        return false;
+    }
+    if (loaded && !auth.empty() && auth.pixels.size() > source.pixels.size()) {
         SaveBookCoverSidecarFromL8(info.path.c_str(), auth);
-        if (!ScaleRasterToFit(auth, max_w, max_h, out) || out.empty()) {
-            out = std::move(auth);
-            out.BindDsc();
+        source = std::move(auth);
+    }
+    if (kGrayCover && source.empty() && in_library) {
+        const auto legacy = SdDataBookPath(info.path.c_str(), ".a2i1");
+        if (!legacy.empty() && access(legacy.c_str(), R_OK) == 0) {
+            decode(legacy.c_str(), kCoverSidecarTargetW, kCoverSidecarTargetH, source);
         }
-        ESP_LOGD(TAG, "embedded cover ready width=%u height=%u", out.width, out.height);
-        return !out.empty();
+    }
+    if (!source.empty()) {
+        return FitBookCover(source, max_w, max_h, out, fit, abort);
     }
     if (unavailable && !(abort && abort->load())) {
-        CacheListThumbnail(info.path.c_str(), max_w, max_h, info.file_size, info.mtime, out);
+        CacheListThumbnail(info.path.c_str(), max_w, max_h, info.file_size, info.mtime, out, fit);
         ESP_LOGD(TAG, "book has no embedded cover format=%u", static_cast<unsigned>(info.format));
     }
     return false;

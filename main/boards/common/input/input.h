@@ -36,6 +36,12 @@ typedef void (*InputActivityCallback)(InputKey key, InputAction action); // 采�
 /** @brief 启动时绑定活动回调，先于事件排队执行，不用于ISR。 */
 void InputSetActivityCallback(InputActivityCallback callback);
 
+/** @brief 由电源生命周期发布待机状态，供输入层区分唤醒手势。 */
+void InputSetStandby(bool standby);
+
+/** @brief 查询输入当前是否处于待机状态，可从采样任务调用。 */
+bool InputIsStandby(void);
+
 /** @brief 将采样任务识别的手势提交给界面线程，不用于ISR。 */
 bool InputPostEvent(InputKey key, InputAction action);
 
@@ -47,6 +53,12 @@ bool InputTakeOverflow(void);
 
 /** @brief 查询逻辑按键当前状态，隐藏GPIO及板级按键编号。 */
 bool InputKeyIsDown(InputKey key);
+
+/** @brief 查询停扫前是否有待处理的实体按键。 */
+bool InputHasStandbyKey(void);
+
+/** @brief 领取一次待机按压，返回截至松手或领取时的持续微秒数。 */
+bool InputTakeStandbyPress(InputKey key, int64_t* held_us);
 
 /** @brief 领取一次电源短按事件。 */
 bool InputTakePowerClick(void);

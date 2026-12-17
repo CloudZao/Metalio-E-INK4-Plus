@@ -25,15 +25,6 @@ esp_err_t ExpanderButtonInput_MaskForSleep(void);
  */
 esp_err_t ExpanderButtonInput_ResumeAfterSleep(void);
 
-/**
- * @brief 按键当前是否按下
- * @param index 0=BOOT 1=音量+ 2=音量- 3=电源
- */
-bool ExpanderButtonInput_IsDown(int index);
-
-/** @brief 查询是否存在待领取的电源短按事件，不清除状态。 */
-bool ExpanderButtonInput_HasPowerClick(void);
-
 #ifdef __cplusplus
 }
 #endif

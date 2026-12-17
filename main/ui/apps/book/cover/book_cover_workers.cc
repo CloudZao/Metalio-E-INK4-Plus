@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <dirent.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/idf_additions.h>
@@ -17,6 +19,7 @@
 #include <sys/stat.h>
 #include "sysmgmt/power/policy/power_policy.h"
 #include "infra/tasks/task_create.h"
+#include "infra/storage/sd_paths.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/apps/book/cover/book_cover_workers.h"
 #include "assets/lang_config.h"
@@ -38,9 +41,19 @@
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/page_lifecycle.h"
 
+static constexpr size_t kFolderPreviewSlots = 4; // 书架目录预览采用两行两列
+
+struct FolderPreview {
+    std::array<std::unique_ptr<RasterImage>, kFolderPreviewSlots> covers; // 按目录顺序显示，缺少封面时保留空位
+    int gap;
+    int width;
+    int height;
+};
+
 struct ListCoverDoneMsg {
     size_t target = 0;              // UI 目标表索引，后台不持有控件或像素槽指针。
     RasterImage cover;              // UI 接管的封面像素
+    std::unique_ptr<FolderPreview> folder; // 仅阅读主题的目录项需要
     BookInfo info;                  // 后台获取的文件属性，随同代次校验后应用
     bool metadata_ready = false;    // stat 成功后才覆盖现有属性
     bool progress_ready = false;    // 已查询进度，允许更新徽标
@@ -51,6 +64,8 @@ struct ListCoverItem {
     int max_w = 0;      // 封面目标最大宽度，零表示仅补属性
     int max_h = 0;      // 封面目标最大高度，零表示仅补属性
     size_t target = 0;  // 同一代次中的 UI 目标下标
+    ThumbnailFit fit;   // UI 线程确定显示方式，后台只处理像素
+    bool directory = false; // 请求文件夹内的四张缩略图
 };
 
 struct ListCoverFillWork : ScreenUiCompletion {
@@ -95,13 +110,46 @@ static void ApplyListCoverImage(lv_obj_t* host, RasterImage& cover) {
     if (img == nullptr) {
         img = lv_image_create(host);
     }
-    StyleBookCoverFrame(host, true);
+    const auto& shelf = Book_State().shelf;
+    if (!shelf.reading_layout || lv_obj_get_screen(host) != shelf.list_scr) {
+        StyleBookCoverFrame(host, true);
+    }
     lv_image_set_src(img, &cover.dsc);
     EpdSetContentRole(img, EpdContentRole::Cover);
     lv_obj_move_to_index(img, 0);
     lv_obj_clear_flag(img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_center(img);
     lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+}
+
+static bool ApplyFolderPreview(lv_obj_t* host, FolderPreview& preview) try {
+    auto& store = Book_State().shelf.shelf_covers;
+    store.reserve(store.size() + preview.covers.size());
+    bool changed = false;
+    for (size_t i = 0; i < preview.covers.size(); ++i) {
+        if (!preview.covers[i]) {
+            continue;
+        }
+        if (!changed) {
+            lv_obj_clean(host);
+        }
+        store.push_back(std::move(preview.covers[i]));
+        auto* tile = lv_obj_create(host);
+        lv_obj_remove_style_all(tile);
+        lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(tile, preview.width, preview.height);
+        lv_obj_set_pos(tile, preview.gap + (i % 2) * (preview.width + preview.gap),
+                       preview.gap + (i / 2) * (preview.height + preview.gap));
+        lv_obj_set_style_radius(tile, preview.gap / 2, 0);
+        lv_obj_set_style_clip_corner(tile, true, 0);
+        ApplyListCoverImage(tile, *store.back());
+        changed = true;
+    }
+    return changed;
+} catch (const std::bad_alloc&) {
+    ESP_LOGW(TAG, "operation=folder_preview stage=slots result=no_memory fallback=placeholder");
+    return false;
 }
 
 static void ApplyListCoverBatch(ScreenUiCompletion* completion) {
@@ -122,6 +170,10 @@ static void ApplyListCoverBatch(ScreenUiCompletion* completion) {
         if (!target.host) {
             continue;
         }
+        if (result.folder) {
+            changed |= ApplyFolderPreview(target.host, *result.folder);
+            continue;
+        }
         if (work->load_metadata && result.metadata_ready) {
             ApplyShelfEntryMetadata(result.info, target.host, result.progress_ready);
             changed = true;
@@ -140,6 +192,87 @@ static void ApplyListCoverBatch(ScreenUiCompletion* completion) {
     }
 }
 
+static bool LoadListCover(BookInfo& info, int width, int height, ThumbnailFit fit, uint32_t token,
+                          RasterImage& cover) {
+    if (GetListThumbnail(info.path.c_str(), width, height, info.file_size, info.mtime, cover, fit)) {
+        return !cover.empty();
+    }
+    if (!BookCoverLoader_LoadBookDetailCover(info, width, height, cover, fit) || cover.empty() ||
+        token != Book_State().shelf.list_cover_token.load() || SdAccessIsQuiescing()) {
+        return false;
+    }
+    CacheListThumbnail(info.path.c_str(), width, height, info.file_size, info.mtime, cover, fit);
+    return true;
+}
+
+static std::unique_ptr<FolderPreview> LoadFolderPreview(const ListCoverItem& item, uint32_t token) {
+    std::unique_ptr<DIR, decltype(&closedir)> directory(opendir(item.info.path.c_str()), &closedir);
+    if (!directory) {
+        ESP_LOGW(TAG, "operation=folder_preview stage=open errno=%d fallback=placeholder", errno);
+        return {};
+    }
+    const auto cancelled = [token] {
+        return token != Book_State().shelf.list_cover_token.load() || SdAccessIsQuiescing();
+    };
+    std::array<std::string, kFolderPreviewSlots> paths;
+    size_t count = 0;
+    unsigned scanned = 0;
+    while (count < paths.size() && !cancelled()) {
+        errno = 0;
+        const auto* entry = readdir(directory.get());
+        if (!entry) {
+            if (errno) {
+                ESP_LOGW(TAG, "operation=folder_preview stage=read errno=%d", errno);
+            }
+            break;
+        }
+        if (++scanned % 16 == 0) {
+            vTaskDelay(1);
+        }
+        if (entry->d_type == DT_DIR || entry->d_name[0] == '.' || !SdIsValidFileName(entry->d_name) ||
+            DetectFormatByPath(entry->d_name) == BookFormat::kUnknown ||
+            item.info.path.size() + 1 + std::strlen(entry->d_name) >= SD_FILE_PATH_CAPACITY) {
+            continue;
+        }
+        paths[count++] = item.info.path + "/" + entry->d_name;
+    }
+    // 先释放目录句柄，再依次读取书籍与封面旁路，避免占用额外的文件槽。
+    directory.reset();
+    if (!count || cancelled()) {
+        return {};
+    }
+    auto preview = std::make_unique<FolderPreview>();
+    preview->gap = std::max(1, item.max_w / 13);
+    preview->width = (item.max_w - 3 * preview->gap) / 2;
+    // 下排封面由预览区下沿裁切，标题不覆盖在封面像素上。
+    preview->height = item.max_h / 2;
+    bool found = false;
+    for (size_t i = 0; i < count && !cancelled(); ++i) {
+        BookInfo book;
+        book.path = std::move(paths[i]);
+        struct stat status{};
+        if (stat(book.path.c_str(), &status) != 0) {
+            ESP_LOGW(TAG, "operation=folder_preview stage=stat errno=%d", errno);
+            continue;
+        }
+        if (!S_ISREG(status.st_mode)) {
+            continue;
+        }
+        book.format = DetectFormatByPath(book.path.c_str());
+        book.file_size = status.st_size;
+        book.mtime = status.st_mtime;
+        auto image = std::make_unique<RasterImage>();
+        if (LoadListCover(book, preview->width, preview->height, item.fit, token, *image)) {
+            preview->covers[i] = std::move(image);
+            found = true;
+        }
+    }
+    if (!found || cancelled()) {
+        return {};
+    }
+    return preview;
+}
+
 static void RunListCoverWork(ListCoverFillWork* work) {
     auto& st = Book_State();
     for (auto& item : work->items) {
@@ -152,6 +285,14 @@ static void RunListCoverWork(ListCoverFillWork* work) {
             SdAccessTransaction access;
             if (!access || SdAccessIsQuiescing()) {
                 break;
+            }
+            if (item.directory) {
+                result.folder = LoadFolderPreview(item, work->token);
+                if (result.folder) {
+                    result.target = item.target;
+                    work->results.push_back(std::move(result));
+                }
+                continue;
             }
             done->metadata_ready = !work->load_metadata;
             struct stat status{};
@@ -177,13 +318,7 @@ static void RunListCoverWork(ListCoverFillWork* work) {
                 break;
             }
             if (done->metadata_ready && item.max_w > 0 && item.max_h > 0) {
-                const bool cached = GetListThumbnail(item.info.path.c_str(), item.max_w, item.max_h,
-                                                     item.info.file_size, item.info.mtime, done->cover);
-                if (!cached && BookCoverLoader_LoadBookDetailCover(item.info, item.max_w, item.max_h, done->cover) &&
-                    !done->cover.empty() && work->token == st.shelf.list_cover_token.load()) {
-                    CacheListThumbnail(item.info.path.c_str(), item.max_w, item.max_h, item.info.file_size,
-                                       item.info.mtime, done->cover);
-                }
+                LoadListCover(item.info, item.max_w, item.max_h, item.fit, work->token, done->cover);
             }
             done->info = std::move(item.info);
         } catch (const std::bad_alloc&) {
@@ -262,7 +397,7 @@ void ScheduleListCoverFill() {
     work->token = token;
     work->load_metadata = st.shelf.back_root == BookUiState::NavRoot::kShelf && st.shelf.list_scr &&
                           lv_screen_active() == st.shelf.list_scr;
-    work->load_progress = work->load_metadata && BookReaderPrefsShowShelfProgress() != 0;
+    work->load_progress = work->load_metadata && (st.shelf.reading_layout || BookReaderPrefsShowShelfProgress() != 0);
     work->refresh_progress = st.shelf.back_root == BookUiState::NavRoot::kHome && st.shelf.list_scr &&
                              lv_screen_active() == st.shelf.list_scr;
     work->load_progress |= work->refresh_progress;
@@ -280,7 +415,10 @@ void ScheduleListCoverFill() {
                 s_list_targets.push_back({pending.host, pending.slot});
                 lv_obj_add_event_cb(pending.host, ListCoverHostDeleted, LV_EVENT_DELETE, nullptr);
             }
-            work->items.push_back({pending.info, pending.max_w, pending.max_h, target});
+            const bool directory = pending.max_w > 0 && !pending.slot;
+            const bool fill = st.shelf.reading_layout && lv_obj_get_screen(pending.host) == st.shelf.list_scr;
+            const auto fit = fill ? ThumbnailFit::Cover : ThumbnailFit::Contain;
+            work->items.push_back({pending.info, pending.max_w, pending.max_h, target, fit, directory});
         }
         {
             std::lock_guard<std::mutex> lock(s_list_work_mutex);

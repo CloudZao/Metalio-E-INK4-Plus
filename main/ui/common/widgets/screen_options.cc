@@ -1,10 +1,19 @@
 #include <algorithm>
+#include "assets/lang_config.h"
 #include "ui/common/widgets/screen_options.h"
+#include "ui/application_ui.h"
 #include "ui/common/drawing/font/ui_fonts.h"
+#include "ui/common/drawing/rendering/home_icon_source.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/screen_layout.h"
 #include "ui/common/drawing/ui_theme.h"
+
+static void DisableFooterScroll(lv_obj_t* obj) {
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(obj, LV_DIR_NONE);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+}
 
 static void FitFixedOption(lv_event_t* event) {
     auto* button = lv_event_get_current_target_obj(event);
@@ -66,12 +75,202 @@ lv_obj_t* ScreenCreateOptionGrid(lv_obj_t* parent, int maximum_columns) {
     return grid;
 }
 
+void ScreenStyleOutlineButton(lv_obj_t* button) {
+    lv_obj_set_style_bg_color(button, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
+    lv_obj_set_style_border_width(button, kScreenBorderW, 0);
+    lv_obj_set_style_radius(button, kScreenOptionRadius, 0);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+}
+
+void ScreenStyleOutlineInputContainer(lv_obj_t* container) {
+    lv_obj_set_flex_flow(container, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_bg_color(container, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(container, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(container, UiColorForeground(), 0);
+    lv_obj_set_style_border_width(container, kScreenBorderW, 0);
+    lv_obj_set_style_radius(container, UiSx(6), 0);
+    lv_obj_set_style_pad_hor(container, UiSx(10), 0);
+    lv_obj_clear_flag(container, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(container, LV_DIR_NONE);
+}
+
+lv_obj_t* ScreenCreateOutlineButton(lv_obj_t* parent, const char* title, lv_coord_t width, lv_coord_t height,
+                                    lv_event_cb_t callback, intptr_t user_data, lv_coord_t horizontal_padding,
+                                    bool fit_label) {
+    auto* button = lv_button_create(parent);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, width, height);
+    lv_obj_set_style_min_height(button, 0, 0);
+    lv_obj_set_style_pad_hor(button, horizontal_padding, 0);
+    lv_obj_set_style_pad_ver(button, 0, 0);
+    ScreenStyleOutlineButton(button);
+    lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+    HapticAttachClick(button);
+    if (callback != nullptr) {
+        lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, reinterpret_cast<void*>(user_data));
+    }
+    if (title == nullptr) {
+        return button;
+    }
+
+    auto* label = lv_label_create(button);
+    lv_label_set_text(label, title);
+    lv_obj_set_style_text_font(label, UiFont(), 0);
+    lv_obj_set_style_text_color(label, UiColorForeground(), 0);
+    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(label);
+    if (fit_label) {
+        lv_obj_add_event_cb(button, ScreenFitButtonLabelOnSize, LV_EVENT_SIZE_CHANGED, label);
+    }
+    return button;
+}
+
+lv_obj_t* ScreenCreateFooterTextAction(lv_obj_t* parent, const char* text, lv_coord_t height,
+                                       const lv_font_t* font, lv_event_cb_t callback, lv_coord_t padding) {
+    auto* button = lv_obj_create(parent);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, LV_SIZE_CONTENT, height);
+    lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_hor(button, padding, 0);
+    lv_obj_set_flex_flow(button, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(button, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    DisableFooterScroll(button);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(button);
+    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
+
+    auto* underline = lv_obj_create(button);
+    lv_obj_remove_style_all(underline);
+    lv_obj_set_size(underline, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_border_side(underline, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(underline, 2, 0);
+    lv_obj_set_style_border_color(underline, UiColorForeground(), 0);
+    lv_obj_set_style_pad_bottom(underline, 2, 0);
+    lv_obj_set_style_pad_hor(underline, kScreenFooterUnderlinePad, 0);
+    lv_obj_set_style_bg_opa(underline, LV_OPA_TRANSP, 0);
+    DisableFooterScroll(underline);
+    lv_obj_clear_flag(underline, LV_OBJ_FLAG_CLICKABLE);
+
+    auto* label = lv_label_create(underline);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, UiColorForeground(), 0);
+    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    return button;
+}
+
+void ScreenAddFooterActionDot(lv_obj_t* parent) {
+    auto* dot = lv_obj_create(parent);
+    lv_obj_remove_style_all(dot);
+    lv_obj_set_size(dot, kScreenFooterDotSize, kScreenFooterDotSize);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    DisableFooterScroll(dot);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+}
+
+void ScreenAddVerticalMenuDots(lv_obj_t* button) {
+    for (int i = 0; i < 3; ++i) {
+        auto* dot = lv_obj_create(button);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_size(dot, 4, 4);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, UiColorForeground(), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_align(dot, LV_ALIGN_CENTER, 0, (i - 1) * 9);
+        lv_obj_remove_flag(dot, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    }
+}
+
+UiSize ScreenFileIconSize(lv_coord_t text_height, lv_coord_t available_height) {
+    constexpr lv_coord_t edge = 90;
+    constexpr lv_coord_t outline = 71;  // 文件夹图标扣除透明留白后的高度
+    const lv_coord_t height = std::min(text_height, available_height * outline / edge);
+    return {(height * edge + outline - 1) / outline, height};
+}
+
+static void AddFolderIcon(lv_obj_t* row, lv_coord_t edge) {
+    auto* icon = lv_image_create(row);
+    lv_image_set_src(icon, HomeIconSource(UiGetAppInfo(UiAppId::Files).icon_path));
+    lv_obj_set_size(icon, edge, edge);
+    lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+    lv_image_set_antialias(icon, true);
+    lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
+    lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(icon, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+}
+
+static void AddFileIcon(lv_obj_t* row, lv_coord_t height, lv_coord_t slot_width) {
+    const auto scale = [height](lv_coord_t pixels) { return pixels * height / 18; };
+    const lv_coord_t width = std::max<lv_coord_t>(1, scale(22));
+    const lv_coord_t stroke = std::max<lv_coord_t>(1, scale(2));
+    const lv_coord_t margin = slot_width - width;
+    auto* icon = lv_obj_create(row);
+    lv_obj_remove_style_all(icon);
+    lv_obj_set_size(icon, width, height);
+    lv_obj_set_style_margin_left(icon, margin / 2, 0);
+    lv_obj_set_style_margin_right(icon, margin - margin / 2, 0);
+    lv_obj_set_style_border_width(icon, stroke, 0);
+    lv_obj_set_style_border_color(icon, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(icon, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(icon, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    for (int i = 0; i < 2; ++i) {
+        auto* line = lv_obj_create(icon);
+        lv_obj_remove_style_all(line);
+        lv_obj_set_size(line, std::max<lv_coord_t>(1, scale(12)), stroke);
+        lv_obj_set_style_bg_color(line, UiColorForeground(), 0);
+        lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+        lv_obj_align(line, LV_ALIGN_LEFT_MID, scale(4), scale(i == 0 ? -3 : 2));
+        lv_obj_clear_flag(line, LV_OBJ_FLAG_CLICKABLE);
+    }
+}
+
+void ScreenAddFileIcon(lv_obj_t* row, bool directory, UiSize size) {
+    if (directory) {
+        AddFolderIcon(row, size.width);
+    } else {
+        AddFileIcon(row, size.height, size.width);
+    }
+}
+
+lv_obj_t* ScreenCreateSelectionCheckbox(lv_obj_t* parent, lv_coord_t size, const lv_font_t* font,
+                                        bool selected) {
+    auto* checkbox = lv_obj_create(parent);
+    lv_obj_remove_style_all(checkbox);
+    lv_obj_set_size(checkbox, size, size);
+    ScreenStyleOutlineButton(checkbox);
+    lv_obj_set_style_radius(checkbox, 4, 0);
+    lv_obj_clear_flag(checkbox, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_scroll_dir(checkbox, LV_DIR_NONE);
+    ScreenSetSelectionCheckMark(checkbox, font, selected);
+    return checkbox;
+}
+
+void ScreenSetSelectionCheckMark(lv_obj_t* checkbox, const lv_font_t* font, bool selected) {
+    const bool checked = lv_obj_get_child_count(checkbox) != 0;
+    if (checked == selected) {
+        return;
+    }
+    if (!selected) {
+        lv_obj_clean(checkbox);
+        return;
+    }
+    auto* mark = lv_label_create(checkbox);
+    lv_label_set_text(mark, "√");
+    lv_obj_set_style_text_font(mark, font, 0);
+    lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
+    lv_obj_center(mark);
+    lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
+}
+
 void ScreenStyleSelectable(lv_obj_t* btn, lv_obj_t* lbl, bool selected) {
+    ScreenStyleOutlineButton(btn);
     lv_obj_set_style_bg_color(btn, selected ? UiColorForeground() : UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(btn, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(btn, kScreenBorderW, 0);
-    lv_obj_set_style_radius(btn, kScreenOptionRadius, 0);
     if (lbl != nullptr) {
         lv_obj_set_style_text_color(lbl, selected ? UiColorBackground() : UiColorForeground(), 0);
         const UiFontRole roles[][2] = {
@@ -111,4 +310,28 @@ lv_obj_t* ScreenCreateSelectableOption(lv_obj_t* parent, const char* title, lv_e
 
     ScreenStyleSelectable(btn, lbl, false);
     return btn;
+}
+
+lv_obj_t* ScreenCreateMultiSelectBar(lv_obj_t* parent, const lv_font_t* font, lv_event_cb_t on_cancel,
+                                    lv_event_cb_t on_select_all, lv_event_cb_t on_remove) {
+    lv_obj_t* bar = lv_obj_create(parent);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_width(bar, lv_pct(100));
+    lv_obj_set_height(bar, kScreenListFooterH);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, 0);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(bar, 10, 0);
+    lv_obj_align(bar, LV_ALIGN_CENTER, 0, 0);
+    DisableFooterScroll(bar);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+
+    ScreenCreateFooterTextAction(bar, LangString_COMMON_CANCEL, kScreenListFooterH, font, on_cancel);
+    ScreenAddFooterActionDot(bar);
+    ScreenCreateFooterTextAction(bar, LangString_COMMON_SELECT_ALL, kScreenListFooterH, font, on_select_all);
+    ScreenAddFooterActionDot(bar);
+    ScreenCreateFooterTextAction(bar, LangString_COMMON_REMOVE, kScreenListFooterH, font, on_remove);
+
+    return bar;
 }

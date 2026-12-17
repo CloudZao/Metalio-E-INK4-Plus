@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <utility>
+#include <esp_log.h>
 #include <esp_timer.h>
 #include <wifi_station.h>
 #include "ui/apps/settings/network/network_wifi.h"
@@ -167,12 +168,20 @@ static void ApplySetupResult(WifiSetupResult& result) {
         }
         return;
     }
+    if (!result.ok) {
+        ESP_LOGE("Network", "operation=change_saved type=%d stage=save result=failed", int(result.operation));
+        ScreenShowToast(result.error[0] ? result.error : LangString_COMMON_SAVE_FAILED);
+        return;
+    }
     state.saved_page = 0;
+    // 提交后用户可能已打开其他网络，只有被删除的网络详情需要返回。
+    if (result.operation == WifiSetupOperation::Remove && state.pending_ssid == result.ssid && Network_SettingsBack()) {
+        return;
+    }
     Network_RebuildListPage();
-    Network_SetStatus(!result.ok ? (result.error[0] ? result.error : LangString_COMMON_SAVE_FAILED)
-                      : result.operation == WifiSetupOperation::SetDefault ? LangString_NETWORK_SET_DEFAULT_OK
-                      : result.operation == WifiSetupOperation::Remove ? LangString_NETWORK_DELETED_OK
-                                                                      : LangString_NETWORK_CLEARED_OK);
+    Network_SetStatus(result.operation == WifiSetupOperation::SetDefault ? LangString_NETWORK_SET_DEFAULT_OK
+                      : result.operation == WifiSetupOperation::Remove  ? LangString_NETWORK_DELETED_OK
+                                                                       : LangString_NETWORK_CLEARED_OK);
 }
 
 static void PollSetup() {
@@ -320,10 +329,12 @@ void Network_ScheduleConnect(const std::string& ssid, const std::string& passwor
 
 void Network_ScheduleSavedChange(WifiSetupOperation operation, const std::string& ssid) {
     if (s_request || s_scan_pending || !EnsureSession()) {
+        ScreenShowToast(LangString_NETWORK_BUSY_RETRY);
         return;
     }
     s_request = WifiSetupSubmit(s_session, operation, ssid);
     if (!s_request) {
-        Network_SetStatus(LangString_COMMON_SAVE_FAILED);
+        ESP_LOGW("Network", "operation=change_saved type=%d stage=submit result=rejected", int(operation));
+        ScreenShowToast(LangString_COMMON_SAVE_FAILED);
     }
 }

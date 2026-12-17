@@ -24,6 +24,7 @@ enum class BlePageTurnerState : uint8_t {
     kError,       // 操作失败，可重新扫描
 };
 
+// 配对记录保存型号编号，新型号只在 kCount 前追加。
 enum class BlePageTurnerModel : uint8_t {
     kFree2,          // Free 2
     kFree3R,         // Free3-R
@@ -33,6 +34,7 @@ enum class BlePageTurnerModel : uint8_t {
     kFree2R,         // Free2-R
     kKeyKeyMiniBLE1, // KeyKey Mini BLE1
     kKeyKeyProBLE3,  // KeyKey Pro BLE3
+    kHbtr002XT,      // HBTR002-XT
     kCount,          // 机型数量，不用于持久化
 };
 
@@ -51,6 +53,8 @@ constexpr const char* BlePageTurnerModelName(BlePageTurnerModel model) {
             return "HBTR002-X";
         case BlePageTurnerModel::kHbtr003X:
             return "HBTR003-X";
+        case BlePageTurnerModel::kHbtr002XT:
+            return "HBTR002-XT";
         case BlePageTurnerModel::kKeyKeyMiniBLE1:
             return "KeyKey Mini BLE1";
         case BlePageTurnerModel::kKeyKeyProBLE3:
@@ -60,11 +64,17 @@ constexpr const char* BlePageTurnerModelName(BlePageTurnerModel model) {
     }
 }
 
+/** @brief 判断机型是否使用 HBTR 手势按键协议。 */
+constexpr bool BlePageTurnerUsesHbtrGesture(BlePageTurnerModel model) {
+    return model == BlePageTurnerModel::kHbtr002X || model == BlePageTurnerModel::kHbtr003X ||
+           model == BlePageTurnerModel::kHbtr002XT;
+}
+
 /** @brief 判断机型是否已有可学习的翻页按键协议 */
 constexpr bool BlePageTurnerSupportsButtonLearning(BlePageTurnerModel model) {
     return model == BlePageTurnerModel::kFree2 || model == BlePageTurnerModel::kFree2R ||
            model == BlePageTurnerModel::kFree3R || model == BlePageTurnerModel::kSmart1E ||
-           model == BlePageTurnerModel::kHbtr002X || model == BlePageTurnerModel::kHbtr003X ||
+           BlePageTurnerUsesHbtrGesture(model) ||
            model == BlePageTurnerModel::kKeyKeyMiniBLE1 || model == BlePageTurnerModel::kKeyKeyProBLE3;
 }
 

@@ -2,6 +2,7 @@
 
 #include <mutex>
 #include <atomic>
+#include <vector>
 #include <driver/gpio.h>
 #include "boards/common/audio/audio_codec.h"
 
@@ -16,6 +17,7 @@ protected:
     std::atomic<bool> hardware_ready_{false};  // 双工通道均已启用
     bool tx_enabled_ = false;                  // 发送通道已启用
     bool rx_enabled_ = false;                  // 接收通道已启用
+    std::vector<int32_t> write_scratch_;       // 复用立体声扩写缓冲，避免每帧分配
     void ReleaseChannelsLocked();
 
     int Write(const int16_t* data, int samples) override;

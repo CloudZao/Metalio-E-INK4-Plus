@@ -12,7 +12,7 @@
 #include "freertos/task.h"
 #include "cx25601n.h"
 #include "infra/tasks/task_create.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/power_lifecycle.h"
 
@@ -186,7 +186,7 @@ static void charger_vreg_task(void* arg) {
         int level = -1;
         bool charging = false;
         bool discharging = false;
-        const bool have_level = Bq27220Gauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
+        const bool have_level = BatteryGauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
         const bool empty = have_level && level == 0;
         const bool low_voltage = vbat >= 2500 && vbat <= kUvBatfetShutdownMv;
 

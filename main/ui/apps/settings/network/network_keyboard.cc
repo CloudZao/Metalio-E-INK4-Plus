@@ -26,32 +26,13 @@ void Network_RefreshPasswordDisplay() {
     if (Network_State().ui.pwd_lbl == nullptr) {
         return;
     }
-    // 光标仅用于显示，不写入密码缓冲；静态显示避免墨水屏周期刷新。
-    const char* tail = Network_State().password;
-    const lv_font_t* font = Network_UiFont();
-    if (font == nullptr) {
-        font = UiFont();
-    }
-    const int width = lv_obj_get_content_width(Network_State().ui.pwd_box) - UiSx(12);
-    lv_point_t size;
-    while (true) {
-        lv_text_get_size(&size, tail, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        if (width <= 0 || size.x <= width || *tail == '\0') {
-            break;
-        }
-        do {
-            ++tail;
-        } while ((static_cast<unsigned char>(*tail) & 0xC0) == 0x80);
-    }
-    lv_label_set_text(Network_State().ui.pwd_lbl, tail);
-    lv_obj_set_width(Network_State().ui.pwd_lbl, size.x > 0 ? size.x : 1);
+    lv_textarea_set_text(Network_State().ui.pwd_lbl, Network_State().password);
 }
 
 void Network_BuildPasswordPage(lv_obj_t* parent, lv_coord_t top_y) {
     lv_obj_t* page = lv_obj_create(parent);
     Network_Strip(page);
     Network_State().ui.pwd_page = page;
-    lv_obj_set_size(page, LV_HOR_RES, LV_VER_RES - top_y);
     lv_obj_align(page, LV_ALIGN_TOP_MID, 0, top_y);
     lv_obj_set_style_bg_color(page, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
@@ -115,7 +96,6 @@ void Network_BuildPasswordPage(lv_obj_t* parent, lv_coord_t top_y) {
         lv_obj_set_style_text_font(hint, ui, 0);
     }
 
-    // 与拨号号码行一致：label + 缓冲，按下即可刷字，无 textarea 光标/布局开销
     lv_obj_t* box = lv_obj_create(top);
     Network_Strip(box);
     Network_State().ui.pwd_box = box;
@@ -131,22 +111,19 @@ void Network_BuildPasswordPage(lv_obj_t* parent, lv_coord_t top_y) {
     lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    Network_State().ui.pwd_lbl = lv_label_create(box);
-    lv_obj_set_width(Network_State().ui.pwd_lbl, 1);
-    // 超长密码显示末尾，保留静态光标，不触发滚动动画。
-    lv_label_set_long_mode(Network_State().ui.pwd_lbl, LV_LABEL_LONG_CLIP);
-    if (ui != nullptr) {
-        lv_obj_set_style_text_font(Network_State().ui.pwd_lbl, ui, 0);
-    }
-    lv_obj_set_style_text_color(Network_State().ui.pwd_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(Network_State().ui.pwd_lbl, LV_OBJ_FLAG_CLICKABLE);
-    static const lv_point_precise_t cursor_points[] = {
-        {0, 0}, {UiSx(8), 0}, {UiSx(4), 0}, {UiSx(4), UiSy(38)}, {0, UiSy(38)}, {UiSx(8), UiSy(38)}};
-    lv_obj_t* cursor = lv_line_create(box);
-    lv_line_set_points(cursor, cursor_points, 6);
-    lv_obj_set_style_line_width(cursor, UiSx(2), 0);
-    lv_obj_set_style_line_color(cursor, UiColorForeground(), 0);
-    lv_obj_clear_flag(cursor, LV_OBJ_FLAG_CLICKABLE);
+    auto* input = lv_textarea_create(box);
+    Network_State().ui.pwd_lbl = input;
+    lv_obj_remove_style_all(input);
+    lv_obj_set_size(input, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_text_font(input, ui ? ui : UiFont(), 0);
+    lv_obj_set_style_text_color(input, UiColorForeground(), 0);
+    lv_textarea_set_one_line(input, true);
+    lv_textarea_set_max_length(input, kMaxPasswordLen);
+    lv_obj_add_event_cb(input, [](lv_event_t* event) {
+        const char* text = lv_textarea_get_text(lv_event_get_target_obj(event));
+        snprintf(Network_State().password, sizeof(Network_State().password), "%s", text);
+    }, LV_EVENT_VALUE_CHANGED, nullptr);
+    ScreenKeyboardPrepareInput(input);
     Network_State().password[0] = '\0';
     Network_RefreshPasswordDisplay();
 
@@ -166,7 +143,7 @@ void Network_OpenPasswordPage(const std::string& ssid, wifi_auth_mode_t authmode
     if (Network_State().ui.pwd_keyboard == nullptr) {
         // 复用公共屏幕底部卡片；生命周期由密码页的打开、关闭和卸载路径管理。
         Network_State().ui.pwd_keyboard = ScreenKeyboardCreate(
-            lv_obj_get_screen(Network_State().ui.pwd_page), [](ScreenKeyboardEvent event, const char* text, void*) {
+            lv_obj_get_screen(Network_State().ui.pwd_page), Network_State().ui.pwd_lbl, [](ScreenKeyboardEvent event, const char* text, void*) {
                 switch (event) {
                     case ScreenKeyboardEvent::kInsert:
                         Network_AppendToPassword(text);
@@ -200,7 +177,7 @@ void Network_OpenPasswordPage(const std::string& ssid, wifi_auth_mode_t authmode
         lv_obj_add_flag(Network_State().ui.list_panel, LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_clear_flag(Network_State().ui.pwd_page, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(Network_State().ui.pwd_keyboard);
+    ScreenKeyboardShow(Network_State().ui.pwd_keyboard);
     // 先出布局再刷省略，确保按实际分配宽度裁切
     lv_obj_update_layout(Network_State().ui.pwd_page);
     Book_SetFilenameMiddle(Network_State().ui.pwd_ssid_lbl, ssid.c_str());
@@ -227,27 +204,19 @@ void Network_ClosePasswordPage() {
 }
 
 void Network_BackspacePassword() {
-    size_t len = std::strlen(Network_State().password);
-    if (len == 0) {
-        return;
+    auto* input = Network_State().ui.pwd_lbl;
+    if (input) {
+        lv_textarea_delete_char(input);
     }
-    // UTF-8：退掉末尾完整码点（中文标点等）
-    do {
-        --len;
-    } while (len > 0 && (static_cast<unsigned char>(Network_State().password[len]) & 0xC0) == 0x80);
-    Network_State().password[len] = '\0';
-    Network_RefreshPasswordDisplay();
 }
 
 void Network_AppendToPassword(const char* text) {
-    if (Network_State().ui.pwd_lbl == nullptr || text == nullptr || text[0] == '\0') {
+    auto* input = Network_State().ui.pwd_lbl;
+    if (!input || !text || !text[0]) {
         return;
     }
-    const size_t cur = std::strlen(Network_State().password);
-    const size_t add = std::strlen(text);
-    if (add == 0 || cur + add > kMaxPasswordLen) {
-        return;
+    const size_t current = std::strlen(lv_textarea_get_text(input));
+    if (current + std::strlen(text) <= kMaxPasswordLen) {
+        lv_textarea_add_text(input, text);
     }
-    std::memcpy(Network_State().password + cur, text, add + 1);
-    Network_RefreshPasswordDisplay();
 }

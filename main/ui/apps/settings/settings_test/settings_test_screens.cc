@@ -18,7 +18,7 @@
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "boards/common/board/board.h"
 #include "boards/common/display/frontlight.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/cx25601n.h"
 #include "boards/common/rtc/pcf8563/pcf8563.h"
 #include "boards/common/sensor/sc7a20h/sc7a20h.h"
@@ -195,23 +195,6 @@ struct SettingsTestCapacityResult {
     uint32_t generation;  // 所属自动测试会话
     char text[128];       // SD 状态及容量
 };
-
-static lv_obj_t* AddTestButton(lv_obj_t* parent, const char* text, lv_event_cb_t callback) {
-    lv_obj_t* button = lv_obj_create(parent);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, UiSx(112), UiSy(40));
-    lv_obj_set_style_border_width(button, kScreenBorderW, 0);
-    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
-    lv_obj_set_style_radius(button, kScreenOptionRadius, 0);
-    lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t* label = lv_label_create(button);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, UiFont(), 0);
-    lv_obj_center(label);
-    HapticAttachClick(button);
-    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
-    return button;
-}
 
 static void ApplySdCapacity(void* arg) {
     auto* result = static_cast<SettingsTestCapacityResult*>(arg);
@@ -399,7 +382,8 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
     lv_obj_t* adjust = ScreenCreateSelectableOption(
         lv_obj_get_child(container, 0), LangString_SETTINGS_TEST_MARGIN,
         [](lv_event_t*) { ScreenNavigateTo(SettingsTestMarginScreen::Create); }, 0);
-    lv_obj_set_size(adjust, UiSx(152), UiSy(40));
+    lv_obj_set_size(adjust, UiSx(152), kRowH);
+    lv_obj_set_style_min_height(adjust, kRowH, 0);
     lv_obj_add_event_cb(scr, OnAutoDeleted, LV_EVENT_DELETE, nullptr);
 
     auto set_row = [&](const char* name, bool ok, const char* detail) {
@@ -413,14 +397,16 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
         int level = 0;
         bool charging = false;
         bool discharging = false;
-        const bool ok = Bq27220Gauge::GetInstance().GetBatteryLevel(level, charging, discharging);
+        auto& gauge = BatteryGauge::GetInstance();
+        const bool ok = gauge.GetBatteryLevel(level, charging, discharging);
         char d[32];
         if (ok) {
             std::snprintf(d, sizeof(d), "%d%%", level);
         } else {
             std::snprintf(d, sizeof(d), "--");
         }
-        set_row("BQ27220", ok, d);
+        const char* model = gauge.GetModelName();
+        set_row(model != nullptr ? model : LangString_SETTINGS_TEST_BATTERY_GAUGE, ok, d);
     }
 
     {
@@ -447,13 +433,14 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
 
 #if BOARD_HAS_VCOM
     s_vcom_value = AddStatusRow(body, LangString_COMMON_VCOM, "--");
-    s_vcom_query = AddTestButton(lv_obj_get_parent(s_vcom_value), LangString_SETTINGS_TEST_VCOM_QUERY,
-                                 [](lv_event_t*) {
-                                     if (!PanelVcomRequestRead()) {
-                                         ESP_LOGW(TAG, "VCOM query rejected: service busy or unavailable");
-                                     }
-                                     RefreshAutoInfo(nullptr);
-                                 });
+    s_vcom_query = ScreenCreateOutlineButton(
+        lv_obj_get_parent(s_vcom_value), LangString_SETTINGS_TEST_VCOM_QUERY, UiSx(112), UiSy(40),
+        [](lv_event_t*) {
+            if (!PanelVcomRequestRead()) {
+                ESP_LOGW(TAG, "VCOM query rejected: service busy or unavailable");
+            }
+            RefreshAutoInfo(nullptr);
+        });
 #endif
     s_bt_version = AddStatusRow(body, LangString_SETTINGS_TEST_BT_VERSION, LangString_SETTINGS_TEST_SIGNAL_READING);
     s_bt_query_sent = false;
@@ -481,11 +468,7 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
     lv_obj_t* light_button = lv_obj_create(light_row);
     lv_obj_remove_style_all(light_button);
     lv_obj_set_size(light_button, UiSx(152), UiSy(40));
-    lv_obj_set_style_bg_color(light_button, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(light_button, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(light_button, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(light_button, kScreenBorderW, 0);
-    lv_obj_set_style_radius(light_button, kScreenOptionRadius, 0);
+    ScreenStyleOutlineButton(light_button);
     lv_obj_clear_flag(light_button, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(light_button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_parent(light_value, light_button);
@@ -513,8 +496,7 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
         test_ui.sim_ext = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_EXT, nullptr);
         SettingsTestCell_StartAutoSequence();
     }
-    test_ui.wifi = SettingsTest_CreateRow(body, LangString_COMMON_WIFI, SettingsTestWifi_OnRowClicked);
-    SettingsTestWifi_ScheduleScan();
+    SettingsTestWifi_BuildRow(body);
     SettingsTestCamera_BuildRow(body);
     LayoutAutoTestRows(body);
     lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);

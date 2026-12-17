@@ -346,13 +346,16 @@ void HomePixel_FillAppsPage() {
     const int start = Home_page * kAppsPerPage;
     for (int i = 0; i < kAppsPerPage && start + i < kSlashAppCount; ++i) {
         const int app = start + i;
-        const bool is_buddy = kSlashApps[app].builtin_id == UiAppId::WorkBuddy;
+        const auto& entry = kSlashApps[app];
+        const bool is_buddy = entry.builtin_id == UiAppId::WorkBuddy;
         auto* card = Card(grid_left + (grid_width - edge) * (i % 3) / 2, Y(882) + (i / 3) * row_step, edge, edge,
-                          kSlashApps[app]);
+                          entry);
         auto* icon = lv_image_create(card);
         const int icon_edge = std::max<int>(1, std::min<int>(X(104), edge - X(16)));
-        Home_SetAppIcon(icon, kSlashApps[app], icon_edge, app < 6 ? icons[app] : nullptr);
-        lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+        Home_SetAppIcon(icon, entry, icon_edge, app < 6 ? icons[app] : nullptr);
+        if (entry.builtin_id != UiAppId::Files) {
+            lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+        }
         lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
         lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
         lv_image_set_antialias(icon, false);
@@ -360,7 +363,7 @@ void HomePixel_FillAppsPage() {
         const char* name = is_buddy   ? "buddy"
                            : app == 0 ? LangString_HOME_PIXEL_READ
                            : app == 3 ? LangString_HOME_PIXEL_NOTES
-                                      : Home_AppLabel(kSlashApps[app]);
+                                      : Home_AppLabel(entry);
         BlackTab(card, name, true);
     }
 }

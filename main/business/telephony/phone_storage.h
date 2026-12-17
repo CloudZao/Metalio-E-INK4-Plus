@@ -55,7 +55,8 @@ static bool PhoneStorageRead(const char* tag, const char* path, size_t maximum, 
 }
 
 // 复用现有原子替换；失败时保留旧文件，不记录路径、号码和 JSON 内容。
-static bool PhoneStorageWrite(const char* tag, const char* directory, const char* path, const cJSON* json) {
+static bool PhoneStorageWrite(const char* tag, const char* directory, const char* path, const cJSON* json,
+                              const char* child = nullptr) {
     std::unique_ptr<char, decltype(&cJSON_free)> text(cJSON_PrintUnformatted(json), cJSON_free);
     if (!text) {
         ESP_LOGE(tag, "operation=save stage=json result=no_memory");
@@ -67,8 +68,9 @@ static bool PhoneStorageWrite(const char* tag, const char* directory, const char
             LogStorageError(tag, access.Error());
             return false;
         }
-        if (SdEnsureDirectory(directory) != 1) {
-            LogStorageError(tag, StorageErrorFromErrno(StorageStage::CreateDirectory, errno));
+        errno = 0;
+        if (SdEnsureDirectory(directory) != 1 || (child && !SdEnsureDir(child))) {
+            LogStorageError(tag, StorageErrorFromErrno(StorageStage::CreateDirectory, errno ? errno : ENOTDIR));
             return false;
         }
     }

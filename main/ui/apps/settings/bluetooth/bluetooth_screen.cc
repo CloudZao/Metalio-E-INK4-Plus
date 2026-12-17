@@ -8,11 +8,13 @@
 #include "ui/apps/settings/settings_common.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "sysmgmt/power/policy/power_policy.h"
+#include "sysmgmt/update/bt_chip_update.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/screen_layout.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/screen_options.h"
 #include "ui/apps/settings/settings_screen.h"
@@ -100,28 +102,22 @@ static void OpenAudioDevices() {
     auto* page = lv_obj_create(lv_screen_active());
     audio_devices_page = page;
     Bluetooth_strip_container(page);
-    lv_obj_set_size(page, LV_HOR_RES, LV_VER_RES - ScreenStatusBarHeight());
-    lv_obj_align(page, LV_ALIGN_BOTTOM_MID, 0, 0);
+    const int status = ScreenStatusBarHeight();
+    lv_obj_set_size(page, LV_HOR_RES, LV_VER_RES - status - SettingsNavigationHeight());
+    lv_obj_align(page, LV_ALIGN_TOP_MID, 0, status);
     lv_obj_set_style_bg_color(page, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_all(page, kBluetoothContentPad, 0);
-    lv_obj_set_style_pad_row(page, kScreenOptionGap, 0);
+    const int side = ScreenPageInset(kBluetoothContentPad);
+    lv_obj_set_style_pad_hor(page, side, 0);
+    lv_obj_set_style_pad_bottom(page, kBluetoothContentPad, 0);
+    lv_obj_set_style_pad_row(page, kScreenListGap, 0);
     lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_event_cb(
         page, [](lv_event_t*) { audio_devices_page = audio_devices_status = nullptr; }, LV_EVENT_DELETE, nullptr);
-    auto* header = lv_obj_create(page);
-    Bluetooth_strip_container(header);
-    lv_obj_set_size(header, lv_pct(100), UiSy(52));
-    auto* back = SettingsCreateBackButton(header, [](lv_event_t*) { CloseAudioDevices(); });
+    auto* header = ScreenCreatePageHeader(page, 0);
+    auto* back = ScreenCreateBackButton(header, [](lv_event_t*) { CloseAudioDevices(); });
     lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
-    auto* title = lv_label_create(header);
-    lv_label_set_text(title, LangString_BT_AUDIO_DEVICES);
-    lv_obj_set_width(title, lv_pct(100));
-    lv_obj_set_style_text_font(title, UiFont(), 0);
-    lv_obj_set_style_text_color(title, UiColorForeground(), 0);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(title);
-    lv_obj_clear_flag(title, LV_OBJ_FLAG_CLICKABLE);
+    ScreenCreatePageTitle(header, LangString_BT_AUDIO_DEVICES, side + kScreenBackButtonWidth);
     lv_obj_set_parent(panel, page);
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_height(panel, 0);
@@ -166,6 +162,13 @@ static void OnHidAltEvent(lv_event_t* e) {
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_DELETE) {
         ReleaseHidAlt();
     }
+}
+
+static void OnFirmwareUpgradeClicked(lv_event_t*) {
+    if (!Bluetooth_screen_active || BluetoothCommandsBusy() || BtChipUpdate::IsBusy()) {
+        return;
+    }
+    BtChipUpdate::RequestFromSd();
 }
 
 static void Bluetooth_strip_container(lv_obj_t* obj) {
@@ -509,6 +512,7 @@ void BluetoothScreen::BuildInto(lv_obj_t* parent) {
         info_row(LangString_BT_NAME_TITLE, LangString_COMMON_UNKNOWN, nullptr);
     lv_label_set_long_mode(Bluetooth_State().name_label, LV_LABEL_LONG_DOT);
     lv_obj_set_height(Bluetooth_State().name_label, UiFont(UiFontRole::Caption)->line_height);
+    info_row(LangString_BT_OTA_TITLE, LangString_OTA_UPGRADE_NOW, OnFirmwareUpgradeClicked);
     info_row(LangString_BT_RESET_TITLE, LangString_BT_RESET_ACTION, Bluetooth_on_reset_bt_clicked);
 
     auto* mode_section = SettingsCreateSection(parent, LangString_BT_MODE_TITLE);

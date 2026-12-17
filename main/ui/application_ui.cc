@@ -33,8 +33,11 @@
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/checklist/checklist_screen.h"
+#include "ui/apps/files/files_screen.h"
 #include "ui/apps/telephony/phone_screen.h"
+#include "ui/apps/sms/sms_incoming_notify.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
+#include "business/sms/sms_modem.h"
 #include "ui/home/home_screen.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/input_dispatch.h"
@@ -66,8 +69,10 @@ static const UiApplicationEntry kApplications[] = {
     {UiAppId::WorkBuddy, "A:ic_app_home_workbuddy.spng", &kWorkBuddyName, WorkBuddyScreen::Create},
     #endif
     {UiAppId::Store, "A:ic_app_home_cloud.spng", &LangString_STORE_TITLE, AppStoreScreen::Create},
+    {UiAppId::Files, "A:ic_app_home_files.spng", &LangString_HOME_APP_FILES, FilesScreen::Create},
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
+    {UiAppId::Sms, "A:ic_app_home_sms.spng", &LangString_HOME_APP_SMS, PhoneScreen::CreateSms},
     #endif
 };
 static bool s_cellular_hardware = false; // 首次建屏传入的硬件能力，运行期不变
@@ -75,7 +80,7 @@ static lv_obj_t* s_pending_origin = nullptr; // 请求来源，仅用于比较�
 static UiAppId s_pending_app = UiAppId::None; // 等待待机硬件及唤醒首帧完成的应用请求
 
 static const UiApplicationEntry* FindApplication(UiAppId id) {
-    if (id == UiAppId::Phone && !s_cellular_hardware) {
+    if ((id == UiAppId::Phone || id == UiAppId::Sms) && !s_cellular_hardware) {
         return nullptr;
     }
     for (const auto& entry : kApplications) {
@@ -191,6 +196,7 @@ void UiInitializeApplications() {
                                OpenNetworkSettings, PollApplicationNavigation});
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     PhoneCallSetIncomingListener(OnIncomingCall);
+    SmsSetIncomingUiNotify([](const char* number, const char* text) { SmsIncomingNotifyShow(number, text); });
 #endif
 }
 

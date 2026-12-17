@@ -1,5 +1,7 @@
 #include <cstdint>
+#include <algorithm>
 #include <new>
+#include <string>
 #include <esp_log.h>
 #include "assets/lang_bluetooth.h"
 #include "ui/common/widgets/screen_keyboard.h"
@@ -8,6 +10,251 @@
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/runtime/modal.h"
+#include "ui/common/drawing/adapter/epd_refresh.h"
+
+struct ScreenKeyboardSession {
+    lv_obj_t* root = nullptr; // 会话所属的键盘卡片
+    lv_obj_t* input = nullptr; // 输入框删除时解除绑定
+    lv_obj_t* field = nullptr; // 允许继续编辑的输入区域
+    lv_obj_t* content = nullptr; // 随键盘收缩的内容视口，输入栏始终由页面持有
+    lv_coord_t content_height = 0; // 键盘收起时恢复的原始高度样式
+    lv_coord_t content_limit = 0; // 展开前的实际视口高度
+    std::string hint; // 编辑期间暂存的占位提示
+    std::function<void()> dismiss; // 可选的业务布局或容器清理
+    UiModal modal; // 返回及离页事件的所有权
+    ScreenKeyboardSession* next = nullptr; // UI 任务内维护的会话链表
+    bool active = false; // 当前是否处于编辑状态
+};
+
+static ScreenKeyboardSession* s_keyboard_sessions = nullptr;
+
+static bool KeyboardContains(lv_obj_t* parent, lv_obj_t* object) {
+    for (; object; object = lv_obj_get_parent(object)) {
+        if (object == parent) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static ScreenKeyboardSession* KeyboardSession(lv_obj_t* root) {
+    for (auto* session = s_keyboard_sessions; session; session = session->next) {
+        if (session->root == root) {
+            return session;
+        }
+    }
+    return nullptr;
+}
+
+static void KeyboardFitContent(ScreenKeyboardSession* session) {
+    if (!session->content) {
+        return;
+    }
+    lv_coord_t height = session->content_height;
+    if (session->active) {
+        lv_area_t parent, content;
+        lv_obj_get_content_coords(lv_obj_get_parent(session->root), &parent);
+        lv_obj_get_coords(session->content, &content);
+        height = std::min<lv_coord_t>(session->content_limit,
+            parent.y2 + 1 - lv_obj_get_style_height(session->root, LV_PART_MAIN) - content.y1 - UiSy(8));
+    }
+    lv_obj_set_height(session->content, session->active ? std::max<lv_coord_t>(1, height) : height);
+    if (!session->active) {
+        lv_obj_update_layout(session->content);
+    }
+}
+
+static void KeyboardSetActive(ScreenKeyboardSession* session, bool active) {
+    session->active = active;
+    KeyboardFitContent(session);
+    if (!session->input) {
+        return;
+    }
+    auto* input = session->input;
+    lv_textarea_set_placeholder_text(input, active ? "" : session->hint.c_str());
+    lv_obj_set_state(input, LV_STATE_FOCUSED, active);
+    // 显式指定光标边框透明度，避免清除主题后只设置宽度仍不可见。
+    lv_obj_set_style_anim_duration(input, 0, LV_PART_CURSOR);
+    lv_obj_set_style_bg_opa(input, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_border_color(input, UiColorForeground(), LV_PART_CURSOR);
+    lv_obj_set_style_border_opa(input, LV_OPA_COVER, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(input, UiSx(2), LV_PART_CURSOR);
+    lv_obj_set_style_border_side(input, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+    lv_obj_set_style_pad_all(input, 0, LV_PART_CURSOR);
+    lv_obj_set_style_pad_left(input, -UiSx(2), LV_PART_CURSOR);
+    lv_obj_set_style_opa(input, active ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_CURSOR);
+    if (active) {
+        lv_obj_send_event(input, LV_EVENT_FOCUSED, nullptr);
+    }
+}
+
+static void KeyboardHide(ScreenKeyboardSession* session) {
+    KeyboardSetActive(session, false);
+    lv_obj_add_flag(session->root, LV_OBJ_FLAG_HIDDEN);
+    lv_display_send_event(lv_obj_get_display(session->root), LV_EVENT_INDEV_RESET, nullptr);
+    EpdRequestScreenChange();
+    // 回调可以销毁会话及其父页面，调用后不再访问会话。
+    auto dismiss = session->dismiss;
+    if (dismiss) {
+        dismiss();
+    }
+}
+
+static void KeyboardPointerEvent(lv_event_t* event) {
+    auto* session = static_cast<ScreenKeyboardSession*>(lv_event_get_user_data(event));
+    if (!session->active || !UiModal::IsTop(session->root)) {
+        return;
+    }
+    auto* target = static_cast<lv_obj_t*>(lv_event_get_param(event));
+    if (KeyboardContains(session->root, target) || KeyboardContains(session->input, target) ||
+        KeyboardContains(session->field, target)) {
+        return;
+    }
+    auto* indev = static_cast<lv_indev_t*>(lv_event_get_target(event));
+    lv_indev_reset(indev, nullptr);
+    lv_indev_wait_release(indev);
+    KeyboardHide(session);
+}
+
+static void KeyboardInputEvent(lv_event_t* event) {
+    auto* session = static_cast<ScreenKeyboardSession*>(lv_event_get_user_data(event));
+    if (lv_event_get_target_obj(event) == session->content && lv_event_get_code(event) == LV_EVENT_DELETE) {
+        KeyboardSetActive(session, false);
+        lv_obj_add_flag(session->root, LV_OBJ_FLAG_HIDDEN);
+        session->content = nullptr;
+        session->field = nullptr;
+        return;
+    }
+    if (lv_event_get_target_obj(event) != session->input) {
+        return;
+    }
+    if (lv_event_get_code(event) == LV_EVENT_DELETE) {
+        session->input = nullptr;
+        session->field = nullptr;
+        KeyboardSetActive(session, false);
+        lv_obj_add_flag(session->root, LV_OBJ_FLAG_HIDDEN);
+    } else if (lv_event_get_code(event) == LV_EVENT_CLICKED) {
+        ScreenKeyboardShow(session->root);
+    }
+}
+
+static void KeyboardCardEvent(lv_event_t* event) {
+    auto* session = static_cast<ScreenKeyboardSession*>(lv_event_get_user_data(event));
+    if (lv_event_get_target_obj(event) != session->root) {
+        return;
+    }
+    if (lv_event_get_code(event) == LV_EVENT_SIZE_CHANGED) {
+        KeyboardFitContent(session);
+        return;
+    }
+    if (lv_event_get_code(event) != LV_EVENT_DELETE) {
+        return;
+    }
+    KeyboardSetActive(session, false);
+    EpdRequestScreenChange();
+    if (session->input) {
+        lv_obj_remove_event_cb_with_user_data(session->input, KeyboardInputEvent, session);
+    }
+    if (session->content) {
+        lv_obj_remove_event_cb_with_user_data(session->content, KeyboardInputEvent, session);
+    }
+    for (auto* indev = lv_indev_get_next(nullptr); indev; indev = lv_indev_get_next(indev)) {
+        lv_indev_remove_event_cb_with_user_data(indev, KeyboardPointerEvent, session);
+    }
+    auto** link = &s_keyboard_sessions;
+    while (*link && *link != session) {
+        link = &(*link)->next;
+    }
+    if (*link) {
+        *link = session->next;
+    }
+    delete session;
+}
+
+void ScreenKeyboardPrepareInput(lv_obj_t* input) {
+    lv_obj_remove_state(input, LV_STATE_FOCUSED);
+    lv_obj_set_style_anim_duration(input, 0, LV_PART_CURSOR);
+    lv_obj_set_style_opa(input, LV_OPA_TRANSP, LV_PART_CURSOR);
+}
+
+void ScreenKeyboardBindInput(lv_obj_t* keyboard, lv_obj_t* input, std::function<void()> dismiss,
+                             lv_obj_t* field, lv_obj_t* content) {
+    auto* session = KeyboardSession(keyboard);
+    if (!session) {
+        return;
+    }
+    if (session->input != input) {
+        std::string hint = input ? lv_textarea_get_placeholder_text(input) : "";
+        KeyboardSetActive(session, false);
+        if (session->input) {
+            lv_obj_remove_event_cb_with_user_data(session->input, KeyboardInputEvent, session);
+        }
+        session->input = input;
+        session->hint = std::move(hint);
+        if (input) {
+            lv_obj_add_event_cb(input, KeyboardInputEvent, LV_EVENT_ALL, session);
+        }
+    }
+    if (session->content != content) {
+        if (session->content) {
+            KeyboardSetActive(session, false);
+            lv_obj_remove_event_cb_with_user_data(session->content, KeyboardInputEvent, session);
+        }
+        session->content = nullptr;
+        if (content) {
+            lv_obj_update_layout(content);
+            session->content_height = lv_obj_get_style_height(content, LV_PART_MAIN);
+            session->content_limit = lv_obj_get_height(content);
+            lv_obj_add_event_cb(content, KeyboardInputEvent, LV_EVENT_DELETE, session);
+        }
+        session->content = content;
+    }
+    session->field = field ? field : input;
+    session->dismiss = std::move(dismiss);
+    KeyboardFitContent(session);
+    ScreenKeyboardShow(keyboard);
+}
+
+void ScreenKeyboardShow(lv_obj_t* keyboard) {
+    if (auto* session = KeyboardSession(keyboard)) {
+        if (session->active && !lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN)) {
+            return;
+        }
+        // 切换输入目标时由公共层结束旧会话，避免两个输入框同时持有焦点。
+        while (true) {
+            ScreenKeyboardSession* previous = nullptr;
+            for (auto* current = s_keyboard_sessions; current; current = current->next) {
+                if (current != session && current->active && lv_obj_is_visible(current->root)) {
+                    previous = current;
+                    break;
+                }
+            }
+            if (!previous) {
+                break;
+            }
+            KeyboardHide(previous);
+            session = KeyboardSession(keyboard);
+            if (!session) {
+                return;
+            }
+        }
+        lv_obj_remove_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
+        KeyboardSetActive(session, true);
+        lv_obj_move_foreground(keyboard);
+        EpdRequestScreenChange();
+    }
+}
+
+bool ScreenKeyboardDismiss() {
+    for (auto* session = s_keyboard_sessions; session; session = session->next) {
+        if (session->active && UiModal::IsTop(session->root)) {
+            KeyboardHide(session);
+            return true;
+        }
+    }
+    return false;
+}
 
 enum class ScreenKeyboardKbMode : uint8_t { kEn = 0, kSym = 1, kMore = 2 };  // 英文、数字符号、扩展符号
 static constexpr int kKbCols = 10;                                           // 每行键位上限
@@ -37,6 +284,48 @@ struct ScreenKeyboardKbKeyDesc {
 static void Strip(lv_obj_t* obj) {
     lv_obj_remove_style_all(obj);
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+lv_obj_t* ScreenKeyboardCreateInputBar(lv_obj_t* parent, lv_obj_t* input, lv_coord_t height, lv_event_cb_t send) {
+    auto* bar = lv_obj_create(parent);
+    Strip(bar);
+    const lv_coord_t line_height = lv_obj_get_style_text_font(input, LV_PART_MAIN)->line_height;
+    lv_obj_set_size(bar, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(bar, UiSx(8), 0);
+    lv_obj_set_parent(input, bar);
+    lv_obj_set_width(input, 0);
+    lv_obj_set_flex_grow(input, 1);
+    lv_textarea_set_one_line(input, false);
+    lv_obj_set_height(input, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(input, height, 0);
+    lv_obj_set_style_max_height(input, height + 3 * line_height, 0);
+    lv_obj_set_style_border_width(input, 1, 0);
+    lv_obj_set_style_border_color(input, UiColorForeground(), 0);
+    lv_obj_set_style_radius(input, UiSx(8), 0);
+    lv_obj_set_style_pad_left(input, UiSx(8), 0);
+    lv_obj_set_style_pad_ver(input, std::max<lv_coord_t>(0, (height - line_height - 2) / 2), 0);
+    lv_obj_set_scroll_dir(input, LV_DIR_VER);
+    lv_obj_clear_flag(input, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_scrollbar_mode(input, LV_SCROLLBAR_MODE_OFF);
+    auto* button = lv_obj_create(bar);
+    Strip(button);
+    lv_obj_set_size(button, UiSx(40), height);
+    lv_obj_set_style_radius(button, UiSx(8), 0);
+    lv_obj_set_style_bg_color(button, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    HapticAttachClick(button);
+    lv_obj_add_event_cb(button, send, LV_EVENT_CLICKED, nullptr);
+    static const lv_point_precise_t arrow[] = {{0, UiSy(8)}, {UiSx(8), 0}, {UiSx(16), UiSy(8)},
+                                              {UiSx(8), 0}, {UiSx(8), UiSy(20)}};
+    auto* glyph = lv_line_create(button);
+    lv_line_set_points(glyph, arrow, 5);
+    lv_obj_set_style_line_color(glyph, lv_color_white(), 0);
+    lv_obj_set_style_line_width(glyph, UiSx(2), 0);
+    lv_obj_clear_flag(glyph, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(glyph);
+    return bar;
 }
 
 struct ScreenKeyboardKeyboard {
@@ -341,6 +630,28 @@ lv_obj_t* ScreenKeyboardCardCreate(lv_obj_t* parent) {
         ESP_LOGE("Keyboard", "operation=create_card stage=allocate result=no_memory");
         return nullptr;
     }
+    auto* session = new (std::nothrow) ScreenKeyboardSession;
+    if (!session) {
+        ESP_LOGE("Keyboard", "operation=create_card stage=session result=no_memory");
+        lv_obj_delete(card);
+        return nullptr;
+    }
+    session->root = card;
+    session->next = s_keyboard_sessions;
+    s_keyboard_sessions = session;
+    session->modal.Bind(card, [](void* context) {
+        KeyboardHide(static_cast<ScreenKeyboardSession*>(context));
+    }, session, UiModalPolicy::Dismissible, [](void* context) {
+        auto* session = static_cast<ScreenKeyboardSession*>(context);
+        KeyboardSetActive(session, false);
+        lv_obj_add_flag(session->root, LV_OBJ_FLAG_HIDDEN);
+    });
+    lv_obj_add_event_cb(card, KeyboardCardEvent, LV_EVENT_ALL, session);
+    for (auto* indev = lv_indev_get_next(nullptr); indev; indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+            lv_indev_add_event_cb(indev, KeyboardPointerEvent, LV_EVENT_PRESSED, session);
+        }
+    }
     Strip(card);
     lv_obj_add_flag(card, LV_OBJ_FLAG_FLOATING);
     lv_obj_add_flag(card, kTouchUiOwnsHorizontalDrag);
@@ -365,7 +676,12 @@ lv_obj_t* ScreenKeyboardCardCreate(lv_obj_t* parent) {
     return card;
 }
 
-lv_obj_t* ScreenKeyboardCreate(lv_obj_t* parent, ScreenKeyboardCallback callback, void* context, bool embedded) {
+lv_obj_t* ScreenKeyboardCreate(lv_obj_t* parent, lv_obj_t* input, ScreenKeyboardCallback callback,
+                               void* context, bool embedded) {
+    if (!callback || (!embedded && (!input || !lv_obj_check_type(input, &lv_textarea_class)))) {
+        ESP_LOGE("Keyboard", "operation=create_panel stage=bind result=invalid_input");
+        return nullptr;
+    }
     auto* kb = new (std::nothrow) ScreenKeyboardKeyboard;
     if (kb == nullptr) {
         ESP_LOGE("Keyboard", "operation=create_panel stage=allocate result=no_memory");
@@ -405,6 +721,7 @@ lv_obj_t* ScreenKeyboardCreate(lv_obj_t* parent, ScreenKeyboardCallback callback
         LV_EVENT_ALL, kb);
     if (!embedded) {
         lv_obj_set_user_data(card, kb);
+        ScreenKeyboardBindInput(card, input);
     }
     return embedded ? kb->root : card;
 }

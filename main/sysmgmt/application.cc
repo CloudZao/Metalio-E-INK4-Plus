@@ -20,6 +20,7 @@
 #include "business/conversation/chat_cloud.h"
 #include "business/conversation/conversation_controller.h"
 #include "business/mcp_tool/mcp_tools.h"
+#include "business/sms/sms_modem.h"
 #include "business/telephony/phone_call.h"
 #include "config.h"
 #include "sdkconfig.h"
@@ -34,6 +35,7 @@
 #include "sysmgmt/system_control.h"
 #include "sysmgmt/system_state.h"
 #include "sysmgmt/tasks/task_executor.h"
+#include "sysmgmt/update/bt_chip_update.h"
 #include "sysmgmt/update/firmware_update.h"
 #include "ui/common/drawing/a2ui/a2ui_img_cache.h"
 #include "ui/common/drawing/display.h"
@@ -218,6 +220,7 @@ bool Application::Start() try {
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     // 须在模组启动前注册，首次联网即可接收来电
     PhoneCallInit();
+    SmsModemInit();
 #endif
     /* 有已存 WiFi：等保网时长；失败不 SoftAP。无 SSID 跳过联网，到设置→网络机上配网 */
     board.StartNetwork();
@@ -251,6 +254,7 @@ bool Application::Start() try {
     ESP_LOGI(TAG, "Boot core ready; activation polling and PTT enabled");
     FirmwareMemoryCheckpoint("boot-complete");
     conversation.OnSystemReady();
+    BtChipUpdate::RequestOnBoot();
 
     ESP_LOGI(TAG, "Boot background warmup begin");
     BootStandbyCheckpoint();
