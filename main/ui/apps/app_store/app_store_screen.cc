@@ -23,6 +23,7 @@
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/ui_fonts.h"
+#include "ui/common/widgets/binding_panel.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_options.h"
@@ -472,10 +473,21 @@ static void RefreshStoreOverlays(AppStoreScreenPage* page) {
     }
 }
 
+static void HideNotice(AppStoreScreenPage* page) {
+    page->notice_sticky = false;
+    lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
+    RefreshStoreOverlays(page);
+}
+
+static void OnNoticeClose(lv_event_t* event) {
+    lv_event_stop_bubbling(event);
+    HideNotice(static_cast<AppStoreScreenPage*>(lv_event_get_user_data(event)));
+}
+
 static void Notice(AppStoreScreenPage* page, const char* text, bool sticky = false) {
     page->notice_sticky = sticky;
     page->notice_tick = lv_tick_get();
-    lv_label_set_text(page->notice, text);
+    ScreenSetToastText(page->notice, text);
     lv_obj_remove_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
     RefreshStoreOverlays(page);
 }
@@ -560,8 +572,12 @@ static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const A
     if (page->pending || page->standby) {
         return false;
     }
-    if (operation != AppStoreOperation::Scan && operation != AppStoreOperation::Remove &&
-        operation != AppStoreOperation::Feedback &&
+    const bool remote = operation != AppStoreOperation::Scan && operation != AppStoreOperation::Remove;
+    if (remote && BindingPromptIfNeeded()) {
+        HideNotice(page);
+        return false;
+    }
+    if (remote && operation != AppStoreOperation::Feedback &&
         !AppStoreNormalizeServer(page->server)) {
         ESP_LOGW("AppStore", "operation=start stage=server_config result=invalid");
         Notice(page, LangString_STORE_SERVER_ERROR);
@@ -598,7 +614,7 @@ static bool Start(AppStoreScreenPage* page, AppStoreOperation operation, const A
         : operation == AppStoreOperation::Detail ? LangString_STORE_FETCHING_DETAIL
         : (operation == AppStoreOperation::Refresh || operation == AppStoreOperation::PageFetch)
             ? LangString_STORE_FETCHING
-        : operation == AppStoreOperation::CheckUpdate ? LangString_STORE_CHECKING
+        : operation == AppStoreOperation::CheckUpdate ? LangString_COMMON_CHECKING
         : operation == AppStoreOperation::Remove      ? LangString_STORE_REMOVING
         : operation == AppStoreOperation::Feedback    ? LangString_STORE_FEEDBACK_SENDING
                                                             : LangString_STORE_INSTALLING;
@@ -1301,8 +1317,7 @@ static void Tick(AppStoreScreenPage* page) {
     DeleteClosedLayers(page);
     if (!page->notice_sticky && !lv_obj_has_flag(page->notice, LV_OBJ_FLAG_HIDDEN) &&
         lv_tick_elaps(page->notice_tick) >= 3000) {
-        lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
-        RefreshStoreOverlays(page);
+        HideNotice(page);
     }
     if (!page->pending) {
         if (page->loading && lv_tick_elaps(page->retry_tick) >= 1000) {
@@ -1620,7 +1635,7 @@ lv_obj_t* AppStoreScreen::Create() {
     page->status = Label(page->root, "", width - 8);
     lv_obj_set_style_text_align(page->status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(page->status, LV_ALIGN_CENTER, 0, list_top / 2);
-    page->notice = ScreenCreateToast(page->root, "");
+    page->notice = ScreenCreateToast(page->root, "", OnNoticeClose, page);
     lv_obj_add_flag(page->notice, LV_OBJ_FLAG_HIDDEN);
     Settings settings("app_store", false);
     page->server = kApiDefaultAppStoreUrl;

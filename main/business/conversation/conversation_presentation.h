@@ -72,6 +72,9 @@ public:
     /** @brief 将短提示提交给当前界面，须在UI回调中使用。 */
     static void Notify(const char* text);
 
+    /** @brief 在对话页面提示绑定并提供绑定入口。 */
+    static void NotifyBinding();
+
     /** @brief 向有界UI队列投递不持有控件的通知回调。 */
     static bool Dispatch(void (*callback)(void*), bool urgent = false);
 

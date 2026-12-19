@@ -9,10 +9,10 @@
 #include "infra/storage/file_write.h"
 #include "infra/storage/sd_paths.h"
 
-using PhoneStorageJson = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
+using JsonFileRoot = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
-// 通话存储共用的有界读取；仅不存在的文件按空数据处理。
-static bool PhoneStorageRead(const char* tag, const char* path, size_t maximum, PhoneStorageJson& json) {
+// 有界读取 JSON 文件；仅不存在的文件按空数据处理。
+static bool ReadJsonFile(const char* tag, const char* path, size_t maximum, JsonFileRoot& json) {
     SdAccessTransaction access;
     if (!access) {
         LogStorageError(tag, access.Error());
@@ -54,9 +54,9 @@ static bool PhoneStorageRead(const char* tag, const char* path, size_t maximum, 
     return true;
 }
 
-// 复用现有原子替换；失败时保留旧文件，不记录路径、号码和 JSON 内容。
-static bool PhoneStorageWrite(const char* tag, const char* directory, const char* path, const cJSON* json,
-                              const char* child = nullptr) {
+// 复用现有原子替换；失败时保留旧文件，不记录路径、用户信息和 JSON 内容。
+static bool WriteJsonFile(const char* tag, const char* directory, const char* path, const cJSON* json,
+                          const char* child = nullptr) {
     std::unique_ptr<char, decltype(&cJSON_free)> text(cJSON_PrintUnformatted(json), cJSON_free);
     if (!text) {
         ESP_LOGE(tag, "operation=save stage=json result=no_memory");

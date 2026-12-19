@@ -5,6 +5,7 @@
 #include <vector>
 #include <driver/uart.h>
 #include <esp_err.h>
+#include "sdkconfig.h"
 
 struct BluetoothAudioConfig {
     uart_port_t uart_port;                                        // 板级 UART 端口
@@ -79,6 +80,17 @@ esp_err_t BluetoothAudio_QueryVersion();
 
 /** @brief 复制最近收到的有效蓝牙版本；新查询会清除旧值，尚未收到或缓冲区不足时返回 false。 */
 bool BluetoothAudio_GetVersion(char* version, size_t capacity);
+
+/** @brief 判断已确认的固件版本是否支持模式二断开与清除配对命令。 */
+bool BluetoothAudio_SupportsLinkCommands();
+
+#if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+/**
+ * @brief 由电量任务异步查询电量，获取最近两秒内的百分比和毫伏值，无有效应答时电压为零。
+ * @return 最近一次有效应答的到期时间，单位为微秒。
+ */
+int64_t BluetoothAudio_PollBattery(uint16_t& percent, uint16_t& voltage_mv);
+#endif
 
 /**
  * @brief 设置板级功放使能状态

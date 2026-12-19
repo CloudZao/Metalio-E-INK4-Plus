@@ -39,13 +39,9 @@ void PollReaderAutoTurn() {
     // 菜单、触摸和前台翻页完成后重新计时，后台编排不推迟当前可读页。
     if (AudiobookPrefsEnabled() || !AutoTurnReadingVisible() || TouchUiFingerIsDown() || TouchUiHasPendingEdges() ||
         s_auto_turn_pending.load() || ReaderPageWorkPending() ||
-        s_reader_paint.seq.load() != s_reader_paint.done.load()) {
+        s_reader_paint.seq.load() != s_reader_paint.done.load() || !st.reader.session->HasNextPage()) {
         s_auto_turn_ready = false;
         ResetReaderAutoTurnDeadline();
-        return;
-    }
-    if (!st.reader.session->HasNextPage()) {
-        StopReaderAutoTurn();
         return;
     }
     if (!s_auto_turn_ready) {
@@ -69,8 +65,8 @@ bool ReaderAutoTurnEnabled() {
     return s_auto_turn_enabled;
 }
 
-void SetReaderAutoTurnEnabled(bool enabled) {
-    if (!enabled) {
+void SyncReaderAutoTurnFromPrefs() {
+    if (!BookReaderPrefsAutoTurn()) {
         StopReaderAutoTurn();
         return;
     }

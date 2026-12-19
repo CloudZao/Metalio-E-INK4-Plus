@@ -37,7 +37,6 @@ extern const char* LangString_STORE_PROVIDER;
 extern const char* LangString_STORE_LAST_UPDATED;
 extern const char* LangString_STORE_NOT_PROVIDED;
 extern const char* LangString_STORE_LOCATION;
-extern const char* LangString_STORE_CHECKING;
 extern const char* LangString_STORE_CANCEL;
 extern const char* LangString_STORE_NO_MATCH;
 

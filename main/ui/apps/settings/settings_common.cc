@@ -243,26 +243,26 @@ void SettingsStyleBrightnessButton(lv_obj_t* button) {
     lv_obj_center(label);
 }
 
+lv_obj_t* SettingsCreateText(lv_obj_t* parent, const char* text, const lv_font_t* font) {
+    auto* label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, UiColorForeground(), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    return label;
+}
+
 void SettingsCreateSectionTitle(lv_obj_t* page, const char* text) {
-    lv_obj_t* title = lv_label_create(page);
-    lv_label_set_text(title, text);
-    lv_obj_set_width(title, LV_PCT(100));
-    lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(title, UiFont(), 0);
-    lv_obj_set_style_text_color(title, UiColorForeground(), 0);
+    auto* title = SettingsCreateText(page, text, UiFont());
     lv_obj_set_style_pad_left(title, UiSx(8), 0);
-    lv_obj_clear_flag(title, LV_OBJ_FLAG_CLICKABLE);
 }
 
 lv_obj_t* SettingsCreateSectionHint(lv_obj_t* page, const char* text) {
-    lv_obj_t* hint = lv_label_create(page);
-    lv_label_set_text(hint, text);
-    lv_obj_set_style_text_font(hint, UiFont(UiFontRole::Caption), 0);
-    lv_obj_set_style_text_color(hint, UiColorForeground(), 0);
-    lv_obj_set_width(hint, LV_PCT(100));
+    auto* hint = SettingsCreateText(page, text, UiFont(UiFontRole::Caption));
     lv_obj_set_style_pad_hor(hint, UiSx(8), 0);
-    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
-    lv_obj_clear_flag(hint, LV_OBJ_FLAG_CLICKABLE);
     return hint;
 }
 
@@ -608,7 +608,7 @@ static void BuildBookFontHelp(lv_obj_t *content) {
     SettingsHelpText(content, LangString_BOOK_FONT_HELP_INTRO);
     auto *qr_row = SettingsHelpContainer(content);
     lv_obj_set_flex_align(qr_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ApQrPaint(ApQrCreate(qr_row), kApiFontPackDownloadUrl);
+    UiPaintQrCode(UiCreateAutoQrCode(qr_row), kApiFontPackDownloadUrl);
     const Step groups[][4] = {
         {{LangString_BOOK_FONT_HELP_USB_1_TITLE, LangString_BOOK_FONT_HELP_USB_1},
          {LangString_BOOK_FONT_HELP_USB_2_TITLE, LangString_BOOK_FONT_HELP_USB_2},

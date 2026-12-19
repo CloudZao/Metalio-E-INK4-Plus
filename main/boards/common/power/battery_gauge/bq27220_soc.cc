@@ -21,7 +21,7 @@ static constexpr uint16_t kConfigUpdate = 1u << 10;
 static constexpr uint16_t kSecurityMask = 3u << 1;
 static constexpr uint16_t kBatteryPresent = 1u << 3; // BatteryStatus.BATTPRES
 static constexpr uint16_t kInitializationComplete = 1u << 5; // OperationStatus.INITCOMP
-static constexpr uint16_t kGaugingSuspended = (1u << 10) | 1u; // CFGUPDATE 或 CALMD
+static constexpr uint16_t kGaugingSuspended = kConfigUpdate | 1u; // CFGUPDATE 或 CALMD
 static_assert(BOARD_BATTERY_DESIGN_CAPACITY_MAH > 0 && BOARD_BATTERY_DESIGN_CAPACITY_MAH <= 32767,
               "Battery design capacity must be within 1..32767 mAh");
 
@@ -97,17 +97,40 @@ bool BatteryGauge::UpdateDataWord(uint16_t address, uint16_t value) {
 bool BatteryGauge::ConfigureBq27220() {
     constexpr uint16_t factoryCapacity = 3000;
     constexpr uint16_t designCapacity = BOARD_BATTERY_DESIGN_CAPACITY_MAH;
+    constexpr int configVersion = 1; // 充电电压、满充窗口或配置流程变化时递增
     uint16_t status = 0;
     uint16_t fcc = 0;
     uint16_t design = 0;
-    if (!WaitOperationStatus(kInitializationComplete, kInitializationComplete, status) ||
-        !ReadU16(kRegFullChargeCapacity, &fcc) || !ReadU16(kRegDesignCapacity, &design)) {
+    // 主控可能在上次配置期间复位；先退出残留配置模式，再读取计量参数。
+    if (!ReadU16(kRegOperationStatus, &status)) {
+        return false;
+    }
+    if ((status & kConfigUpdate) &&
+        (!WriteWord(0x00, 0x0092) || !WaitOperationStatus(kConfigUpdate, 0, status))) {
+        return false;
+    }
+    if (!(status & kInitializationComplete) &&
+        !WaitOperationStatus(kInitializationComplete, kInitializationComplete, status)) {
+        return false;
+    }
+    if (!ReadU16(kRegFullChargeCapacity, &fcc) || !ReadU16(kRegDesignCapacity, &design)) {
         return false;
     }
     Settings settings("bq27220", true);
     const bool initialized = settings.GetBool("fcc_init");
+    const int version = settings.GetInt("config_ver");
     if (settings.ReadFailed()) {
         ESP_LOGW(TAG, "operation=gauge_config stage=read_init_flag result=failed");
+        return false;
+    }
+    // 普通配置位于易失 RAM，必须同时核对芯片状态和设计容量。FCC 可随学习变化。
+    if (version == configVersion && initialized && design == designCapacity && fcc != 0 &&
+        (status & (kSecurityMask | kGaugingSuspended)) == kSecurityMask) {
+        ESP_LOGI(TAG, "operation=gauge_config result=retained design_mah=%u fcc_mah=%u", design, fcc);
+        return true;
+    }
+    if (version && (!settings.EraseKey("config_ver") || !settings.Commit())) {
+        ESP_LOGW(TAG, "operation=gauge_config stage=invalidate result=failed");
         return false;
     }
     const bool seed_fcc = fcc == factoryCapacity &&
@@ -164,22 +187,24 @@ bool BatteryGauge::ConfigureBq27220() {
                                     (!reinit || WaitOperationStatus(kInitializationComplete, kInitializationComplete, status)));
     const bool sealed = WriteWord(0x00, 0x0030) && WaitOperationStatus(kSecurityMask, kSecurityMask, status);
     if (!exited || !sealed) {
-        ESP_LOGW(TAG, "operation=gauge_config stage=cleanup exited=%d sealed=%d", exited, sealed);
+        ESP_LOGE(TAG, "operation=gauge_config stage=cleanup exited=%d sealed=%d", exited, sealed);
+        return false;
     }
-    if (updated && exited && sealed) {
-        if (seed_fcc && (!ReadU16(kRegFullChargeCapacity, &fcc) ||
-                         fcc != designCapacity)) {
-            ESP_LOGW(TAG, "operation=gauge_config stage=verify_fcc result=failed");
-            return false;
-        }
-        if (!initialized && (!settings.SetBool("fcc_init", true) || !settings.Commit())) {
-            ESP_LOGW(TAG, "operation=gauge_config stage=save_init_flag result=failed");
-            return false;
-        }
-        ESP_LOGI(TAG, "operation=gauge_config result=verified design_mah=%u charging_mv=4400 window_mv=100 threshold_mv=4300",
-                 static_cast<unsigned>(BOARD_BATTERY_DESIGN_CAPACITY_MAH));
+    if (!updated) {
+        return false;
     }
-    return updated && exited && sealed;
+    if (!ReadU16(kRegDesignCapacity, &design) || design != designCapacity ||
+        !ReadU16(kRegFullChargeCapacity, &fcc) || !fcc || (seed_fcc && fcc != designCapacity)) {
+        ESP_LOGW(TAG, "operation=gauge_config stage=verify_capacity result=failed");
+        return false;
+    }
+    if ((!initialized && !settings.SetBool("fcc_init", true)) ||
+        !settings.SetInt("config_ver", configVersion) || !settings.Commit()) {
+        ESP_LOGW(TAG, "operation=gauge_config stage=save result=failed");
+        return false;
+    }
+    ESP_LOGI(TAG, "operation=gauge_config result=verified design_mah=%u fcc_mah=%u", design, fcc);
+    return true;
 }
 
 bool BatteryGauge::SampleBq27220() {
@@ -206,6 +231,10 @@ bool BatteryGauge::SampleBq27220() {
     const bool voltage_valid = mv >= 2500 && mv <= 5000;
     sample_.mv = voltage_valid ? mv : 0;
     sample_.ma = static_cast<int16_t>(word(kRegCurrent));
+    if (gauging && word(kRegDesignCapacity) != BOARD_BATTERY_DESIGN_CAPACITY_MAH) {
+        ready_ = false;
+        return ReportError("design_capacity", word(kRegDesignCapacity), kRegDesignCapacity);
+    }
     const bool soc_valid = voltage_valid && gauging && soc <= 100 && word(kRegFullChargeCapacity) != 0;
     if (!soc_valid) {
         return ReportError("soc_invalid", status, kRegOperationStatus);
@@ -221,7 +250,7 @@ bool BatteryGauge::SampleBq27220() {
         --displayed_soc_;
         last_soc_step_us_ = now;
     }
-    PublishLevel(displayed_soc_);
+    PublishLevel(displayed_soc_, sample_.ma > 5 && displayed_soc_ < 100, sample_.ma < -5);
     return true;
 }
 #endif

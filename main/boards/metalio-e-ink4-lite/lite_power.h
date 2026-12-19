@@ -17,3 +17,11 @@ esp_err_t LiteSetTouchReset(int level);
 
 /** @brief 确保 P10 已供电并复位触摸控制器。 */
 esp_err_t LiteWakeTouch();
+
+enum class LiteChargeState : uint8_t { Unavailable, Discharging, Charging, Full };
+
+/** @brief 在启动电量采样前初始化充电检测。 */
+void LiteChargeInit();
+
+/** @brief 由电量采样任务读取供电和充满状态。 */
+LiteChargeState LiteChargeGetStatus();

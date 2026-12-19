@@ -297,7 +297,7 @@ void HomePixel_Build(lv_obj_t* screen, lv_coord_t status_height) {
     s.task_app = kSlashApps[3];
     auto* tasks = Card(X(64), Y(658), panel_width, Y(184), s.task_app);
     BlackTab(tasks, LangString_TASK_TITLE_TODO, false);
-    const char* captions[] = {LangString_HOME_PIXEL_TODAY, LangString_TASK_TAB_DONE, LangString_HOME_PIXEL_PENDING};
+    const char* captions[] = {LangString_HOME_PIXEL_TODAY, LangString_TASK_TAB_DONE, LangString_COMMON_PENDING};
     for (int i = 0; i < 3; ++i) {
         auto* group = lv_obj_create(tasks);
         lv_obj_remove_style_all(group);

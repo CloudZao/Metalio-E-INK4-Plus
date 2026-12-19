@@ -1,6 +1,15 @@
 #pragma once
 #include "config.h"
 
+// 国内版和国际版分别保存语言、开机引导状态与对话偏好，无卡启动时也只读取当前版本。
+#if CONFIG_PRODUCT_GLOBAL
+inline constexpr char kBoardUiNvsNamespace[] = "ui_global";
+inline constexpr char kChatCloudNvsNamespace[] = "chat_cloud_gl";
+#else
+inline constexpr char kBoardUiNvsNamespace[] = "ui_cn";
+inline constexpr char kChatCloudNvsNamespace[] = "chat_cloud_cn";
+#endif
+
 // 首页主题编号同时用于 NVS 和 SD 卡配置，已有编号保持不变。
 enum HomeCardStyle : int {
     kHomeStyleWhite = 0,

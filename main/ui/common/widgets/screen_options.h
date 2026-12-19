@@ -39,6 +39,15 @@ lv_obj_t* ScreenCreateFooterTextAction(lv_obj_t* parent, const char* text, lv_co
 /** @brief 在底栏文字操作之间放置圆点。 */
 void ScreenAddFooterActionDot(lv_obj_t* parent);
 
+constexpr lv_coord_t kScreenSyncButtonHeight = UiSy(32);
+struct ScreenSyncFooter {
+    lv_obj_t* container;
+    lv_obj_t* page_label;
+    lv_obj_t* refresh_button;
+};
+
+ScreenSyncFooter ScreenCreateSyncFooter(lv_obj_t* list_frame, const char* refresh_text, lv_event_cb_t on_refresh);
+
 /** @brief 在菜单按钮中央绘制 WorkBuddy 同款竖向三点。 */
 void ScreenAddVerticalMenuDots(lv_obj_t* button);
 

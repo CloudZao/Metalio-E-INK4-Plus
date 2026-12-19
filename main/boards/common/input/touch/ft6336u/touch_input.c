@@ -15,16 +15,11 @@
 #include "boards/common/display/epdiy/epdiy.h"
 #include "touch_input.h"
 #include "config.h"
-#include "boards/common/display/epdiy/panel/epd_board_adapter.h"
 #include "boards/common/bus/i2c/shared_i2c_bus.h"
 
 #define TAG "touch_input"
 
 #define FT_REG_TD_STATUS 0x02
-#define FT_REG_CHIP_ID 0xA3
-#define FT_REG_FW_VER 0xA6
-#define FT_REG_INT_MODE 0xA4
-#define FT_CHIP_ID_6336 0x64
 
 #define FT_EVENT_DOWN 0
 #define FT_EVENT_UP 1
@@ -78,15 +73,6 @@ static esp_err_t ft_read(uint8_t reg, uint8_t* buf, size_t n) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_err_t ret = shared_i2c_bus_transmit_receive_locked(EPDIY_I2C_PORT, TOUCH_I2C_ADDR, &reg, 1, buf, n, 50);
-    shared_i2c_bus_unlock();
-    return ret;
-}
-
-static esp_err_t ft_write(uint8_t reg, uint8_t val) {
-    if (!shared_i2c_bus_lock(I2C1_LOCK_MS)) {
-        return ESP_ERR_TIMEOUT;
-    }
-    esp_err_t ret = shared_i2c_bus_write_reg_locked(EPDIY_I2C_PORT, TOUCH_I2C_ADDR, reg, &val, 1, 50);
     shared_i2c_bus_unlock();
     return ret;
 }
@@ -332,20 +318,6 @@ bool touch_input_init(void) {
     };
     gpio_config(&io);
 
-    epd_board_adapter_tp_reset();
-
-    uint8_t chip = 0;
-    uint8_t fw = 0;
-    esp_err_t id_err = ft_read(FT_REG_CHIP_ID, &chip, 1);
-    ft_read(FT_REG_FW_VER, &fw, 1);
-    if (id_err != ESP_OK) {
-        ESP_LOGE(TAG, "no ACK at 0x%02X INT=%d (%s)", TOUCH_I2C_ADDR, gpio_get_level(TOUCH_INT_PIN),
-                 esp_err_to_name(id_err));
-        return false;
-    }
-    // 0x00：按下期间 INT 保持低 → 下降沿起采，feed 续采至抬起
-    ft_write(FT_REG_INT_MODE, 0x00);
-
     esp_err_t isr = gpio_install_isr_service(0);
     if (isr != ESP_OK && isr != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(TAG, "gpio_install_isr_service: %s", esp_err_to_name(isr));
@@ -371,8 +343,7 @@ bool touch_input_init(void) {
     }
 
     s_ok = true;
-    ESP_LOGI(TAG, "ok chip=0x%02X%s fw=0x%02X INT=GPIO%d level=%d mode=irq+feed", chip,
-             chip == FT_CHIP_ID_6336 ? " (FT6336)" : "", fw, (int)TOUCH_INT_PIN, gpio_get_level(TOUCH_INT_PIN));
+    ESP_LOGI(TAG, "INT=GPIO%d level=%d mode=irq+feed", (int)TOUCH_INT_PIN, gpio_get_level(TOUCH_INT_PIN));
     return true;
 }
 

@@ -309,6 +309,7 @@ void BeginReadingTimeTracking() {
              static_cast<unsigned>(min), static_cast<unsigned>(rem), static_cast<unsigned>(daily));
     st.reader.session->StartReadingClock();
     StartReadTimeCheckpointTimer();
+    SyncReaderAutoTurnFromPrefs();
 }
 
 // 停止检查点和阅读墙钟；退出快照由 RetireReaderSession 提交，待机由暂停入口提交。

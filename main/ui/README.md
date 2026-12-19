@@ -116,7 +116,7 @@ Crash-image export takes the Flash gate before the file lock. Only SDK Flash ope
 
 ### Shared notices
 
-Include `screen_common.h` and call `ScreenShowToast("Message")`. The notice uses rounded white text on black below the status bar, sizes to its text, wraps long messages and disappears after three seconds. Repeated calls replace it and restart the deadline; null or empty text is ignored.
+Include `screen_common.h` and call `ScreenShowToast("Message")`. The notice uses rounded white text on black below the status bar, with a divider and tappable close on the right; it sizes to its text, wraps long messages, disappears after three seconds, or closes early when the X is tapped. Repeated calls replace it and restart the deadline; null or empty text is ignored. Callers that own the lifecycle use `ScreenCreateToast` / `ScreenSetToastText`.
 
 The interface copies text and must run on the LVGL thread or under the UI lock. Background tasks include `ui/common/runtime/lvgl/ui_dispatch.h` and use `ScreenLvAsync`, retaining a valid text context until the callback runs.
 

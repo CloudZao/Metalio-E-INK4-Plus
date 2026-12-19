@@ -69,6 +69,15 @@ std::string ActivationPolling::Code() {
     return code_;
 }
 
+bool ActivationPolling::ReadCodeChanges(std::string& code) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (code == code_) {
+        return false;
+    }
+    code = code_;
+    return true;
+}
+
 bool ActivationPolling::HasCode() {
     std::lock_guard<std::mutex> lock(mutex_);
     return !code_.empty();

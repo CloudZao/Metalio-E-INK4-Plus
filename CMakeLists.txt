@@ -2,40 +2,27 @@
 # https://docs.espressif.com/projects/esp-idf/en/latest/api-guides/build-system.html
 cmake_minimum_required(VERSION 3.16)
 
-set(PROJECT_VER "2.0.93")
+set(PROJECT_VER "2.0.94")
 
 add_compile_options(-Wno-missing-field-initializers)
 
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# 在 Kconfig 求值前加载公共配置和当前芯片对应的板型配置。
-if(NOT IDF_TARGET)
-    set(_config_path "${SDKCONFIG}")
-    if(NOT _config_path)
-        set(_config_path "${CMAKE_CURRENT_LIST_DIR}/sdkconfig")
-    endif()
-    if(EXISTS "${_config_path}")
-        file(STRINGS "${_config_path}" _target_line REGEX "^CONFIG_IDF_TARGET=\"")
-        string(REGEX REPLACE "^CONFIG_IDF_TARGET=\"([^\"]+)\"$" "\\1" IDF_TARGET "${_target_line}")
-    endif()
-    if(NOT IDF_TARGET)
-        if(DEFINED ENV{IDF_TARGET})
-            set(IDF_TARGET "$ENV{IDF_TARGET}")
-        else()
-            set(IDF_TARGET esp32s31)
-        endif()
-    endif()
-endif()
 if(NOT SDKCONFIG)
     set(SDKCONFIG "${CMAKE_CURRENT_LIST_DIR}/sdkconfig")
 endif()
 get_filename_component(_board_sdkconfig "${SDKCONFIG}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+set(_boards_dir "${CMAKE_CURRENT_LIST_DIR}/main/boards")
+# ESP-IDF 在加载 project.cmake 时选择芯片。首次默认构建从 470 板级配置读取目标。
+if(NOT IDF_TARGET AND NOT DEFINED ENV{IDF_TARGET} AND NOT EXISTS "${_board_sdkconfig}"
+   AND NOT SDKCONFIG_DEFAULTS AND NOT DEFINED ENV{SDKCONFIG_DEFAULTS})
+    set(SDKCONFIG_DEFAULTS "${_boards_dir}/metalio-e-ink4-plus/sdkconfig.defaults")
+endif()
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 set(_profile_defaults)
 foreach(_profile IN LISTS SDKCONFIG_DEFAULTS)
     get_filename_component(_profile "${_profile}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
     list(APPEND _profile_defaults "${_profile}")
 endforeach()
-set(_boards_dir "${CMAKE_CURRENT_LIST_DIR}/main/boards")
 if(IDF_TARGET STREQUAL "esp32s3")
     # 首次构建按显式配置选板，只有公共配置时从已有 sdkconfig 恢复选择。
     set(_board_defaults_file "${_boards_dir}/metalio-e-ink-4/sdkconfig.defaults")

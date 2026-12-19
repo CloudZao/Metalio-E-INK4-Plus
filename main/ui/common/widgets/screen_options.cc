@@ -162,6 +162,46 @@ lv_obj_t* ScreenCreateFooterTextAction(lv_obj_t* parent, const char* text, lv_co
     return button;
 }
 
+ScreenSyncFooter ScreenCreateSyncFooter(lv_obj_t* list_frame, const char* refresh_text, lv_event_cb_t on_refresh) {
+    static constexpr lv_coord_t kFooterPadTop = UiSy(2);
+    static constexpr lv_coord_t kFooterPadBottom = UiSy(4);
+    static constexpr lv_coord_t kFooterPadRow = UiSy(2);
+    constexpr lv_coord_t divider_width = 2;
+    const auto* font = UiFont(UiFontRole::Caption);
+    const int height = divider_width + kFooterPadTop + kFooterPadBottom + ScreenTextHeight(font) +
+                       kFooterPadRow + kScreenSyncButtonHeight;
+    lv_obj_t* footer = lv_obj_create(list_frame);
+    lv_obj_remove_style_all(footer);
+    lv_obj_set_width(footer, lv_pct(100));
+    lv_obj_set_height(footer, height);
+    lv_obj_set_style_bg_opa(footer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(footer, divider_width, 0);
+    lv_obj_set_style_border_color(footer, UiColorForeground(), 0);
+    lv_obj_set_style_pad_top(footer, kFooterPadTop, 0);
+    lv_obj_set_style_pad_bottom(footer, kFooterPadBottom, 0);
+    lv_obj_set_style_pad_row(footer, kFooterPadRow, 0);
+    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_COLUMN);
+    // 主轴靠底：页码+刷新整体下移，间距收紧
+    lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    DisableFooterScroll(footer);
+    lv_obj_clear_flag(footer, LV_OBJ_FLAG_CLICKABLE);
+
+    // 框内：页码在上，下划线「刷新」在下（与项目其他底栏文字操作一致）
+    auto* page_label = lv_label_create(footer);
+    lv_label_set_text(page_label, "");
+    lv_obj_set_width(page_label, lv_pct(100));
+    lv_obj_set_style_text_align(page_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(page_label, font, 0);
+    lv_obj_set_style_text_color(page_label, UiColorForeground(), 0);
+    lv_obj_clear_flag(page_label, LV_OBJ_FLAG_CLICKABLE);
+    DisableFooterScroll(page_label);
+
+    lv_obj_t* sync_btn =
+        ScreenCreateFooterTextAction(footer, refresh_text, kScreenSyncButtonHeight, font, on_refresh);
+    return {footer, page_label, sync_btn};
+}
+
 void ScreenAddFooterActionDot(lv_obj_t* parent) {
     auto* dot = lv_obj_create(parent);
     lv_obj_remove_style_all(dot);

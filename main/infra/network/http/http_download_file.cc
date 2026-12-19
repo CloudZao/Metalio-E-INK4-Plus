@@ -69,7 +69,7 @@ void HttpDownloadConfigureActivity(void (*begin)(), void (*end)()) {
 
 bool DownloadHttpToFile(const char* url, const char* tmp_path, const char* expected_sha256, uint64_t expected_total,
                         HttpDownloadProgressFn on_progress, void* progress_user, std::string& err_out,
-                        DownloadGate* gate, StorageError* storage_error) {
+                        DownloadGate* gate, StorageError* storage_error, HttpDownloadIdentity identity) {
     StorageError local_error;
     if (!storage_error) {
         storage_error = &local_error;
@@ -121,7 +121,9 @@ bool DownloadHttpToFile(const char* url, const char* tmp_path, const char* expec
     }
 
     http_raw->SetTimeout(kHttpTimeoutMs);
-    ApiApplyCommonHeaders(http_raw);
+    if (identity == HttpDownloadIdentity::Device) {
+        ApiApplyCommonHeaders(http_raw);
+    }
 
     if (!http_raw->Open("GET", url)) {
         if (gate != nullptr) {

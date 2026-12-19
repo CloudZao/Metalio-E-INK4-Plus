@@ -7,7 +7,7 @@
 #include "infra/network/cloud_configuration.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/storage/settings.h"
-#include "config.h"
+#include "sysmgmt/storage/user_config.h"
 
 enum class ChatCloudProvider { Baiwen = 0, Yunxin = 2 };
 inline constexpr ChatCloudProvider kChatCloudDefaultProvider =
@@ -19,7 +19,7 @@ inline std::atomic<bool> chat_cloud_detail_local_tts{true};
 
 /** @brief 在内部 RAM 启动任务中加载云服务配置，须先于界面和网络任务执行 */
 inline void ChatCloudInitializeFromNvs() {
-    Settings settings("chat_cloud");
+    Settings settings(kChatCloudNvsNamespace);
     const int stored = settings.GetInt("provider", static_cast<int>(kChatCloudDefaultProvider));
     const bool supported = stored == static_cast<int>(ChatCloudProvider::Baiwen) ||
                            stored == static_cast<int>(ChatCloudProvider::Yunxin);
@@ -57,7 +57,7 @@ inline bool ChatCloudSaveLocalTtsEnabled(bool enabled) try {
     if (!ChatCloudIsYunxin()) {
         return false;
     }
-    Settings settings("chat_cloud", true);
+    Settings settings(kChatCloudNvsNamespace, true);
     if (!settings.SetBool("yx_tts", enabled) || !settings.Commit()) {
         return false;
     }

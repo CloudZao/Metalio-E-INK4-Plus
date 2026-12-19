@@ -576,6 +576,8 @@ static void RebuildSettingsNetworks() {
     lv_obj_clean(state.ui.list);
     const auto saved = SsidManager::GetInstance().GetSsidList();
     lv_obj_set_style_pad_row(state.ui.list, kSettingsSectionGap, 0);
+    auto& wifi = WifiStation::GetInstance();
+    const auto connected = wifi.IsConnected() ? wifi.GetSsid() : std::string{};
     auto* saved_section = SettingsCreateSection(state.ui.list, LangString_SETTINGS_WIFI_SAVED_NETWORKS);
     auto* saved_group = SettingsCreateListGroup(saved_section);
     for (const auto& item : saved) {
@@ -587,7 +589,8 @@ static void RebuildSettingsNetworks() {
             std::snprintf(signal, sizeof(signal), "%d dBm", ap->rssi);
         }
         AddSettingsNetwork(saved_group, item.ssid, ap != state.scan_results.end() ? ap->authmode :
-                           item.password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK, signal);
+                           item.password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK,
+                           item.ssid == connected ? LangString_QUICK_CONNECTED : signal);
     }
     if (saved.empty()) {
         SettingsNetworkMessage(saved_group, LangString_NETWORK_SAVED_EMPTY);

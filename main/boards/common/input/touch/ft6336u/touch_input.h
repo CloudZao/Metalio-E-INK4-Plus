@@ -31,8 +31,8 @@ typedef enum {
 typedef uint32_t (*touch_input_sample_cb_t)(touch_input_sample_state_t state, int raw_x, int raw_y, int lx, int ly);
 
 /**
- * @brief 复位并探测 FT6336U；GPIO5 下降沿中断 + 独立 feed 任务
- * @return true 芯片有应答
+ * @brief 在 FT6336U 就绪后配置下降沿中断并启动采样任务
+ * @return 中断和采样任务就绪时返回 true
  */
 bool touch_input_init(void);
 

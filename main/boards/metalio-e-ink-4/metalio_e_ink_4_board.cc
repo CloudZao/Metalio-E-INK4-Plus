@@ -111,6 +111,7 @@ public:
         const bool io_ok = mapping == ESP_OK && IoExpanderSetup_Init(&i2c_bus_);
         InitializeBoardStorage();
         LoadPreferences();
+        BatteryGauge::GetInstance().Begin(PeripheralI2cBus_PowerBus());
         InitializeNetwork(io_ok);
         if (mapping != ESP_OK) {
             ESP_LOGE(TAG, "operation=init stage=io_mapping code=%d", static_cast<int>(mapping));
@@ -126,8 +127,6 @@ public:
             }) != ESP_OK) {
             ESP_LOGW(TAG, "vibration unavailable");
         }
-        // BQ27220 挂到 I2C；失败不崩溃，GetBatteryLevel 内会节流自愈重试。
-        BatteryGauge::GetInstance().Begin(PeripheralI2cBus_PowerBus());
         // SC7A20H 加速度计；未焊接时 probe 失败即可，产测页显示「未检测到」。
         Accelerometer_Init(PeripheralI2cBus_PowerBus(), nullptr);
         InitializeBoardRtc(PeripheralI2cBus_PowerBus());

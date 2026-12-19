@@ -33,9 +33,12 @@ static void ApplyApSelection(wifi_config_t& config) {
     config.sta.channel = 0;
 }
 
-static void ApplyWifiProfile() {
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
+esp_err_t WifiStation::ApplyWifiProfile() {
+    const auto error = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (error != ESP_OK) {
+        return error;
+    }
+    return esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
 }
 
 static esp_err_t NetifInitOnce()
@@ -93,30 +96,15 @@ void WifiStation::Stop() {
     lp_paused_ = true;
     fast_reconnect_on_start_ = false;
     scanning_ = false;
-    if (timer_handle_ != nullptr) {
-        esp_timer_stop(timer_handle_);
-        esp_timer_delete(timer_handle_);
-        timer_handle_ = nullptr;
-    }
-
     esp_wifi_scan_stop();
-    
-    // 取消注册事件处理程序
-    if (instance_any_id_ != nullptr) {
-        ESP_ERROR_CHECK(esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id_));
-        instance_any_id_ = nullptr;
-    }
-    if (instance_got_ip_ != nullptr) {
-        ESP_ERROR_CHECK(esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_got_ip_));
-        instance_got_ip_ = nullptr;
-    }
+    UnbindStationEvents();
 
     // Reset the WiFi stack
     ESP_ERROR_CHECK(esp_wifi_stop());
     ESP_ERROR_CHECK(esp_wifi_deinit());
 
     if (station_netif_ != nullptr) {
-        esp_netif_destroy(station_netif_);
+        esp_netif_destroy_default_wifi(station_netif_);
         station_netif_ = nullptr;
     }
 
@@ -201,7 +189,7 @@ esp_err_t WifiStation::ResumeFromLp() {
     // 须先清 pause：esp_wifi_start 可能同步抛 STA_START，否则扫网被丢掉
     lp_paused_ = false;
     fast_reconnect_on_start_ = !ssid_.empty();
-    ApplyWifiProfile();
+    ESP_ERROR_CHECK(ApplyWifiProfile());
     esp_err_t err = esp_wifi_start();
     if (err != ESP_OK) {
         lp_paused_ = true;
@@ -255,22 +243,23 @@ esp_err_t WifiStation::Start() {
         return error;
     }
 
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT,
-                                                        ESP_EVENT_ANY_ID,
-                                                        &WifiStation::WifiEventHandler,
-                                                        this,
-                                                        &instance_any_id_));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
-                                                        IP_EVENT_STA_GOT_IP,
-                                                        &WifiStation::IpEventHandler,
-                                                        this,
-                                                        &instance_got_ip_));
+    const auto bind = BindStationEvents();
+    if (bind != ESP_OK) {
+        ESP_LOGE(TAG, "operation=start stage=events code=%d", int(bind));
+        esp_wifi_deinit();
+        esp_netif_destroy_default_wifi(station_netif_);
+        station_netif_ = nullptr;
+        return bind;
+    }
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ApplyWifiProfile();
+    ESP_ERROR_CHECK(ApplyWifiProfile());
     lp_paused_ = false;
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    // Setup the timer to scan WiFi
+    return ESP_OK;
+}
+
+esp_err_t WifiStation::BindStationEvents() {
     esp_timer_create_args_t timer_args = {
         .callback = [](void* arg) {
             auto* self = static_cast<WifiStation*>(arg);
@@ -288,7 +277,68 @@ esp_err_t WifiStation::Start() {
         .name = "WiFiScanTimer",
         .skip_unhandled_events = true
     };
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &timer_handle_));
+    auto error = esp_timer_create(&timer_args, &timer_handle_);
+    if (error == ESP_OK) {
+        error = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, WifiEventHandler, this, &instance_any_id_);
+    }
+    if (error == ESP_OK) {
+        error = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, IpEventHandler, this, &instance_got_ip_);
+    }
+    if (error != ESP_OK) {
+        UnbindStationEvents();
+    }
+    return error;
+}
+
+void WifiStation::UnbindStationEvents() {
+    if (timer_handle_ != nullptr) {
+        esp_timer_stop(timer_handle_);
+        esp_timer_delete(timer_handle_);
+        timer_handle_ = nullptr;
+    }
+
+    if (instance_any_id_ != nullptr) {
+        ESP_ERROR_CHECK(esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id_));
+        instance_any_id_ = nullptr;
+    }
+    if (instance_got_ip_ != nullptr) {
+        ESP_ERROR_CHECK(esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_got_ip_));
+        instance_got_ip_ = nullptr;
+    }
+}
+
+esp_err_t WifiStation::AdoptConnected(esp_netif_t* netif, const std::string& ssid) {
+    std::lock_guard<std::recursive_mutex> lock(s_lifecycle_mu);
+    if (!netif || station_netif_ || !IsUserEnabled()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_netif_ip_info_t info{};
+    auto error = esp_netif_get_ip_info(netif, &info);
+    if (error != ESP_OK || !info.ip.addr) {
+        return error == ESP_OK ? ESP_ERR_INVALID_STATE : error;
+    }
+    char address[16];
+    esp_ip4addr_ntoa(&info.ip, address, sizeof(address));
+    ip_address_ = address;
+    ssid_ = ssid;
+    connect_queue_.clear();
+    reconnect_count_ = 0;
+    scanning_ = false;
+    lp_paused_ = false;
+    error = BindStationEvents();
+    if (error != ESP_OK) {
+        return error;
+    }
+    // 配网已收到 GOT_IP，发布连接状态后复核交接期间是否断线。
+    wifi_ap_record_t ap{};
+    xEventGroupSetBits(event_group_, WIFI_EVENT_CONNECTED);
+    error = esp_wifi_sta_get_ap_info(&ap);
+    if (error != ESP_OK || ssid != reinterpret_cast<const char*>(ap.ssid)) {
+        xEventGroupClearBits(event_group_, WIFI_EVENT_CONNECTED);
+        UnbindStationEvents();
+        return error == ESP_OK ? ESP_ERR_INVALID_STATE : error;
+    }
+    station_netif_ = netif;
     return ESP_OK;
 }
 

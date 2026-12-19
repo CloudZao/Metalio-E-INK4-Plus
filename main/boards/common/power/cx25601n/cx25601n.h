@@ -22,6 +22,8 @@ extern "C" {
 #define CX25601N_IINDPM_MAX_MA 3000  // 输入限流上限 (mA)
 #define CX25601N_IINDPM_STEP_MA 20   // 输入限流步进 (mA)
 
+#define CX25601N_UV_SHUTDOWN_MV 3100 // 无外部输入时的欠压关机阈值
+
 #define CX25601N_VREG_MIN_MV 3840  // 充电截止电压下限 (mV)
 #define CX25601N_VREG_MAX_MV 4800  // 充电截止电压上限 (mV)
 #define CX25601N_VREG_STEP_MV 10   // 充电截止电压步进 (mV)

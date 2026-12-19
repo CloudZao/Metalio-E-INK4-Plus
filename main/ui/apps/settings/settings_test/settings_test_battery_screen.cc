@@ -1,11 +1,12 @@
-#include <cstring>
 #include <cstdio>
+#include <cstring>
 #include <esp_log.h>
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/settings/settings_test/settings_test_battery_screen.h"
 #include "assets/lang_config.h"
 #include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/cx25601n.h"
+#include "sdkconfig.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/apps/settings/settings_common.h"
@@ -165,16 +166,22 @@ static void Poll() {
     int level = 0;
     bool charging = false;
     bool discharging = false;
-    BatteryGauge::Sample sample;
     const bool ready = gauge.IsReady();
+    #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+    const auto sample = gauge.GetCachedSample();
+    const bool gauge_ok = sample.mv != 0;
+    level = sample.percent;
+    #else
+    BatteryGauge::Sample sample;
     const bool gauge_ok = ready && gauge.GetBatteryLevel(level, charging, discharging, &sample);
+    #endif
     const bool chip = sample.chip_soc;
     const uint16_t mv = sample.mv;
     const int16_t ma = sample.ma;
     const char* unavailable = ready ? LangString_SETTINGS_TEST_READ_FAIL : "--";
     SetValue(s_gauge, ready ? gauge.GetModelName() : LangString_SETTINGS_TEST_NOT_DETECTED);
-    SetValue(s_mode, !ready ? "--" : (chip ? LangString_SETTINGS_TEST_BATTERY_CHIP
-                                           : LangString_SETTINGS_TEST_BATTERY_CURVE));
+    const char* mode = chip ? LangString_SETTINGS_TEST_BATTERY_CHIP : LangString_SETTINGS_TEST_BATTERY_CURVE;
+    SetValue(s_mode, ready || gauge_ok ? mode : "--");
     if (lv_obj_has_flag(lv_obj_get_parent(s_chip.value), LV_OBJ_FLAG_HIDDEN) == chip) {
         lv_obj_set_flag(lv_obj_get_parent(s_soc_raw.value), LV_OBJ_FLAG_HIDDEN, chip);
         for (auto* row : {&s_chip, &s_design, &s_fcc, &s_rm}) {
@@ -197,9 +204,10 @@ static void Poll() {
         show(s_fcc, sample.full_mah, " mAh");
         show(s_rm, sample.remaining_mah, " mAh");
     }
-    SetValue(s_gauge_chg, !gauge_ok ? "--" : charging ? LangString_SETTINGS_TEST_BATTERY_CHARGING
-                            : discharging ? LangString_SETTINGS_TEST_BATTERY_DISCHARGING
-                                          : LangString_SETTINGS_TEST_BATTERY_IDLE_LOAD);
+    const char* gauge_state = charging ? LangString_SETTINGS_TEST_BATTERY_CHARGING
+                              : discharging ? LangString_SETTINGS_TEST_BATTERY_DISCHARGING
+                                            : LangString_SETTINGS_TEST_BATTERY_IDLE_LOAD;
+    SetValue(s_gauge_chg, ready && gauge_ok ? gauge_state : "--");
     if (mv) {
         TrackVoltage(mv);
         std::snprintf(buf, sizeof(buf), "%u mV", static_cast<unsigned>(mv));
@@ -207,11 +215,14 @@ static void Poll() {
         std::snprintf(buf, sizeof(buf), "%u~%u Δ%u", static_cast<unsigned>(s_volt_min),
                       static_cast<unsigned>(s_volt_max), static_cast<unsigned>(s_volt_max - s_volt_min));
         SetValue(s_volt_range, buf);
-        std::snprintf(buf, sizeof(buf), "%+d mA", static_cast<int>(ma));
-        SetValue(s_curr, buf);
     } else {
         SetValue(s_volt, unavailable);
         SetValue(s_volt_range, "--");
+    }
+    if (ready && mv) {
+        std::snprintf(buf, sizeof(buf), "%+d mA", static_cast<int>(ma));
+        SetValue(s_curr, buf);
+    } else {
         SetValue(s_curr, unavailable);
     }
 
@@ -225,8 +236,23 @@ static void Poll() {
     bool have_vbus = false;
 
     if (!cx_ok) {
+        #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+        if (sample.charge == LiteChargeState::Unavailable) {
+            SetValue(s_vbus, LangString_SETTINGS_TEST_NOT_DETECTED);
+            SetValue(s_chrg, "--");
+        } else {
+            charging = sample.charge == LiteChargeState::Charging;
+            discharging = sample.charge == LiteChargeState::Discharging;
+            SetValue(s_vbus, discharging ? LangString_SETTINGS_TEST_BATTERY_VBUS_NONE
+                                         : LangString_SETTINGS_TEST_BATTERY_VBUS_UNKNOWN_IN);
+            SetValue(s_chrg, charging ? LangString_SETTINGS_TEST_BATTERY_CHARGING
+                             : discharging ? LangString_SETTINGS_TEST_BATTERY_DISCHARGING
+                                           : LangString_SETTINGS_TEST_BATTERY_FULL);
+        }
+        #else
         SetValue(s_vbus, LangString_SETTINGS_TEST_NOT_DETECTED);
         SetValue(s_chrg, "--");
+        #endif
         SetValue(s_chg_en, "--");
         SetValue(s_ichg, "--");
         SetValue(s_vreg, "--");

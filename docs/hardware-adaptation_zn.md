@@ -16,11 +16,11 @@
 - `397`、`397-global`：`metalio-e-ink-4`，ESP32-S3，SSD1677。
 - `397-lite`、`397-lite-global` 使用 `metalio-e-ink4-lite`，采用 ESP32-S3、SSD1677 和 蓝牙芯片。
 
-Lite 的 SDK 默认值由[独立板级配置](../main/boards/metalio-e-ink4-lite/sdkconfig.defaults)维护，板级连线见 [Lite 配置](../main/boards/metalio-e-ink4-lite/config.h)。开机先探测蓝牙芯片，再尝试配置音频。音频未就绪时仍会初始化扩展 GPIO。蓝牙芯片通过共享串口控制外设供电、功放和触摸复位。音量键按下时，支持中断的 V3 固件通过下降沿事件触发采样，释放由周期采样确认。启用音量键唤醒时，浅睡使用定时采样，短按可能落在两次采样之间，待机功耗也会增加。Lite 未装配摄像头、电量计和可编程充电器。
+Lite 的 SDK 默认值由[独立板级配置](../main/boards/metalio-e-ink4-lite/sdkconfig.defaults)维护，板级连线见 [Lite 配置](../main/boards/metalio-e-ink4-lite/config.h)。开机先探测蓝牙芯片，再尝试配置音频。音频未就绪时仍会初始化扩展 GPIO。蓝牙芯片通过共享串口控制外设供电、功放和触摸复位。音量键按下时，支持中断的 V3 固件通过下降沿事件触发采样，释放由周期采样确认。启用音量键唤醒时，浅睡使用定时采样，短按可能落在两次采样之间，待机功耗也会增加。Lite 未装配摄像头、电量计和可编程充电器。蓝牙芯片提供电池电压，板级信号用于检测供电和充满状态，详见[电池检测与电量显示](battery-soc-and-charge.md)。
 
 硬件身份沿用各板原有标识。不要把不同连线的硬件伪装成同一板型，固件发布与烧录必须使用匹配的配置。
 
-固件依赖 SDK 的 C++ 异常支持执行内存不足恢复；公共默认配置启用 `CONFIG_COMPILER_CXX_EXCEPTIONS`。异常应急内存池同时保留公共默认配置规定的下限。已有构建目录需在对应 `sdkconfig` 中同步更新这两个选项，单独为 `main` 添加编译参数不能替代 SDK 配置。异常支持的代码与内存开销需计入各板的分区和 RAM 预算。
+固件依赖 SDK 的 C++ 异常支持执行内存不足恢复；公共默认配置启用 `CONFIG_COMPILER_CXX_EXCEPTIONS`。异常应急内存池同时保留公共默认配置规定的下限。已有构建目录重新配置时会同步这两个选项。仅调整 `main` 编译参数无法启用 SDK 的异常支持。异常支持的代码与内存开销需计入各板的分区和 RAM 预算。
 
 各板的自有 `main`、FreeType、LVGL 和 PNG 使用 CMake 跨文件优化，应用链接启用相应策略；LVGL 内存分配与异步调用入口、PNG 结构创建入口保留独立编译，确保链接器包装继续生效。其他 SDK 和第三方库保持原编译策略，异常展开信息继续保留。FreeType 的模块注册由 `main/ui/common/drawing/font/freetype_modules.h` 维护，匹配阅读与转换入口接受的 TrueType/OpenType 格式，保留 CFF、字体提示和渲染器。此清单可被 FreeType 多次包含，不添加头文件保护。编译策略调整不改变应用接口版本或持久化格式；工具链升级仍须核对包装入口、字体输出和设备运行。
 
@@ -34,7 +34,7 @@ Lite 的 SDK 默认值由[独立板级配置](../main/boards/metalio-e-ink4-lite
 
 ## 电量计识别
 
-两板默认启用 `BOARD_BATTERY_USE_CHIP_SOC`。BQ27220 按板级 `BOARD_BATTERY_DESIGN_CAPACITY_MAH` 配置后使用芯片 SOC。识别为 CX2271、关闭开关或 BQ27220 配置失败时，使用有效采样进行电压换算。470 优先探测 BQ27220，通过板级 `BOARD_CX2271_SENSE_MILLIOHM` 启用 CX2271 识别；CX2271 校验身份和状态后按 V0.0.11 四步顺序唤醒，总线错误不作为切换型号的依据。Active 或厂家确认可正常计量的 Sleep 状态均允许采样，并保留电压范围校验。397 保留 BQ27220，不编入 CX2271 分支。初始化失败每十秒最多重试一次；采样与初始化共用互斥锁，UI 仍读取非阻塞快照。
+两板默认启用 `BOARD_BATTERY_USE_CHIP_SOC`。BQ27220 按板级 `BOARD_BATTERY_DESIGN_CAPACITY_MAH` 配置后使用芯片 SOC。识别为 CX2271、关闭开关或 BQ27220 配置失败时，使用有效采样进行电压换算。470 优先探测本机上次识别的型号，无记录时先探测 BQ27220。通过板级 `BOARD_CX2271_SENSE_MILLIOHM` 启用 CX2271 识别；CX2271 校验身份和状态后按 V0.0.11 四步顺序唤醒，总线错误不作为切换型号的依据。Active 或厂家确认可正常计量的 Sleep 状态均允许采样，并保留电压范围校验。397 保留 BQ27220，不编入 CX2271 分支。两板均在网络初始化前启动一次性电量计任务。探测失败后，采样请求每十秒最多触发一次后台重试。界面读取电量快照。
 
 当前不使用 CX2271 SOC，也不写入电池 profile。各电量计版本均须实测电压、有符号电池电流、充放电指示、满电滞回、低电关机和待机恢复。共享显示策略见[电池检测与电量显示](battery-soc-and-charge.md)。
 
@@ -146,7 +146,7 @@ flowchart TD
 
 公共传输、云资源、清单、天气、壁纸选择和震动偏好归入对应业务模块；聊天记录由对话模块管理。页面提交操作并展示结果，不承担这些服务的持久化和网络协议。公共下载与取消控制位于 `infra/network/http`，音频帧类型位于 `infra/audio`。
 
-电源、待机、低电保护关机和功能暂停恢复由系统生命周期协调。PCF8563 驱动与中断适配位于 `boards/common/rtc/pcf8563`，397 的 RTC 和 SD 启动装配由其板级实现维护，UTC 同步和旧格式兼容位于 `infra/time`；设备信息与内存诊断分别位于 `infra/platform` 和 `infra/diagnostics`。启动装配在内部 RAM 栈直接调用首页样式、阅读偏好和触摸分区各自的恢复入口，并分别恢复震动、壁纸及阅读快照，然后创建显示与触摸线程。显示后端不恢复业务数据。前光各界面入口共享完整快照保存通道；首页样式、语言、主题、触摸分区、震动和充电电流也由各自所有者合并后台保存请求。异步保存请求成功只表示已接纳，工作任务优先处理最新快照，同一快照最多尝试三次；持续失败保留当前内存状态及待保存请求，后续请求可重试。云服务、网络模式及本地播报开关须成功提交后才发布新配置，失败不执行相应重启或停止播报；震动反馈脉宽由振动配置维护，UI 只处理触摸反馈时机和有效热区。
+电源、待机、低电保护关机和功能暂停恢复由系统生命周期协调。PCF8563 驱动与中断适配位于 `boards/common/rtc/pcf8563`，397 的 RTC 和 SD 启动装配由其板级实现维护，UTC 同步和旧格式兼容位于 `infra/time`；设备信息与内存诊断分别位于 `infra/platform` 和 `infra/diagnostics`。启动装配在内部 RAM 栈直接调用首页样式、阅读偏好和触摸分区各自的恢复入口，并分别恢复震动、壁纸及阅读快照，然后创建显示与触摸线程。显示后端不恢复业务数据。前光各界面入口共享完整快照保存通道；首页样式、语言、主题、触摸分区、震动和充电电流也由各自所有者合并后台保存请求。异步保存请求成功只表示已接纳，工作任务优先处理最新快照，同一快照最多尝试三次；持续失败保留当前内存状态及待保存请求，后续请求可重试。网络模式及本地播报开关须成功提交后才发布新配置，失败不执行相应重启或停止播报；震动反馈脉宽由振动配置维护，UI 只处理触摸反馈时机和有效热区。
 
 `Application` 只负责启动装配、节拍和跨域调度，对外仅保留启动入口。`SystemState` 保存整机阶段、运行投影和启动占用，不持有业务对象；普通模块只能查询，由启动、会话、升级和重启拥有者受控发布。`Starting/Running/Updating/Restarting/Failed` 与会话状态独立，升级收尾不能覆盖已接受的重启阶段。`SystemControl` 合并重启请求，队列满时保留请求责任。
 
@@ -180,7 +180,7 @@ flowchart TD
 - **壁纸**：`business/wallpaper/wallpaper_service` 串行接纳选择、删除和保存。选择、删除使用 `Storage`，保存、普通预览及缩略图使用 `Image`；能力提交阅读背景设置并使缓存失效。取消保存在文件提交前生效，批量取消在当前条目清理后停止。`SdDirectoryPage` 管理列表扫描、预取及介质代次。待机和关机保留各自显示会话、解码及受控 SD 访问约束。
 - **云资源与传输**：`business/cloud/cloud_resource_service` 持有列表、下载回执、下载及冲突请求。列表和下载回执使用 `NetworkIo`，下载使用内部栈 `Transfer`，取消使用 `Cleanup`；同名冲突等待归还通道，继续投递失败保留请求，已提交文件不因回执失败回滚。`business/transfer/transfer_session` 合并热点、局域网、USB 与关闭请求，独立控制线程避免停止流程等待自身排空。切换无线模式前等待手动配网退出。USB 容量查询在 `Storage` 执行并校验介质代次。
 - **网络与蓝牙**：`business/network/wifi_setup` 持有扫描、连接、配置提交、重启和驱动借用，一次手动会话使用一个内部栈控制线程；关闭只提出取消，工作线程完成事件解除与驱动清理。`WifiRadio` 协调手动配网、后台联网和热点的占用。`network_settings` 在 `Network` 执行配置及 SIM 操作；`NetworkModemSession` 使设置、信号采样与蜂窝产测的跨命令事务互斥。`business/bluetooth/bluetooth_control` 持有模式、扫描、命令、设备快照及音频协作，页面只提交操作和显示快照。
-- **设置与产测**：主题、语言、首页样式、阅读偏好、触摸分区、前光、震动及电源偏好由各自所有者合并快照并使用 `Storage` 保存。`conversation_settings` 的远端设置使用 `NetworkIo`，本地播报在 `Voice` 提交并生效，云服务选择在 `Storage` 提交后重启。`business/diagnostics` 持有 Wi-Fi、摄像头、蜂窝、老化、日志上传及 VCOM 流程；硬件会话保留必要的独立线程，取消后先恢复设备再发布终态。老化节拍由业务维护，保存、音频及 SD 工作不依赖页面更新，重启记录提交完成后才移交重启。日志上传使用 `Transfer`，占用及 HTTP 由会话收尾。
+- **设置与产测**：主题、语言、首页样式、阅读偏好、触摸分区、前光、震动及电源偏好由各自所有者合并快照并使用 `Storage` 保存。`conversation_settings` 的远端设置使用 `NetworkIo`，本地播报在 `Voice` 提交并生效。启动时从[当前板型配置](sd-storage_zn.md#系统配置与阅读摘要)恢复对话云服务。`business/diagnostics` 持有 Wi-Fi、摄像头、蜂窝、老化、日志上传及 VCOM 流程；硬件会话保留必要的独立线程，取消后先恢复设备再发布终态。老化节拍由业务维护，保存、音频及 SD 工作不依赖页面更新，重启记录提交完成后才移交重启。日志上传使用 `Transfer`，占用及 HTTP 由会话收尾。
 - **阅读**：`business/reader` 持有文档、游标、分页、进度及缓存，`reader_page_job` 从独立快照准备正文。打开、排版、章节统计、字体、预取、插图和封面保留所需并行、栈预算及取消令牌，避免互相等待的任务进入同一串行队列。书籍删除由 `book_delete` 在 `Image` 执行；书签编辑提交 `book_bookmark_jobs` 的独立存储快照，保存成功后页面接入结果。书签、进度和阅读首页快照保存使用 `Storage`，排队事务预留 SD 访问。完成对象或固定交接槽通过公共完成通道唤醒 UI；离页后的延后清理继续推进，待机等待读取者退出后再释放字体、会话和句柄。
 - **百问与 WorkBuddy**：`conversation_controller` 持有会话和照片问题，`conversation_photo` 持有拍摄、图片缓冲、上传及取消；捕获使用 `Image`，上传使用 `NetworkIo`。界面管理缩略图、预览、历史呈现及控件。`business/workbuddy/workbuddy_session` 持有授权、语音轮次、请求和音频收尾，长轮询与流式请求保留有界独立线程；页面通过快照和生命周期接收结果。旧轮次不能发送新会话消息，失去接收者不转移音频或网络清理责任。
 - **应用商店与 ELF**：`AppStoreSubmit` 在 `NetworkIo` 执行请求、安装和重新扫描，作业持有取消与进度，页面保留选择、队列呈现及导航。`business/app_store/app_executable` 在内部栈加载 ELF 并拥有映像，页面退出后由最后一个所有者回收；UI 只装配应用接口和控件。应用 ID、导出接口、函数表及持久化格式保持兼容，已发布 ELF 不重新生成；设备上的旧二进制运行仍需硬件验证。
@@ -318,7 +318,7 @@ WebSocket和MQTT音频在读取包头、分配及复制前校验实际帧长、�
 
 ## 构建与烧录
 
-先激活ESP-IDF 6.1环境，在工程根目录执行：
+激活 ESP-IDF 6.1 后，在工程根目录选择对应的构建命令。
 
 ```sh
 python tools/firmware/build_board.py 470
@@ -330,6 +330,8 @@ python tools/firmware/build_board.py 397-lite-global
 ```
 
 配置、缓存和固件分别位于 `build/<配置>/`，不改写根目录的 `sdkconfig`。配置菜单使用 `python tools/firmware/build_board.py 397 menuconfig`，重新配置使用 `python tools/firmware/build_board.py 397 reconfigure`。一个构建目录只能用于一个配置；更改芯片或产品版本时使用另一个目录。
+
+全新工作区直接运行 `idf.py build` 时默认构建 470 国内版，生成根目录 `sdkconfig` 和 `build/` 下的固件。要复现某个配置，请使用相同的源码、ESP-IDF、工具链和组件版本，并从空构建目录开始。例如，运行 `python tools/firmware/build_board.py 470 --build-dir build/470-clean`，配置与固件生成在 `build/470-clean/`。已有配置会保留默认文件未声明的本地选项。需共享的修改应写入公共或板级 `sdkconfig.defaults`。
 
 组件下载目录和依赖锁仍由当前工程共享，不并行运行不同芯片的配置或构建。需要并行时使用独立工作副本。
 

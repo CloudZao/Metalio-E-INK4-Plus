@@ -799,9 +799,9 @@ static void SettingsReset(lv_event_t* event) {
         BookAudiobookOnVoicePickerClosed();
         RebuildSettingsSheet();
     } else {
-        SetReaderAutoTurnEnabled(false);
         BookTapZonesResetDefaults();
         BookReaderPrefsResetReading();
+        SyncReaderAutoTurnFromPrefs();
         EpdSetReaderEffect(EpdEffect::None);
         SyncReaderAutoOrient();
         if (DisplayUiGetOrient() != kBookReaderOrientPortrait) {
@@ -898,7 +898,8 @@ static void SheetAudiobookOpenVoices(lv_event_t* e) {
 
 static void SheetAutoTurnToggle(lv_event_t* e) {
     lv_event_stop_bubbling(e);
-    SetReaderAutoTurnEnabled(!ReaderAutoTurnEnabled());
+    BookReaderPrefsSetAutoTurn(!BookReaderPrefsAutoTurn());
+    SyncReaderAutoTurnFromPrefs();
     RequestSettingsSheetPaint();
 }
 
@@ -1029,7 +1030,7 @@ static bool SettingsSwitchOn(lv_event_cb_t event) {
     if (event == SheetAudiobookToggle) {
         return AudiobookPrefsEnabled();
     }
-    return ReaderAutoTurnEnabled();
+    return BookReaderPrefsAutoTurn() != 0;
 }
 
 static void RefreshSwitchRows() {
@@ -1088,7 +1089,7 @@ static void AddSwitchRow(lv_obj_t* body, const char* title, lv_event_cb_t event,
 }
 
 static const char* SheetTurnSummary() {
-    if (ReaderAutoTurnEnabled()) {
+    if (BookReaderPrefsAutoTurn()) {
         return LangString_BOOK_AUTO_TURN;
     }
     if (BookReaderPrefsShakeTurn()) {
@@ -3366,7 +3367,7 @@ bool RefreshReadingSheetInPlace() {
         if (binding.event == OnSheetOrientMode) {
             selected = BookReaderPrefsOrient();
         } else if (binding.event == SheetAutoTurnToggle) {
-            selected = ReaderAutoTurnEnabled() ? 1 : 0;
+            selected = BookReaderPrefsAutoTurn() ? 1 : 0;
         } else if (binding.event == SheetWritingMode) {
             selected = BookReaderPrefsWritingMode();
         } else if (binding.event == SheetTextDirection) {
@@ -3464,14 +3465,15 @@ int ReadingSheetHeaderHeight() {
 }
 
 static lv_obj_t* CreateReadingResetButton(lv_obj_t* header, lv_event_cb_t event) {
-    const int height = ReadingSheetHeaderHeight();
     lv_point_t text_size;
     lv_text_get_size(&text_size, LangString_BOOK_TAP_ZONES_RESET, Book_ItemFont(), 0, 0, LV_COORD_MAX,
                      LV_TEXT_FLAG_NONE);
-    const int width = std::max<int>(UiSx(100), text_size.x + UiSx(24));
-    auto* reset = SheetButton(header, LangString_BOOK_TAP_ZONES_RESET, width, height - UiSy(8), event);
-    lv_obj_set_style_radius(reset, LV_RADIUS_CIRCLE, 0);
-    ScreenFitLabel(lv_obj_get_child(reset, 0), width - UiSx(16), height - UiSy(14), Book_ItemFont());
+    // 贴合文字：小圆角 + 紧凑宽高，避免全圆角胶囊两侧虚空显得偏宽。
+    const int btn_h = std::max<int>(UiSy(28), static_cast<int>(text_size.y) + UiSy(6));
+    const int width = static_cast<int>(text_size.x) + UiSx(8);
+    auto* reset = SheetButton(header, LangString_BOOK_TAP_ZONES_RESET, width, btn_h, event);
+    lv_obj_set_style_radius(reset, UiSx(6), 0);
+    ScreenFitLabel(lv_obj_get_child(reset, 0), std::max(1, width - 4), btn_h - 4, Book_ItemFont());
     lv_obj_center(lv_obj_get_child(reset, 0));
     lv_obj_align(reset, LV_ALIGN_RIGHT_MID, -UiSx(12), 0);
     return reset;

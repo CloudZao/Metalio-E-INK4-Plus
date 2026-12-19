@@ -17,6 +17,7 @@
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/page_lifecycle.h"
+#include "ui/common/widgets/binding_panel.h"
 #include "ui/common/widgets/screen_common.h"
 
 struct ReadingSyncWork {
@@ -132,7 +133,7 @@ void OnReadingSyncClicked(lv_event_t* event) try {
     if (!screen || lv_screen_active() != screen || ShelfDeleteBusy() || StandbyPresentation::IsActive()) {
         return;
     }
-    if (s_sync_work || s_sync_running.load(std::memory_order_acquire)) {
+    if (s_sync_work || s_sync_running.load(std::memory_order_acquire) || BindingPromptIfNeeded()) {
         return;
     }
     auto& board = Board::GetInstance();

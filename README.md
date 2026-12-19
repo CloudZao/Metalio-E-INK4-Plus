@@ -476,8 +476,8 @@ See `main/ui/apps/assistant/README.md`.
 - **Photo questions**: Baiwen supports one pending photo, a floating thumbnail, deletion and an overlay viewer. Send submits a default image question over WebSocket after upload; releasing a photo-associated recording uploads the image before submitting the recording end message. A new recording replaces the previous question without cancelling its upload. Ordinary recordings do not include earlier photos. The backend must enable vision. See [assistant screen](main/ui/apps/assistant/README.md) for protocol and retry behavior.
 - Server sends **A2UI**; device pages by glyph metrics; `vk_prev` / `vk_next`
 - **Create Daily checklist by voice**: conversation can create todos on the cloud checklist and refresh local `checklist_cache`
-- Session may persist under `/sdcard/metalio/e-ink/chat_log/` (cleared on boot; RAM-only without SD)
-- Image cache: `.../a2ui_cache/` (cleared on boot)
+- Session may persist under `/sdcard/metalio/e-ink/temp/bwchat/messages/` (cleared on boot, kept in memory without an SD card)
+- Image cache: `.../temp/bwchat/images/` (cleared on boot)
 - Settings -> Conversation follows server TTS preference
 
 ### 11.3 Reader (book)
@@ -571,15 +571,13 @@ Product root: `/sdcard/metalio/e-ink/` (`sd_paths.h`)
 | `.../wallpaper` | Wallpapers and shutdown art |
 | `.../fonts`, `.../fonts_ttf` | Reader `.ef` fonts, extension `.fontpack` files and `.ttf` / `.otf` fonts |
 | `.../fonts_ime/zh-CN` | Chinese input dictionary and licenses |
-| `.../settings` | Wi-Fi configuration; `books/` stores reading positions, time and bookmarks; `sysmgmt/logs/` stores runtime logs and crash dumps |
-| `.../temp/books` | `cache/` stores rebuildable covers, page counts and TXT indexes; `work/` stores pagination work files |
+| `.../settings` | System and network settings, reading records and app state. `system/logs/` holds runtime logs and crash dumps. |
+| `.../temp/books` | `cache/` stores rebuildable covers and reading indexes. `work/` stores pagination work files |
 | `.../temp/bwchat` | `images/` stores chat images; `messages/` stores session JSON for the current boot, cleared on startup |
-| `.../temp/wallpaper` | `work/` stores image processing and preview work files; `meta/` stores wallpaper names |
-| `.../temp/transfer/work` | Download and preview work files owned by the transfer app |
+| `.../temp/wallpaper` | `work/` holds wallpaper work files and replacement backups. `meta/` stores wallpaper names |
+| `.../apps`, `.../temp/app_store` | Installed ELF apps and store download and installation files |
 
-See [SD storage and data management](docs/sd-storage.md) for recovery, sidecar compatibility and cleanup rules. Back up reading positions, bookmarks and other important data before clearing temporary files or organizing books and wallpaper on a computer.
-
-Deleting books or wallpaper on the device also cleans their associated data. Direct deletion through a computer USB drive bypasses this cleanup. See [SD data management](docs/sd-storage.md) for the detailed effects.
+Deleting a book on the device removes its covers and indexes but keeps progress and bookmarks. Deleting files on a computer skips this cleanup. Back up important data first. Avoid clearing all of `temp/` because it may hold the only copy of a wallpaper awaiting recovery. See [SD storage and data management](docs/sd-storage.md) for paths, developer guidelines and cleanup rules.
 
 ---
 
@@ -599,7 +597,7 @@ See the [ble_chip Bluetooth audio protocol](docs/ble_chip-audio-protocol.md) for
 
 ESP32-S31 sends AT commands over **UART1** (115200, GPIO 39/38). Settings -> Bluetooth embeds `BluetoothScreen`. This is **not** the ESP Classic Bluetooth stack.
 
-Bluetooth settings lists the Bluetooth name, firmware version, reset action, and current mode. The Bluetooth name is read-only; renaming is not exposed in the interface. Opening the page queries both name and firmware version. Tap to refresh queries `AT+GVER=1` from the firmware row; the row stays disabled until a valid version arrives or the five-second wait ends. Tap to reset Bluetooth chip runs directly from its row. Mode buttons are arranged in two columns and switch directly when tapped. A fixed-height area below shows only the selected mode description. The Bluetooth settings pane does not scroll. In Bluetooth transmit mode, Bluetooth device manager opens a full-screen view for scanning, connecting, and selecting music or call audio. The top status bar remains visible; there is no upper-left back button. Short or long Home returns to Bluetooth settings first.
+Bluetooth settings shows the device name and offers firmware updates, chip reset and mode selection. In Bluetooth transmit mode, opening Bluetooth device manager scans for nearby devices. Tap a nearby device to connect. Open a saved device to check its status, connect or remove the record. Switching devices and clearing the current pairing require Bluetooth firmware V1.14 or later. Use the upper-left back button or Home to return one level at a time.
 
 | Mode | AT sequence (each ends with `\r\n`) | Meaning | How to enter |
 |:---:|:---|:---|:---|
@@ -620,7 +618,7 @@ Mode 5 provides an HID shortcut test entry at the bottom of Bluetooth settings. 
 
 | Item | Requirement |
 |:---|:---|
-| **ESP-IDF** | **v6.1** (must match repo `sdkconfig` / S31 support) |
+| **ESP-IDF** | **v6.1** (with ESP32-S31 support) |
 | **Target** | `esp32s31` (preconfigured; usually no `set-target`) |
 | **Board** | Metalio E-Ink4-Plus (`main/boards/metalio-e-ink4-plus/`) |
 | **OS** | Linux / macOS / Windows (WSL2 recommended) |
@@ -646,7 +644,7 @@ git clone <your-repo-url>
 cd xingzhi-ai-470
 ```
 
-> Repo ships a board-tuned `sdkconfig`; typically `idf.py build` is enough.
+> In a fresh checkout, `idf.py build` defaults to the domestic 470. The build generates a local `sdkconfig` from the shared and board-specific `sdkconfig.defaults` files.
 
 ### 13.4 Key config summary
 
@@ -677,7 +675,7 @@ The aging counter and pixel clock fonts use native lossless LVGL compression. Th
 
 With CP936 selected, the build generates compact read-only mappings from the current SDK FatFS tables using `tools/firmware/generate_fatfs_cp936.py`. Unicode/OEM conversion uses these mappings; uppercase conversion remains in the SDK. Generation does not modify SDK files or filesystem data. These optimizations affect the application image only, with no changes to the partition layout, resource images or SD fonts.
 
-**Do not edit `sdkconfig` casually.** It is tuned for e-paper, PSRAM, and partitions. Bad edits can break refresh, Wi-Fi, or SD mount.
+Maintain shared settings in the root `sdkconfig.defaults` and board-specific settings in `main/boards/<board-directory>/sdkconfig.defaults`. The generated `sdkconfig` is local to your workspace. See [Build and flash](docs/hardware-adaptation.md#build-and-flash) to reproduce a configuration or switch boards.
 
 ### 14.3 Merge full firmware (release)
 

@@ -9,7 +9,6 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_netif.h>
-#include <esp_timer.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
@@ -27,7 +26,6 @@
 #include "infra/network/wifi_radio.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/power_lifecycle.h"
-#include "sysmgmt/system_control.h"
 
 static constexpr const char* TAG = "WifiSetup";
 static constexpr uint32_t kStackBytes = 8192;
@@ -201,6 +199,9 @@ static bool EnsureDriver(WifiSetupSession& session, bool temporary) {
         return SetupFailure("register_events", error);
     }
     error = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (error == ESP_OK && !temporary && !session.transfer) {
+        error = WifiStation::ApplyWifiProfile();
+    }
     if (error == ESP_OK) {
         error = esp_wifi_start();
     }
@@ -209,7 +210,7 @@ static bool EnsureDriver(WifiSetupSession& session, bool temporary) {
         return SetupFailure("start", error);
     }
     #if BOARD_WIFI_MAX_TX_POWER > 0
-    if (temporary) {
+    if (!session.transfer) {
         error = esp_wifi_set_max_tx_power(BOARD_WIFI_MAX_TX_POWER);
         if (error != ESP_OK) {
             TearDownDriver(session);
@@ -326,7 +327,24 @@ static void Connect(WifiSetupSession& session, WifiSetupWork& work) {
             std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
             return;
         }
-        result.ok = !session.transfer || WifiTransferStart(&result.transfer);
+        if (!session.transfer) {
+            if (session.closing.load() || PowerLifecycleIsStandby()) {
+                return;
+            }
+            error = WifiStation::GetInstance().AdoptConnected(session.netif, result.ssid);
+            if (error != ESP_OK) {
+                SetupFailure("adopt_station", error);
+                return;
+            }
+            // 驱动与网口归常规 STA，仅注销配网回调并释放射频占用。
+            session.netif = nullptr;
+            session.driver_initialized = false;
+            session.station_was_active = false;
+            session.closing.store(true);
+            result.ok = true;
+            return;
+        }
+        result.ok = WifiTransferStart(&result.transfer);
         if (!result.ok) {
             std::snprintf(result.error, sizeof(result.error), "%s",
                           result.transfer.fail ? result.transfer.fail : LangString_CLOUD_AP_FAIL_HTTP);
@@ -392,13 +410,6 @@ static void RunSession(void* context) {
                     ESP_LOGE(TAG, "operation=execute kind=%u result=no_memory", unsigned(result->operation));
                 }
                 work.reset();
-            }
-            if (result->ok && result->operation == WifiSetupOperation::Connect && !session.transfer) {
-                PowerNeedHold hold(PowerNeed::StandbyInhibit);
-                result->reboot_at_us.store(esp_timer_get_time() + 3200000);
-                result->stage.store(WifiSetupStage::Restart, std::memory_order_release);
-                vTaskDelay(pdMS_TO_TICKS(3200));
-                SystemRequestReboot();
             }
             {
                 std::lock_guard<std::mutex> lock(session.mutex);

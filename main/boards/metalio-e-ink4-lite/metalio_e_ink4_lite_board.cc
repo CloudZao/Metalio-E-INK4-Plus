@@ -14,6 +14,7 @@
 #include "boards/common/input/touch/cst816s/touch_input.h"
 #include "boards/common/io/IOExpander.hpp"
 #include "boards/common/monitor/system_monitor.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/rtc/pcf8563/pcf8563.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
@@ -107,6 +108,7 @@ public:
           boot_button_(BOOT_BUTTON_GPIO, false, kBootLongPressMs),
           power_button_(POWER_BUTTON_GPIO, false, kPowerLongPressMs) {
         PeripheralI2cBus_Create(&i2c_bus_);
+        LiteChargeInit();
         BluetoothAudio_Init({BT_AUDIO_UART_PORT, false, power_hw_pa_set, LitePowerOnUartData, BOARD_BT_DEVICE_NAME, true}, nullptr);
         auto& io = IOExpander::getInstance();
         ESP_ERROR_CHECK(io.setPinMap({
@@ -168,6 +170,10 @@ public:
     /** @brief 获取墨水屏显示实例。 */
     Display* GetDisplay() override {
         return display_;
+    }
+
+    bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+        return BatteryGauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
     }
 
     /** @brief 控制振动马达。 */

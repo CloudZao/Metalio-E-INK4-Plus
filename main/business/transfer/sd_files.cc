@@ -177,7 +177,15 @@ static bool SdFilesDeleteTree(char* path, size_t capacity, bool recursive, uint3
     }
 }
 
-static SdFileStatus SdFilesRelocate(const char* path, const char* destination) {
+SdFileStatus SdFileRelocate(const char* path, const char* destination) {
+    if (!SdFilesUnderMount(path) || !SdFilesUnderMount(destination) ||
+        !std::strcmp(path, SD_MOUNT_POINT) || !std::strcmp(destination, SD_MOUNT_POINT)) {
+        return SdFileStatus::Invalid;
+    }
+    const size_t length = std::strlen(path);
+    if (strncasecmp(destination, path, length) == 0 && destination[length] == '/') {
+        return SdFileStatus::Invalid;
+    }
     if (!SdCardManager::GetInstance().IsMounted()) {
         return SdFileStatus::NotReady;
     }
@@ -371,16 +379,11 @@ SdFileStatus SdFileRename(const char* path, const char* name) {
     if (!SdFilesJoinChild(destination, sizeof(destination), parent, name)) {
         return SdFileStatus::Invalid;
     }
-    return SdFilesRelocate(path, destination);
+    return SdFileRelocate(path, destination);
 }
 
 SdFileStatus SdFileMove(const char* path, const char* destination_dir) {
     if (!SdFilesUnderMount(path) || !SdFilesUnderMount(destination_dir) || std::strcmp(path, SD_MOUNT_POINT) == 0) {
-        return SdFileStatus::Invalid;
-    }
-    const size_t from_len = std::strlen(path);
-    if (strncasecmp(destination_dir, path, from_len) == 0 &&
-        (destination_dir[from_len] == '/' || destination_dir[from_len] == '\0')) {
         return SdFileStatus::Invalid;
     }
     const char* base = std::strrchr(path, '/');
@@ -389,5 +392,5 @@ SdFileStatus SdFileMove(const char* path, const char* destination_dir) {
     if (!SdFilesJoinChild(destination, sizeof(destination), destination_dir, base)) {
         return SdFileStatus::Invalid;
     }
-    return SdFilesRelocate(path, destination);
+    return SdFileRelocate(path, destination);
 }

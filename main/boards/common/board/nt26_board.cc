@@ -668,7 +668,7 @@ void Nt26Board::RecoverAfterPowerOnAsync() {
     policy_paused_.store(false);
     bool expected = false;
     if (!recover_busy_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        ESP_LOGW(TAG, "Cellular recovery already pending");
+        ESP_LOGD(TAG, "Cellular recovery already pending");
         return;
     }
     if (IsNetworkReady()) {

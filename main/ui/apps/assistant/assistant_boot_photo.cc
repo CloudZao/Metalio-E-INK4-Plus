@@ -26,6 +26,7 @@
 #include "business/conversation/conversation_photo.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/page_lifecycle.h"
+#include "ui/common/widgets/binding_panel.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
 
@@ -324,6 +325,9 @@ static void RequestCapture() {
     if (!ConversationPresentation::IsActive() || ChatCloudActiveProvider() != ChatCloudProvider::Baiwen) {
         return;
     }
+    if (BindingPromptIfNeeded()) {
+        return;
+    }
     auto* camera = Board::GetInstance().GetCamera();
     if (!camera) {
         return;
@@ -490,7 +494,8 @@ bool AssistantPhoto_HasPending() {
 }
 
 void AssistantPhoto_Send() {
-    if (!s_pending || !ConversationPresentation::IsActive() || ChatCloudActiveProvider() != ChatCloudProvider::Baiwen) {
+    if (!s_pending || !ConversationPresentation::IsActive() || ChatCloudActiveProvider() != ChatCloudProvider::Baiwen ||
+        BindingPromptIfNeeded()) {
         return;
     }
     if (const char* hint = Board::GetInstance().GetNetworkErrorText(nullptr)) {

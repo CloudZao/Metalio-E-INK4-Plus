@@ -75,7 +75,8 @@ typedef enum {
     XZ_APP_CAP_PING = 1u << 21,         // 托管 ICMP Echo 探测
     XZ_APP_CAP_ORIENTATION = 1u << 22,  // 屏幕方向与内容区布局通知
     XZ_APP_CAP_STATUS_BAR = 1u << 23,   // 应用状态栏显隐与内容区扩展
-    XZ_APP_CAP_FILES = 1u << 24        // 应用目录内的托管文件管理与下载落盘
+    XZ_APP_CAP_FILES = 1u << 24,       // 应用目录内的托管文件管理与下载落盘
+    XZ_APP_CAP_BOOKS = 1u << 25        // 文件操作与下载支持 books:/ 共享书库路径
 } xz_app_capability_t;
 
 typedef struct {
@@ -329,7 +330,7 @@ typedef enum {
 typedef struct {
     uint32_t struct_size; // 设置为本结构大小
     uint32_t operation; // xz_app_file_operation_t
-    const char* path; // 相对本应用 apps/<installedName>/ 的路径，提交时复制
+    const char* path; // 应用相对路径或 books:/ 书库路径，提交时复制
     const char* destination; // RENAME 的新路径，其他操作为空
     uint64_t offset; // READ/WRITE 的字节偏移
     const void* data; // WRITE 内容，提交时复制

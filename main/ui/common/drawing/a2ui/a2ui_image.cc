@@ -560,8 +560,7 @@ static bool apply_image(lv_obj_t* img_obj, uint8_t* owned_blob, int blob_len, ui
     return true;
 }
 
-// Normalize new image sources once, before publishing or writing the cache.
-// Legacy A2I1 is never re-encoded or upgraded.
+// 下载和缓存读取共用同一套格式校验与转换。
 static esp_err_t normalize_payload(uint8_t*& buffer, int& length) {
     if (!buffer || length < 4) {
         return ESP_FAIL;
@@ -570,7 +569,17 @@ static esp_err_t normalize_payload(uint8_t*& buffer, int& length) {
         return length <= A2UI_IMG_MAX_LOCAL && ValidateA2l8Bytes(buffer, length) ? ESP_OK : ESP_FAIL;
     }
     if (!memcmp(buffer, "A2I1", 4)) {
-        return ValidateA2i1Bytes(buffer, length) ? ESP_OK : ESP_FAIL;
+        if (!ValidateA2i1Bytes(buffer, length)) {
+            ESP_LOGW(TAG, "invalid A2I1 payload bytes=%d", length);
+            return ESP_FAIL;
+        }
+        // 仅将百问的黑白调色板转为 ARGB，避免黑色被解码为透明色。
+        static constexpr uint8_t kBaiwenPalette[] = {0, 0, 0, 255, 255, 255, 255, 255};
+        uint8_t* palette = buffer + 12;
+        if (memcmp(palette, kBaiwenPalette, sizeof(kBaiwenPalette)) == 0) {
+            std::swap(palette[0], palette[3]);
+        }
+        return ESP_OK;
     }
     RasterImage raster;
     std::vector<uint8_t> encoded;

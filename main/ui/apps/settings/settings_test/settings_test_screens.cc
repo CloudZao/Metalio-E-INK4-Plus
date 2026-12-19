@@ -398,7 +398,11 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
         bool charging = false;
         bool discharging = false;
         auto& gauge = BatteryGauge::GetInstance();
+        #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+        const bool ok = gauge.GetCachedBatteryLevel(level, charging, discharging);
+        #else
         const bool ok = gauge.GetBatteryLevel(level, charging, discharging);
+        #endif
         char d[32];
         if (ok) {
             std::snprintf(d, sizeof(d), "%d%%", level);
@@ -489,11 +493,12 @@ lv_obj_t* SettingsTestAutoScreen::Create() {
     }
     test_ui.cell_busy = false;
     test_ui.root_scr = scr;
-    test_ui.cell_auto = false;
     test_ui.cell_state = SettingsTestCellState::Idle;
     if (NetworkSettingsSupportsCellular()) {
         test_ui.sim_int = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_INT, nullptr);
+#if BOARD_CELLULAR_HAS_EXTERNAL_SIM
         test_ui.sim_ext = SettingsTest_CreateRow(body, LangString_SETTINGS_TEST_CELL_EXT, nullptr);
+#endif
         SettingsTestCell_StartAutoSequence();
     }
     SettingsTestWifi_BuildRow(body);

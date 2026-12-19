@@ -28,20 +28,29 @@ lv_coord_t ScreenStatusBarHeight();
 EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr, bool left_clock = UiThemeIsReading());
 
 /**
- * @brief 创建统一的顶部居中提示，由调用方管理内容和生命周期
- * @note 须在 LVGL 线程或持有 UI 锁时调用
+ * @brief 创建统一的顶部居中提示（文案 + 分隔线 + 可点关闭），由调用方管理内容和生命周期
+ * @note 须在 LVGL 线程或持有 UI 锁时调用；更新文案请用 ScreenSetToastText
  */
-lv_obj_t* ScreenCreateToast(lv_obj_t* parent, const char* text);
+// A custom close handler owns dismissal. By default the toast is deleted.
+lv_obj_t* ScreenCreateToast(lv_obj_t* parent, const char* text, lv_event_cb_t on_close = nullptr,
+                            void* user_data = nullptr);
+void ScreenAddToastCloseButton(lv_obj_t* bar, lv_event_cb_t on_close = nullptr, void* user_data = nullptr);
+
+/** @brief 更新顶部提示文案；toast 须由 ScreenCreateToast 创建。 */
+void ScreenSetToastText(lv_obj_t* toast, const char* text);
 
 /** @brief 应用顶部提示的公共外观和位置，内容与生命周期由调用方管理。 */
 void ScreenStyleToast(lv_obj_t* notice);
 
 /**
- * @brief 在顶部状态栏下方显示黑底白字圆角提示，3 秒后自动消失
+ * @brief 在顶部状态栏下方显示黑底白字圆角提示，3 秒后自动消失；可点右侧关闭
  * @param text 提示文本，调用时复制；空指针或空字符串不显示
  * @note 须在 LVGL 线程或持有 UI 锁时调用；连续调用替换提示并重新计时
  */
 void ScreenShowToast(const char* text);
+
+/** @brief 显示带操作按钮的顶部提示，回调的用户数据为提示容器。 */
+void ScreenShowActionToast(const char* text, const char* action, lv_event_cb_t clicked);
 
 /** @brief 蜂窝操作进行中时显示顶部提示，返回是否已拦截本次点击。 */
 bool ScreenShowCellularBusy();

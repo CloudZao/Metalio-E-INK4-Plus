@@ -23,8 +23,15 @@ class WifiStation {
 public:
     static WifiStation& GetInstance();
     void AddAuth(const std::string &&ssid, const std::string &&password);
+    /** @brief 在 STA 模式已设置、驱动尚未启动时应用常规联网参数。 */
+    static esp_err_t ApplyWifiProfile();
+
     /** @brief 启动 Wi-Fi；驱动初始化失败时释放 STA 网口并返回原始错误码。 */
     esp_err_t Start();
+
+    /** @brief 接管已取得 IP 的配网连接，成功后由常规 STA 管理驱动和网口。 */
+    esp_err_t AdoptConnected(esp_netif_t* netif, const std::string& ssid);
+
     void Stop();
     /** @brief 设置并保存 Wi-Fi 用户开关；关闭后禁止后台自动恢复，保存失败时不切换 */
     esp_err_t SetUserEnabled(bool enabled);
@@ -93,6 +100,8 @@ private:
     std::function<void()> on_scan_begin_;
     std::vector<WifiApRecord> connect_queue_;
 
+    esp_err_t BindStationEvents();
+    void UnbindStationEvents();
     void HandleScanResult();
     void StartConnect();
     static void WifiEventHandler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);

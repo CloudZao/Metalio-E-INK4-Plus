@@ -1,4 +1,5 @@
 #include <atomic>
+#include <charconv>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -46,6 +47,26 @@ static char s_bt_version[64] = {};                    // 最近收到的有效�
 static bool s_name_received = false;                  // 已收到名称查询应答
 static bool s_name_matches = false;                   // 模块名称与板级设备名称一致
 
+#if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+static int64_t s_battery_valid_until_us = 0;
+static uint16_t s_battery_percent = 0;
+static uint16_t s_battery_mv = 0;
+
+static void ParseBatteryReply(const char* reply, const char* end) {
+    uint16_t percent, mv;
+    const auto soc = std::from_chars(reply, end, percent);
+    if (soc.ec != std::errc{} || soc.ptr == end || *soc.ptr != ',' || percent > 100) {
+        return;
+    }
+    const auto voltage = std::from_chars(soc.ptr + 1, end, mv);
+    if (voltage.ec == std::errc{} && voltage.ptr == end && mv >= 2500 && mv <= 5000) {
+        s_battery_percent = percent;
+        s_battery_mv = mv;
+        s_battery_valid_until_us = esp_timer_get_time() + 2LL * 1000 * 1000;
+    }
+}
+#endif
+
 static void OnUartData(const std::vector<uint8_t>& data) {
     if (s_config.on_uart_data) {
         s_config.on_uart_data(data);
@@ -85,6 +106,12 @@ static void OnUartData(const std::vector<uint8_t>& data) {
                         s_bt_version[version_length] = '\0';
                     }
                 }
+                #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+                constexpr char battery_prefix[] = "AT+GBAT=";
+                if (strncmp(reply, battery_prefix, sizeof(battery_prefix) - 1) == 0 && s_powered.load()) {
+                    ParseBatteryReply(reply + sizeof(battery_prefix) - 1, reply + reply_length);
+                }
+                #endif
             }
             if (!s_reply_overflow && s_applying) {
                 const char* mode = strstr(s_reply_line, "SET MODE 1");
@@ -111,7 +138,7 @@ static bool PowerUnchanged(unsigned epoch) {
     return s_powered.load() && s_power_epoch.load() == epoch;
 }
 
-static bool VersionSupportsDeviceName(const char* version) {
+static bool VersionAtLeast(const char* version, unsigned minor) {
     if (*version++ != 'V') {
         return false;
     }
@@ -133,7 +160,7 @@ static bool VersionSupportsDeviceName(const char* version) {
     if (*version != '\0') {
         return false;
     }
-    return parts[0] > 1 || (parts[0] == 1 && parts[1] > 3);
+    return parts[0] > 1 || (parts[0] == 1 && parts[1] >= minor);
 }
 
 static bool QueryIdentity(unsigned epoch, bool name) {
@@ -175,7 +202,7 @@ static void ConfigureDeviceName(unsigned epoch) {
     }
     {
         std::lock_guard<std::mutex> lock(s_reply_mutex);
-        if (!VersionSupportsDeviceName(s_bt_version)) {
+        if (!VersionAtLeast(s_bt_version, 4)) {
             return;
         }
     }
@@ -393,6 +420,10 @@ void BluetoothAudio_RequestModeInit() {
 
 void BluetoothAudio_OnPowerOff() {
     s_powered.store(false);
+    #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+    std::lock_guard<std::mutex> lock(s_reply_mutex);
+    s_battery_valid_until_us = 0;
+    #endif
     s_power_epoch.fetch_add(1);
     s_ready_epoch.store(~0U);
     s_completed_epoch.store(~0U);
@@ -457,7 +488,7 @@ BluetoothAudioState BluetoothAudio_GetState() {
     return s_requested.load() ? BluetoothAudioState::Initializing : BluetoothAudioState::NotReady;
 }
 
-esp_err_t BluetoothAudio_QueryVersion() {
+static esp_err_t SendQuery(const char* command, char* clear_reply = nullptr) {
     auto& uart = SimpleUart::getInstance();
     std::unique_lock<std::recursive_timed_mutex> transaction(uart.commandMutex(), std::try_to_lock);
     if (!transaction.owns_lock()) {
@@ -466,14 +497,20 @@ esp_err_t BluetoothAudio_QueryVersion() {
     if (!s_powered.load() || !uart.isInitialized()) {
         return ESP_ERR_INVALID_STATE;
     }
-    {
+    if (clear_reply) {
         std::lock_guard<std::mutex> lock(s_reply_mutex);
-        s_bt_version[0] = '\0';
+        clear_reply[0] = '\0';
     }
-    if (!uart.sendString("AT+GVER=1\r\n")) {
-        return ESP_FAIL;
-    }
-    return ESP_OK;
+    return uart.sendString(command) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t BluetoothAudio_QueryVersion() {
+    return SendQuery("AT+GVER=1\r\n", s_bt_version);
+}
+
+bool BluetoothAudio_SupportsLinkCommands() {
+    char version[64];
+    return BluetoothAudio_GetVersion(version, sizeof(version)) && VersionAtLeast(version, 14);
 }
 
 bool BluetoothAudio_GetVersion(char* version, size_t capacity) {
@@ -489,6 +526,30 @@ bool BluetoothAudio_GetVersion(char* version, size_t capacity) {
     memcpy(version, s_bt_version, length + 1);
     return true;
 }
+
+#if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+int64_t BluetoothAudio_PollBattery(uint16_t& percent, uint16_t& voltage_mv) {
+    const esp_err_t result = SendQuery("AT+GBAT=1\r\n");
+    int64_t valid_until;
+    {
+        std::lock_guard<std::mutex> lock(s_reply_mutex);
+        valid_until = s_battery_valid_until_us;
+        const bool valid = valid_until && esp_timer_get_time() <= valid_until;
+        percent = valid ? s_battery_percent : 0;
+        voltage_mv = valid ? s_battery_mv : 0;
+    }
+    // 异步查询使用最近一次有效应答，串口忙或芯片休眠时不累计失败。
+    static unsigned failures = 0;
+    if (result == ESP_FAIL || (result == ESP_OK && !voltage_mv)) {
+        if (++failures == 2 || failures % 60 == 0) {
+            ESP_LOGW(TAG, "operation=GBAT stage=%s failures=%u", result == ESP_FAIL ? "send" : "no_valid_reply", failures);
+        }
+    } else {
+        failures = 0;
+    }
+    return valid_until;
+}
+#endif
 
 esp_err_t BluetoothAudio_SetPa(bool on) {
     return s_config.set_pa ? s_config.set_pa(on) : ESP_ERR_INVALID_STATE;

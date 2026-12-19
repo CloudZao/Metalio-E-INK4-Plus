@@ -338,7 +338,13 @@ int BookReaderPrefsShakeLevel();
 /** @brief 设置并保存晃动翻页灵敏度 */
 void BookReaderPrefsSetShakeLevel(int value);
 
-/** @brief 获取自动翻页间隔秒数，范围 5–45 秒；启用状态仅在当前会话生效。 */
+/** @brief 读取定时翻页开关，默认关闭。 */
+int BookReaderPrefsAutoTurn();
+
+/** @brief 设置并保存定时翻页开关。 */
+void BookReaderPrefsSetAutoTurn(int value);
+
+/** @brief 获取自动翻页间隔秒数，范围 5–45 秒。 */
 int BookReaderPrefsAutoTurnSeconds();
 
 /** @brief 设置并保存自动翻页间隔秒数。 */

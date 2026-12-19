@@ -1844,7 +1844,10 @@ static void ShowWallpaperLoading(EpdFlushCtx* ctx) {
         ESP_LOGW(TAG, "wallpaper loading notice unavailable");
         return;
     }
-    auto* notice = ScreenCreateToast(lv_layer_top(), LangString_WALLPAPER_ENTER_LOADING);
+    auto* notice = lv_label_create(lv_layer_top());
+    lv_obj_remove_style_all(notice);
+    lv_label_set_text(notice, LangString_WALLPAPER_ENTER_LOADING);
+    ScreenStyleToast(notice);
     lv_obj_update_layout(notice);
     lv_area_t clip;
     lv_obj_get_coords(notice, &clip);

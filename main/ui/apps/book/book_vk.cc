@@ -58,9 +58,7 @@ static bool CancelBookBatchForKey(const char* key) {
     const char* screen = VkKey_ActiveScreen();
     const auto& st = Book_State();
     if (std::strcmp(screen, kScreenBookshelf) == 0 && (st.shelf.shelf_multi || ShelfDeleteBusy())) {
-        if (st.shelf.reading_layout && std::strcmp(key, "vk_prev") == 0) {
-            return false;
-        }
+        // 返回键与「取消」一致：退出多选/中止删除；阅读主题此前把 vk_prev 留给翻页，导致无法退出管理。
         BookLvAsync([](void*) { OnShelfMultiCancel(nullptr); });
         return true;
     }

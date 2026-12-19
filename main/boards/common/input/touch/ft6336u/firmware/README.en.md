@@ -17,6 +17,12 @@ tasks, the updater exclusively uses I2C1 to update any version other than `0x04`
 Valid V04 applications are skipped. Invalid application information, including `0xFF`, triggers bootloader identification.
 Keep power connected throughout the update. Do not use this image for other panels.
 
+Touch, 4G and the camera share a reset line. Normal startup pulses it once before 4G initialization.
+With upgrades disabled, startup still resets the controller and checks its IDs.
+If the check, upgrade or interrupt setup fails, startup pulses the line once more before 4G initialization
+and retries only the probe and interrupt setup. If recovery fails, touch sampling stays disabled.
+Software resets during an upgrade do not affect the shared line.
+
 The updater checks image integrity, chip IDs, bootloader IDs, packet status,
 application XOR and the version after restart. The `touch_upgrade` log reports
 `updated and verified V04` on success or `already current; skipped` when no update

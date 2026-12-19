@@ -11,7 +11,7 @@ struct WifiSetupSession;
 using WifiSetupSessionPtr = std::shared_ptr<WifiSetupSession>;
 
 enum class WifiSetupOperation { Scan, Connect, SetDefault, Remove, Clear, ConnectTemporary };
-enum class WifiSetupStage { Queued, Initializing, Scanning, Connecting, Restart };
+enum class WifiSetupStage { Queued, Initializing, Scanning, Connecting };
 
 struct WifiSetupAccessPoint {
     std::string ssid;
@@ -23,7 +23,6 @@ struct WifiSetupResult {
     WifiSetupOperation operation = WifiSetupOperation::Scan;
     std::atomic<WifiSetupStage> stage{WifiSetupStage::Queued};
     std::atomic<bool> completed{false};
-    std::atomic<int64_t> reboot_at_us{0};
     bool ok = false;
     bool timeout = false;
     int8_t rssi = -127; // 临时连接成功时的信号强度，单位 dBm
@@ -41,7 +40,7 @@ WifiSetupSessionPtr WifiSetupOpen(bool transfer);
 
 /**
  * @brief 提交扫描、连接或配置修改；忙碌时未接纳，密码仅由工作上下文持有。
- * @note ConnectTemporary 不保存网络、不重启、不启动传输，允许在 4G 模式下测试 Wi-Fi。
+ * @note ConnectTemporary 不保存网络、不接管连接、不启动传输，允许在 4G 模式下测试 Wi-Fi。
  */
 WifiSetupRequest WifiSetupSubmit(const WifiSetupSessionPtr& session, WifiSetupOperation operation,
                                 const std::string& ssid = {}, const std::string& password = {});

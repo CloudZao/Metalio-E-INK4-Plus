@@ -72,13 +72,11 @@ public:
         }
         SdmmcStorage_Init();
         LoadPreferences();
-        InitializeNetwork(epd_board_adapter_ioexp_ok());
-        if (!TouchFirmware_UpgradeOnBoot()) {
-            ESP_LOGE(TAG, "touch upgrade failed; continuing with touch probe");
-        }
+        const bool touch_ready = TouchFirmware_PrepareOnBoot();
         const power_i2c_t power_bus = {I2C_NUM_1, shared_i2c_bus_lock, shared_i2c_bus_unlock,
                                        shared_i2c_bus_device_locked};
         BatteryGauge::GetInstance().Begin(&power_bus);
+        InitializeNetwork(epd_board_adapter_ioexp_ok());
         ChargerControl_Init(&power_bus, "charger", "current_ma");
         // 先恢复逻辑设置，首次物理输出等待音频 UART 初始化完成。
         auto& fl = Frontlight::GetInstance();
@@ -88,7 +86,9 @@ public:
 
         RtcService_Init();
         Accelerometer_Init(&power_bus, SubscribeAccelIrq);
-        touch_input_init();  // 先于 Display：INT+feed 就绪后再挂 LVGL 回调
+        if (touch_ready) {
+            touch_input_init();
+        }
         display_ = DisplaySetup_Create(HasCellularHardware());
 
         if (epd_board_adapter_ioexp_ok()) {
@@ -122,8 +122,8 @@ public:
             ESP_LOGI(TAG, "frontlight startup output released after audio UART initialization");
         });
         PanelVcomInit({EpdSetVcomMv, EpdGetVcomMv, UiNotifyPanelVcom, EnableSavedBlackDepth});
-        ESP_LOGI(TAG, "board ready display=%s sd=%s gauge=%s", display_ ? "ok" : "FAIL",
-                 SdmmcStorage_Ok() ? "ok" : "FAIL", BatteryGauge::GetInstance().IsReady() ? "ok" : "N/A");
+        ESP_LOGI(TAG, "board ready display=%s sd=%s", display_ ? "ok" : "FAIL",
+                 SdmmcStorage_Ok() ? "ok" : "FAIL");
     }
 
     void OnNetworkTimeSynced() override {

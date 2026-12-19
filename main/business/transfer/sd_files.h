@@ -53,6 +53,9 @@ SdFileStatus SdFileMakeDir(const char* parent, const char* name);
 SdFileStatus SdFileDelete(const char* path, bool recursive, uint32_t* deleted, const std::atomic<bool>* stop,
                           SdFileDeletePolicy policy = SdFileDeletePolicy::Default);
 
+/** @brief 按完整路径移动文件或目录并同步关联数据，不覆盖已有目标。 */
+SdFileStatus SdFileRelocate(const char* path, const char* destination);
+
 /** @brief 同一目录内改名，并带走书籍附带数据。 */
 SdFileStatus SdFileRename(const char* path, const char* name);
 

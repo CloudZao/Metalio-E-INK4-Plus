@@ -17,6 +17,7 @@
 #include "boards/common/board/nt26_board.h"
 #include "boards/common/board/wifi_board.h"
 #include "business/transfer/ap_transfer.h"
+#include "config.h"
 #include "infra/storage/settings.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/tasks/task_executor.h"
@@ -24,7 +25,8 @@
 static constexpr const char* TAG = "NetworkSettings";
 static std::mutex s_mutex;
 static std::weak_ptr<NetworkSettingsResult> s_request;
-static std::atomic<int> s_sim_slot{0};
+static constexpr int kDefaultSimSlot = BOARD_CELLULAR_HAS_EXTERNAL_SIM ? 0 : -1;
+static std::atomic<int> s_sim_slot{kDefaultSimSlot};
 static std::atomic<NetworkSwitchState> s_wifi_state{NetworkSwitchState::kIdle};
 static std::atomic<bool> s_modem_busy{false};
 static std::atomic<NetworkSwitchState> s_cell_state{NetworkSwitchState::kIdle};
@@ -113,8 +115,9 @@ bool NetworkSettingsResult::Pending() const {
 }
 
 static void QuerySim(NetworkSettingsResult& result) {
-    const int saved = Settings("network").GetInt("sim_slot", 0);
-    s_sim_slot.store(saved == 1 ? 1 : 0, std::memory_order_release);
+    const int saved = Settings("network").GetInt("sim_slot", kDefaultSimSlot);
+    const int initial = BOARD_CELLULAR_HAS_EXTERNAL_SIM && saved == 1 ? 1 : kDefaultSimSlot;
+    s_sim_slot.store(initial, std::memory_order_release);
     auto* board = SimBoard();
     if (!board || !board->IsModemReady() || !result.Pending()) {
         result.ok = true;
@@ -131,6 +134,11 @@ static void QuerySim(NetworkSettingsResult& result) {
         return;
     }
     s_sim_slot.store(slot, std::memory_order_release);
+    if (!BOARD_CELLULAR_HAS_EXTERNAL_SIM && slot != BOARD_CELLULAR_INTERNAL_SIM_SLOT) {
+        ESP_LOGW(TAG, "operation=query_sim slot=%d result=unsupported", slot);
+        std::snprintf(result.error, sizeof(result.error), "%s", LangString_SETTINGS_TEST_CELL_SLOT_FAIL);
+        return;
+    }
     result.ok = slot == saved || SaveSimSlot(slot);
     if (!result.ok) {
         ESP_LOGE(TAG, "operation=query_sim stage=save result=failed");
@@ -228,8 +236,9 @@ NetworkSettingsRequest NetworkSettingsQuerySim() {
 }
 
 NetworkSettingsRequest NetworkSettingsSwitchSim(int slot) {
-    return slot == 0 || slot == 1 ? SubmitNetworkSettings(NetworkSettingsOperation::SwitchSim, slot, NetworkType::CELLULAR)
-                                 : NetworkSettingsRequest{};
+    const bool supported = slot == BOARD_CELLULAR_INTERNAL_SIM_SLOT || (BOARD_CELLULAR_HAS_EXTERNAL_SIM && slot == 0);
+    return supported ? SubmitNetworkSettings(NetworkSettingsOperation::SwitchSim, slot, NetworkType::CELLULAR)
+                     : NetworkSettingsRequest{};
 }
 
 NetworkSettingsRequest NetworkSettingsSwitchType(NetworkType type) {

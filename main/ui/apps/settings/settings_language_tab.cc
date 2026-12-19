@@ -14,47 +14,30 @@ static constexpr SettingsLangOption kLangOptions[] = {
     {"zh-CN", &LangString_SETTINGS_LANG_ZH_CN},
     {"en-US", &LangString_SETTINGS_LANG_EN_US},
 };
-static constexpr int kLangOptionCount = sizeof(kLangOptions) / sizeof(kLangOptions[0]);
 
-struct SettingsLangUi {
-    lv_obj_t* rows[kLangOptionCount] = {};  // 语言选项行
-};
-
-static SettingsLangUi s_ui;
-
-static void RefreshLangOptions() {
-    for (int i = 0; i < kLangOptionCount; ++i) {
-        if (s_ui.rows[i] != nullptr) {
-            SettingsSetListRowCurrent(s_ui.rows[i],
-                                  std::strcmp(LangCode, kLangOptions[i].code) == 0);
+const char* SettingsLanguageName() {
+    for (const auto& option : kLangOptions) {
+        if (std::strcmp(LangCode, option.code) == 0) {
+            return *option.title;
         }
     }
+    return LangCode;
 }
 
-static void OnLangOptionClicked(lv_event_t* e) {
-    const char* code = static_cast<const char*>(lv_event_get_user_data(e));
-    if (code == nullptr || std::strcmp(LangCode, code) == 0) {
-        return;
+void SettingsCreateLanguageList(lv_obj_t* parent, lv_event_cb_t select) {
+    auto* group = SettingsCreateListGroup(parent);
+    for (const auto& option : kLangOptions) {
+        const bool current = std::strcmp(LangCode, option.code) == 0;
+        auto* row = SettingsCreateListRow(group, *option.title, "", current ? nullptr : select,
+                                          reinterpret_cast<intptr_t>(option.code), false);
+        SettingsSetListRowCurrent(row, current);
     }
-    // 内存先切；NVS 由 SetLanguage 异步落盘（勿在 LVGL 任务直接写 flash）
-    LangSetLanguage(code, true);
-    ScreenNavigateReplace(SettingsScreen::CreateCurrent);
 }
 
 void SettingsLanguageTab_Build(lv_obj_t* page) {
-    s_ui = {};
-
     auto* section = SettingsCreateSection(page, LangString_SETTINGS_LANG_TITLE);
-
-    auto* group = SettingsCreateListGroup(section);
-    for (int i = 0; i < kLangOptionCount; ++i) {
-        s_ui.rows[i] = SettingsCreateListRow(group, *kLangOptions[i].title, "", OnLangOptionClicked,
-                                               reinterpret_cast<intptr_t>(kLangOptions[i].code), false);
-    }
-
-    RefreshLangOptions();
-}
-
-void SettingsLanguageTab_Reset() {
-    s_ui = {};
+    SettingsCreateLanguageList(section, [](lv_event_t* event) {
+        LangSetLanguage(static_cast<const char*>(lv_event_get_user_data(event)), true);
+        ScreenNavigateReplace(SettingsScreen::CreateCurrent);
+    });
 }

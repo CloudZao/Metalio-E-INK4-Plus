@@ -21,7 +21,16 @@ static void StopCellStartTimer();
 static bool CellSessionLive() { return SettingsTest_IsLive(); }
 
 static SettingsTestRow* RowForSlot(int slot) {
-    return slot == kSettingsTestSimInternal ? &SettingsTest_Ui().sim_int : &SettingsTest_Ui().sim_ext;
+    if (slot == kSettingsTestSimInternal) {
+        return &SettingsTest_Ui().sim_int;
+    }
+    return BOARD_CELLULAR_HAS_EXTERNAL_SIM && slot == kSettingsTestSimExternal ? &SettingsTest_Ui().sim_ext : nullptr;
+}
+
+static void TestNextSimSlot(int slot) {
+    if (BOARD_CELLULAR_HAS_EXTERNAL_SIM && slot == kSettingsTestSimInternal) {
+        StartCellTest(kSettingsTestSimExternal);
+    }
 }
 
 static void PollCellResult() {
@@ -33,13 +42,11 @@ static void PollCellResult() {
     ui.cell_busy = false;
     ui.cell_state = SettingsTestCellState::Idle;
     auto* row = RowForSlot(result->slot);
-    SettingsTest_SetRowValue(*row, result->detail);
-    SettingsTest_SetRowStatus(*row, result->pass);
-    if (ui.cell_auto && result->slot == kSettingsTestSimInternal) {
-        StartCellTest(kSettingsTestSimExternal);
-    } else {
-        ui.cell_auto = false;
+    if (row != nullptr) {
+        SettingsTest_SetRowValue(*row, result->detail);
+        SettingsTest_SetRowStatus(*row, result->pass);
     }
+    TestNextSimSlot(result->slot);
 }
 
 static void StopCellRetryTimerInternal() {
@@ -74,11 +81,7 @@ static void ScheduleCellRetry(int slot) {
             SettingsTest_SetRowValue(*row, LangString_SETTINGS_TEST_CELL_NO_RESOURCE);
             SettingsTest_SetRowStatus(*row, false);
         }
-        if (SettingsTest_Ui().cell_auto && slot == kSettingsTestSimInternal) {
-            StartCellTest(kSettingsTestSimExternal);
-        } else {
-            SettingsTest_Ui().cell_auto = false;
-        }
+        TestNextSimSlot(slot);
         return;
     }
 
@@ -137,11 +140,12 @@ static void OnCellAutoStartPoll(lv_timer_t* t) {
     if (!SettingsTest_IsCellNetwork()) {
         SettingsTest_SetRowValue(SettingsTest_Ui().sim_int, LangString_SETTINGS_TEST_CELL_NEED_4G);
         SettingsTest_SetRowStatus(SettingsTest_Ui().sim_int, false);
+#if BOARD_CELLULAR_HAS_EXTERNAL_SIM
         SettingsTest_SetRowValue(SettingsTest_Ui().sim_ext, LangString_SETTINGS_TEST_CELL_NEED_4G);
         SettingsTest_SetRowStatus(SettingsTest_Ui().sim_ext, false);
+#endif
         return;
     }
-    SettingsTest_Ui().cell_auto = true;
     StartCellTest(kSettingsTestSimInternal);
 }
 
@@ -177,7 +181,6 @@ void SettingsTestCell_StopStartTimer() {
     CellDiagnosticCancel(s_request);
     s_request.reset();
     SettingsTest_Ui().cell_busy = false;
-    SettingsTest_Ui().cell_auto = false;
     SettingsTest_Ui().cell_state = SettingsTestCellState::Idle;
     StopCellStartTimer();
 }

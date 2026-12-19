@@ -10,6 +10,10 @@ extern const char cloudzao_app_store_url[];                        // 应用商�
 extern const char cloudzao_app_store_bug_reports_url[];            // 应用问题反馈地址，%s 为应用 ID
 extern const char cloudzao_host[];                                 // 业务 API 基址
 extern const char cloudzao_ota_url[];                              // OTA 检查地址
+extern const char cloudzao_profile_url[];
+extern const char cloudzao_profile_confirm_url[];
+extern const char cloudzao_profile_rebuild_url[];
+extern const char cloudzao_app_download_url[];
 extern const char yunxin_ota_url[];                                // 云信 OTA 检查地址
 extern const char yunxin_binding_url[];                            // 国际版云信扫码绑定完整地址
 extern const char yunxin_websocket_url[];                          // 云信 WebSocket 基址
@@ -17,6 +21,7 @@ extern const char yunxin_app_key[];                                // 云信应�
 extern const char yunxin_token[];                                  // 云信 WebSocket Token
 extern const char cloudzao_dictionaries_url[];                     // 词表清单接口
 extern const char cloudzao_book_tools_url[];                       // 书籍/字体转换工具页
+extern const char cloudzao_resource_host[];                        // 公共资源域名
 extern const char cloudzao_font_pack_download_url[];               // 扩展字库下载地址
 extern const char cloudzao_path_asr_transcribe[];                  // ASR 转写上传
 extern const char cloudzao_path_checklist_items_all[];             // 全部待办

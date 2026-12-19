@@ -2,10 +2,16 @@
 
 #include <lvgl.h>
 
-/** @brief 构建设置→关于页（系统信息列表与固件更新检测） */
-void SettingsAboutTab_Build(lv_obj_t* page);
+/** @brief 显示本机头像及昵称，仅用户信息页允许联网同步。 */
+void SettingsCreateDeviceProfile(lv_obj_t* parent, lv_obj_t* name, int size, bool sync);
 
-/** @brief 重置关于页 */
+/** @brief 离开设置时释放跨页面复用的用户资料。 */
+void SettingsClearDeviceProfile();
+
+/** @brief 构建设置→用户信息页（系统信息列表与固件更新检测） */
+void SettingsAboutTab_Build(lv_obj_t* page, lv_event_cb_t open_binding);
+
+/** @brief 重置用户信息页 */
 void SettingsAboutTab_Reset();
 
 /** @brief 构建设置→震动页选项 */
@@ -17,8 +23,11 @@ void SettingsHapticTab_Reset();
 /** @brief 构建设置→语言页（运行时中/英热切换） */
 void SettingsLanguageTab_Build(lv_obj_t* page);
 
-/** @brief 重置语言页 UI 指针 */
-void SettingsLanguageTab_Reset();
+/** @brief 创建语言列表，仅为未选中的选项绑定切换回调。 */
+void SettingsCreateLanguageList(lv_obj_t* parent, lv_event_cb_t select);
+
+/** @brief 获取当前语言的显示名称。 */
+const char* SettingsLanguageName();
 
 /** @brief 构建设置→日志页（开关 + 上传入口） */
 void SettingsLogTab_Build(lv_obj_t* page);

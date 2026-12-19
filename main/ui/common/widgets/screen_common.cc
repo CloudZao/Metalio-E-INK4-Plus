@@ -10,6 +10,8 @@
 #include "src/misc/lv_text_private.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_layout.h"
+#include "ui/common/widgets/screen_options.h"
+#include "ui/common/widgets/screen_text.h"
 #include "ui/common/widgets/reading_assets.h"
 #include "ui/common/runtime/modal.h"
 #include "assets/lang_cellular.h"
@@ -17,6 +19,7 @@
 #include "assets/lang_screen.h"
 #include "boards/common/board/board.h"
 #include "business/network/network_settings.h"
+#include "config.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/widgets/screen_common_priv.h"
 #include "ui/common/widgets/screen_frontlight.h"
@@ -144,7 +147,7 @@ static void ScreenStatusFitIcon(lv_event_t* event) {
         };
         width = scaled(glyph.box_w);
         offset_x = -scaled(glyph.ofs_x);
-        offset_y = (font->line_height - target_height - kStatusRuleH) / 2 - scaled(top);
+        offset_y = (font->line_height - target_height - kStatusRuleH) / 2 - scaled(top) + kStatusContentNudgeY;
         if (label == lv_event_get_user_data(event)) {
             // 右侧网络图标保留原点击区，减半图标留白和空静音标签两侧的间距。
             const int inset = std::max<int>(0, (kStatusIconSlotW - width) / 2);
@@ -371,7 +374,7 @@ EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr, bool left_clock) {
     }
     if (has_digit) {
         const int digit_top = ui_font->line_height - ui_font->base_line - digit.ofs_y - digit.box_h;
-        const int offset = (status_line_h - digit.box_h - kStatusRuleH) / 2 - digit_top;
+        const int offset = (status_line_h - digit.box_h - kStatusRuleH) / 2 - digit_top + kStatusContentNudgeY;
         for (auto* label : {out.battery_pct_label, out.notification_label, out.status_label}) {
             lv_obj_set_style_translate_y(label, offset, 0);
         }
@@ -415,17 +418,77 @@ EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr, bool left_clock) {
     return out;
 }
 
-lv_obj_t* ScreenCreateToast(lv_obj_t* parent, const char* text) {
-    auto* notice = lv_label_create(parent);
-    lv_obj_remove_style_all(notice);
-    lv_label_set_text(notice, text ? text : "");
-    lv_label_set_long_mode(notice, LV_LABEL_LONG_WRAP);
-    ScreenStyleToast(notice);
-    return notice;
+static constexpr lv_coord_t kToastClosePad = UiSx(4);
+static constexpr lv_coord_t kToastCloseReserve = UiSx(36);
+static constexpr lv_coord_t kToastDividerH = UiSy(16);
+static constexpr lv_coord_t kToastSideInset = 32;
+
+static lv_obj_t* ToastMessageLabel(lv_obj_t* toast) {
+    return toast ? lv_obj_get_child(toast, 0) : nullptr;
+}
+
+static void OnToastCloseClicked(lv_event_t* event) {
+    lv_event_stop_bubbling(event);
+    auto* close = static_cast<lv_obj_t*>(lv_event_get_target(event));
+    auto* toast = lv_obj_get_parent(close);
+    if (toast) {
+        lv_obj_delete(toast);
+    }
+}
+
+lv_obj_t* ScreenCreateToast(lv_obj_t* parent, const char* text, lv_event_cb_t on_close, void* user_data) {
+    auto* bar = lv_obj_create(parent);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    ScreenStyleToast(bar);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(bar, UiSx(8), 0);
+
+    auto* label = lv_label_create(bar);
+    lv_obj_remove_style_all(label);
+    lv_label_set_text(label, text ? text : "");
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_max_width(label, LV_HOR_RES - kToastSideInset - kToastCloseReserve - UiSx(16), 0);
+    lv_obj_clear_flag(label, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+
+    ScreenAddToastCloseButton(bar, on_close, user_data);
+    return bar;
+}
+
+void ScreenAddToastCloseButton(lv_obj_t* bar, lv_event_cb_t on_close, void* user_data) {
+    auto* divider = lv_obj_create(bar);
+    lv_obj_remove_style_all(divider);
+    lv_obj_set_size(divider, 1, kToastDividerH);
+    lv_obj_set_style_bg_color(divider, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(divider, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+
+    auto* close = lv_obj_create(bar);
+    lv_obj_remove_style_all(close);
+    lv_obj_set_size(close, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(close, kToastClosePad, 0);
+    lv_obj_add_flag(close, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(close, LV_OBJ_FLAG_SCROLLABLE);
+    HapticAttachClick(close);
+    lv_obj_add_event_cb(close, on_close ? on_close : OnToastCloseClicked, LV_EVENT_CLICKED, user_data);
+
+    auto* icon = lv_label_create(close);
+    lv_obj_remove_style_all(icon);
+    lv_label_set_text(icon, FONT_AWESOME_XMARK);
+    lv_obj_set_style_text_font(icon, &font_awesome_30_1, 0);
+    lv_obj_set_style_text_color(icon, UiColorBackground(), 0);
+    lv_obj_clear_flag(icon, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+}
+
+void ScreenSetToastText(lv_obj_t* toast, const char* text) {
+    if (auto* label = ToastMessageLabel(toast)) {
+        lv_label_set_text(label, text ? text : "");
+    }
 }
 
 void ScreenStyleToast(lv_obj_t* notice) {
-    lv_obj_set_style_max_width(notice, LV_HOR_RES - 32, 0);
+    lv_obj_set_style_max_width(notice, LV_HOR_RES - kToastSideInset, 0);
     lv_obj_set_style_text_font(notice, UiFont(), 0);
     lv_obj_set_style_text_color(notice, UiColorBackground(), 0);
     lv_obj_set_style_bg_color(notice, UiColorForeground(), 0);
@@ -438,6 +501,14 @@ void ScreenStyleToast(lv_obj_t* notice) {
 }
 
 void ScreenShowToast(const char* text) {
+    ScreenShowActionToast(text, nullptr, nullptr);
+}
+
+static void CloseActionToast(lv_event_t* event) {
+    lv_obj_delete(static_cast<lv_obj_t*>(lv_event_get_user_data(event)));
+}
+
+void ScreenShowActionToast(const char* text, const char* action, lv_event_cb_t clicked) {
     if (text == nullptr || text[0] == '\0') {
         return;
     }
@@ -447,11 +518,28 @@ void ScreenShowToast(const char* text) {
     }
     notice = ScreenCreateToast(lv_layer_top(), text);
     lv_obj_add_event_cb(notice, [](lv_event_t*) { notice = nullptr; }, LV_EVENT_DELETE, nullptr);
-    lv_obj_delete_delayed(notice, 3000);
+    if (action && clicked) {
+        auto* screen = lv_screen_active();
+        lv_obj_add_event_cb(screen, CloseActionToast, LV_EVENT_SCREEN_UNLOAD_START, notice);
+        lv_obj_add_event_cb(notice, [](lv_event_t* event) {
+            auto* screen = static_cast<lv_obj_t*>(lv_event_get_user_data(event));
+            if (lv_obj_is_valid(screen)) {
+                lv_obj_remove_event_cb_with_user_data(screen, CloseActionToast, lv_event_get_target(event));
+            }
+        }, LV_EVENT_DELETE, screen);
+        const int width = ScreenMeasureTextWidth(UiFont(), action) + UiSx(24);
+        auto* button = ScreenCreateOutlineButton(notice, action, width, UiSy(36), clicked,
+                                                 reinterpret_cast<intptr_t>(notice));
+        lv_obj_move_to_index(button, 1);
+        lv_obj_set_style_max_width(lv_obj_get_child(notice, 0),
+                                   LV_HOR_RES - kToastSideInset - kToastCloseReserve - UiSx(32) - width, 0);
+    }
+    lv_obj_delete_delayed(notice, action ? 10000 : 3000);
 }
 
 void ScreenShowSimToast(const char* format, int slot) {
-    const char* name = slot == 1 ? LangString_SETTINGS_NET_SIM_INT : LangString_SETTINGS_NET_SIM_EXT;
+    const char* name = slot == BOARD_CELLULAR_INTERNAL_SIM_SLOT ? LangString_SETTINGS_NET_SIM_INT
+                                                               : LangString_SETTINGS_NET_SIM_EXT;
     char text[80];
     std::snprintf(text, sizeof(text), format, name);
     ScreenShowToast(text);

@@ -16,7 +16,7 @@
 
 #define BOARD_CELLULAR_UART_BAUD 2000000 // 蜂窝 UART 目标波特率
 #define BOARD_CELLULAR_HAS_EXTERNAL_SIM 0 // 是否装配外置 SIM 卡座
-#define BOARD_CELLULAR_INTERNAL_SIM_SLOT 0 // 内置 SIM 使用的模组通道
+#define BOARD_CELLULAR_INTERNAL_SIM_SLOT 1 // 内置 SIM 使用的模组通道
 #define NT26_UART_PORT UART_NUM_1 // 蜂窝 UART，与蓝牙 UART2 分离
 #define NT26_RX_PIN GPIO_NUM_11    // NT26 UART RX
 #define NT26_TX_PIN GPIO_NUM_12    // NT26 UART TX
@@ -96,14 +96,17 @@
 #define BOARD_STANDBY_KEY_POLL_US 20000 // 音量键可唤醒时的浅睡采样周期，微秒
 #define BOARD_POWER_OFF_GPIO GPIO_NUM_15 // 开关机管理芯片脉冲输入
 
-// 公共电量及充电模块的编译默认值，Lite 不初始化对应设备。
-#define BOARD_BATTERY_USE_CHIP_SOC 0             // 默认使用电压换算
-#define BOARD_BATTERY_FULL_MV 4330              // 满电确认电压
-#define BOARD_BATTERY_FULL_EXIT_MV 4280         // 退出满电显示的电压，毫伏；须低于满电确认电压
+#define BOARD_CHARGE_STAT_GPIO GPIO_NUM_10 // CHG_STA/VBUS 电阻网络
+#define BOARD_CHARGE_DONE_GPIO GPIO_NUM_44 // DONE，低电平表示充满
+#define BOARD_CHARGE_USB_ABSENT_MAX_MV 400 // 无 USB 输入时检测电压上限，毫伏
+
+#define BOARD_BATTERY_USE_CHIP_SOC 0             // 状态栏使用蓝牙电压换算
+#define BOARD_BATTERY_FULL_MV 4330              // 通用线性换算上限，Lite 满电由 DONE 判定
 #define BOARD_BATTERY_STEP_PERCENT 1            // 电量显示步长
-#define BOARD_BATTERY_LINEAR 1                  // 线性电压换算
-#define BOARD_CHARGE_CURRENT_OPTIONS_MA {500, 1000, 1500}  // 产品允许的充电电流档位
-#define BOARD_CHARGE_CURRENT_DEFAULT_MA 1000               // 默认充电电流，毫安
+#define BOARD_BATTERY_LINEAR 0                  // 状态栏按放电曲线换算
+#define BOARD_BATTERY_DISCHARGE_MV {3300, 3481, 3565, 3624, 3663, 3702, 3757, 3828, 3919, 4021, 4211} // 与 Plus 同曲线，每10%取点，毫伏
+#define BOARD_CHARGE_CURRENT_OPTIONS_MA {600}  // Lite 硬件固定 600mA，电源页仅这一档
+#define BOARD_CHARGE_CURRENT_DEFAULT_MA 600   // 默认充电电流，毫安
 
 #define BOARD_HAS_FRONTLIGHT 0                  // 前光硬件能力
 #define BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT 10  // 前光各通道 PWM 占空比上限，百分比
@@ -143,7 +146,7 @@
 #define BOARD_READER_PARA_GAP_MAX 104                 // 段距上限，像素
 #define BOARD_READER_AA_DEFAULT 0                     // 默认阅读抗锯齿开关
 #define BOARD_READER_AA_STRENGTH_DEFAULT 1            // 默认抗锯齿强度：0低、1中、2高
-#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒；开关仅当前会话生效
+#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒
 #define BOARD_READER_AUTO_TURN_MIN_SECONDS 5          // 自动翻页间隔下限，秒
 #define BOARD_READER_AUTO_TURN_MAX_SECONDS 45         // 自动翻页间隔上限，秒
 #define BOARD_READER_PAGE_TURN_DEFAULT 0              // 默认翻页方式：0滑动、2推白；须符合板卡能力
@@ -161,10 +164,10 @@
 
 #if CONFIG_PRODUCT_GLOBAL
 #define BOARD_DEFAULT_LANGUAGE "en-US"  // 未保存语言偏好时的默认语言
-#define BOARD_CHAT_PROVIDER_DEFAULT 2   // 默认对话云服务：0百问、1小智、2网易
+#define BOARD_CHAT_PROVIDER_DEFAULT 2   // 默认对话云服务：0百问、2网易
 #else
 #define BOARD_DEFAULT_LANGUAGE "zh-CN"  // 未保存语言偏好时的默认语言
-#define BOARD_CHAT_PROVIDER_DEFAULT 0   // 默认对话云服务：0百问、1小智、2网易
+#define BOARD_CHAT_PROVIDER_DEFAULT 0   // 默认对话云服务：0百问、2网易
 #endif
 
 #define BOARD_USB_MANUFACTURER "Metalio"  // USB 设备制造商标识

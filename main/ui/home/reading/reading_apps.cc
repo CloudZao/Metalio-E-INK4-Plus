@@ -6,10 +6,11 @@
 #include "ui/common/widgets/screen_text.h"
 #include "ui/home/home_screen_ui.h"
 #include "ui/home/reading/reading_apps.h"
+#include "ui/home/reading/reading_nav.h"
 #include "ui/common/widgets/reading_assets.h"
 
 static constexpr int kAppColumns = 3;
-static constexpr int kAppRowHeight = ReadingY(190);
+static constexpr int kAppRows = kReadingAppsPerPage / kAppColumns;
 
 static const lv_image_dsc_t* ReadingAppIcon(UiAppId id) {
     switch (id) {
@@ -41,12 +42,17 @@ void HomeReadingBuildApps(lv_obj_t* screen, int status_height) {
     lv_obj_remove_style_all(Home_apps);
     lv_obj_clear_flag(Home_apps, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(Home_apps, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_pos(Home_apps, kScreenListSideInset, status_height + kScreenListContentTop);
-    lv_obj_set_size(Home_apps, kScreenListContentWidth, kAppRowHeight * (kReadingAppsPerPage / kAppColumns));
+    const int apps_top = status_height + kScreenListContentTop;
+    // 为分页点和底栏预留空间，与 Home_CreatePageIndicator 对齐
+    const int bottom_reserved = UiSy(8) + kReadingNavigationHeight + UiSy(30);
+    const int row_height = std::max<int>(ReadingY(150), (LV_VER_RES - apps_top - bottom_reserved) / kAppRows);
+    lv_obj_set_pos(Home_apps, kScreenListSideInset, apps_top);
+    lv_obj_set_size(Home_apps, kScreenListContentWidth, row_height * kAppRows);
     HomeReadingFillApps();
 }
 
 void HomeReadingFillApps() {
+    const int row_height = lv_obj_get_style_height(Home_apps, LV_PART_MAIN) / kAppRows;
     lv_obj_clean(Home_apps);
     const int first = Home_page * kReadingAppsPerPage;
     const int end = std::min(first + kReadingAppsPerPage, kTotalApps);
@@ -58,8 +64,8 @@ void HomeReadingFillApps() {
         lv_obj_remove_style_all(cell);
         lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
         const int x = (slot % kAppColumns) * (kScreenListContentWidth - width) / (kAppColumns - 1);
-        lv_obj_set_size(cell, width, kAppRowHeight);
-        lv_obj_set_pos(cell, x, slot / kAppColumns * kAppRowHeight);
+        lv_obj_set_size(cell, width, row_height);
+        lv_obj_set_pos(cell, x, slot / kAppColumns * row_height);
         lv_obj_set_user_data(cell, &app);
         lv_obj_add_event_cb(cell, Home_OnAppClicked, LV_EVENT_CLICKED, &app);
         HapticAttachClick(cell);

@@ -15,7 +15,7 @@
 #include <esp_log.h>
 #include "boards/common/storage/sd_access.h"
 #include "business/telephony/phone_contacts.h"
-#include "business/telephony/phone_storage.h"
+#include "infra/storage/json_file.h"
 #include "infra/storage/sd_paths.h"
 #include "sms_codec.h"
 #include "sms_store.h"
@@ -100,9 +100,9 @@ static std::string SmsDirectoryNumber(const char* name) {
 }
 
 static bool LoadThread(const std::string& number, std::vector<SmsMessage>& out) {
-    PhoneStorageJson root(nullptr, cJSON_Delete);
+    JsonFileRoot root(nullptr, cJSON_Delete);
     const std::string path = SmsThreadDirectory(number) + "/messages.json";
-    if (!PhoneStorageRead(kTag, path.c_str(), kMaxFileBytes, root)) {
+    if (!ReadJsonFile(kTag, path.c_str(), kMaxFileBytes, root)) {
         return false;
     }
     if (!root) {
@@ -197,7 +197,7 @@ static bool SaveThread(const std::string& number, const std::vector<SmsMessage>&
         ESP_LOGE(kTag, "operation=save stage=directory result=invalid_number");
         return false;
     }
-    PhoneStorageJson msg_root(cJSON_CreateObject(), cJSON_Delete);
+    JsonFileRoot msg_root(cJSON_CreateObject(), cJSON_Delete);
     cJSON* msg_arr = msg_root ? cJSON_AddArrayToObject(msg_root.get(), "messages") : nullptr;
     if (!msg_arr) {
         ESP_LOGE(kTag, "operation=save stage=messages result=no_memory");
@@ -238,7 +238,7 @@ static bool SaveThread(const std::string& number, const std::vector<SmsMessage>&
         return true;
     }
     const std::string directory = SmsThreadDirectory(number);
-    return PhoneStorageWrite(kTag, SD_PATH_SMS, (directory + "/messages.json").c_str(), msg_root.get(), directory.c_str());
+    return WriteJsonFile(kTag, SD_PATH_SMS, (directory + "/messages.json").c_str(), msg_root.get(), directory.c_str());
 }
 
 static void SmsStoreWorker() {

@@ -4,6 +4,10 @@
 #include "cloudzao_endpoints.h"
 
 inline const char* const kApiDefaultAppStoreUrl = cloudzao_app_store_url;
+inline const char* const kApiProfileUrl = cloudzao_profile_url;
+inline const char* const kApiProfileConfirmUrl = cloudzao_profile_confirm_url;
+inline const char* const kApiProfileRebuildUrl = cloudzao_profile_rebuild_url;
+inline const char* const kApiAppDownloadUrl = cloudzao_app_download_url;
 inline const char* const kApiHost = cloudzao_host;
 inline const char* const kApiDefaultOtaUrl = cloudzao_ota_url;
 inline const char* const kApiBookToolsUrl = cloudzao_book_tools_url;

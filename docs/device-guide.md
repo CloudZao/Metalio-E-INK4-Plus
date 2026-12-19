@@ -87,9 +87,17 @@ APP Push downloads the fetched list in order, showing six items per page with bo
 
 ## Settings and connectivity
 
-Settings group networking, Bluetooth, page turners, themes, fonts, frontlight, display, vibration, input, conversation, power, language, tests and device information; available items vary by board.
+Settings group networking, Bluetooth, page turners, themes, fonts, frontlight, display, vibration, input, conversation, power, language, setup guide, tests and user information; available items vary by board. The setup guide opens on normal startup until you finish it. Back returns to the previous step and cannot exit the first page. Select **Get started** on the final page to save your progress and open the home screen. The SD card syncs completion status between devices of the same board model and edition. Domestic and global editions store it separately. A factory reset brings the guide back on the next normal boot. It can also be reopened from Settings → Setup guide. When offline, select a network or skip setup for now. Once connected, select **Next**. You can skip linking and return later from **Settings → User information → Device linking**.
 
-Manually disabling Wi-Fi persists the choice and stops scanning, connections and wireless transfer. Business features do not force it back on. Configurations supporting 4G can change network mode with a restart; International variants are Wi-Fi only. See [Wi-Fi configuration](wifi-config.md) for SD configuration and startup synchronization.
+Tap the device name in Settings to open **User information**. Tap **Firmware version** to check for updates. Hardware details below include the chip, core count, memory capacities, MAC address and build time.
+
+For factory testing, hold both volume buttons for about half a second when the unfinished setup guide opens at startup. This opens the home screen for the current boot only. Setup remains incomplete and reappears at the next normal startup. The shortcut is unavailable when you open the guide from Settings.
+
+While awake, the device keeps the network active on **User information**, **Linking**, and the network and linking steps of the setup guide. If the connection drops, it tries to reconnect unless you turned the network off.
+
+Choose **Device linking** in **User information** to open the same **Linking** page as in the setup guide. Choose **Select network** in the guide or tap the **Device linking** row when it shows **No network** on the **Linking** page to open Wi-Fi or cellular settings for the current mode. Return to resume the same step. The app download QR code remains available offline. Once online, enter the code shown on a domestic device in the CloudZao app or mini program. On a global device using NetEase, scan the top QR code to download the global app, then use the app to scan the lower QR code to link the device. No numeric code is needed. Once linked, the app download QR code remains below **Linked**. The numeric code or device linking QR code disappears. In the setup guide, select **Next** to continue even if you plan to link the device later.
+
+After a successful connection, the device saves the Wi-Fi network without restarting. If you opened Wi-Fi from the setup guide or linking page, you return there automatically. In Settings, the Wi-Fi list marks the connected network. Manually disabling Wi-Fi persists the choice and stops scanning, connections and wireless transfer. Business features do not force it back on. Configurations supporting 4G can change network mode with a restart; International variants are Wi-Fi only. See [Wi-Fi configuration](wifi-config.md) for SD configuration and startup synchronization.
 
 External Bluetooth audio is independent from on-chip BLE page turners. See the [audio protocol](ble_chip-audio-protocol.en.md) for modes and compatibility and [BLE page turners](ble-pager.md) for pairing, learning and reconnection.
 

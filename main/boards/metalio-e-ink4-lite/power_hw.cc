@@ -4,6 +4,7 @@
 #include <mutex>
 #include <driver/gpio.h>
 #include <driver/uart.h>
+#include <esp_adc/adc_oneshot.h>
 #include <esp_check.h>
 #include <esp_lcd_touch_cst816s.h>
 #include <esp_log.h>
@@ -49,8 +50,57 @@ static bool s_wake_sent = false;
 static bool s_wake_retried = false;
 static std::atomic<int> s_pa_level{-1}; // 模式切换后原电平失效
 
+static adc_oneshot_unit_handle_t s_charge_adc = nullptr;
+static adc_channel_t s_charge_channel;
+
 static bool VolumeWakeEnabled() {
     return KeyBindingsNeedsWake(BindingKey::VolumeUp) || KeyBindingsNeedsWake(BindingKey::VolumeDown);
+}
+
+void LiteChargeInit() {
+    adc_unit_t unit;
+    ESP_RETURN_VOID_ON_ERROR(adc_oneshot_io_to_channel(BOARD_CHARGE_STAT_GPIO, &unit, &s_charge_channel), TAG,
+                             "charge ADC GPIO mapping");
+    gpio_config_t done = {
+        .pin_bit_mask = 1ULL << BOARD_CHARGE_DONE_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE, // DONE 开漏，低电平表示充满
+    };
+    ESP_RETURN_VOID_ON_ERROR(gpio_config(&done), TAG, "charge DONE gpio");
+
+    adc_oneshot_unit_init_cfg_t init = {.unit_id = unit, .clk_src = ADC_RTC_CLK_SRC_DEFAULT};
+    adc_oneshot_unit_handle_t adc = nullptr;
+    ESP_RETURN_VOID_ON_ERROR(adc_oneshot_new_unit(&init, &adc), TAG, "charge ADC unit");
+    adc_oneshot_chan_cfg_t channel = {.atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT};
+    const esp_err_t err = adc_oneshot_config_channel(adc, s_charge_channel, &channel);
+    if (err != ESP_OK) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(adc_oneshot_del_unit(adc));
+        ESP_LOGE(TAG, "operation=charge_status stage=adc_config code=0x%x", static_cast<unsigned>(err));
+        return;
+    }
+    s_charge_adc = adc;
+}
+
+LiteChargeState LiteChargeGetStatus() {
+    if (!s_charge_adc) {
+        return LiteChargeState::Unavailable;
+    }
+    if (gpio_get_level(BOARD_CHARGE_DONE_GPIO) == 0) {
+        return LiteChargeState::Full;
+    }
+    int raw = 0;
+    static bool read_failed = false;
+    const esp_err_t err = adc_oneshot_read(s_charge_adc, s_charge_channel, &raw);
+    if (err != ESP_OK && !read_failed) {
+        ESP_LOGW(TAG, "operation=charge_status stage=adc_read code=0x%x", static_cast<unsigned>(err));
+    }
+    read_failed = err != ESP_OK;
+    if (read_failed) {
+        return LiteChargeState::Unavailable;
+    }
+    // 按 12 位 ADC 和 3.3 V 满量程估算电阻网络电压。
+    const int mv = raw * 3300 / 4095;
+    return mv > BOARD_CHARGE_USB_ABSENT_MAX_MV ? LiteChargeState::Charging : LiteChargeState::Discharging;
 }
 
 void LitePowerOnUartData(const std::vector<uint8_t>& data) {

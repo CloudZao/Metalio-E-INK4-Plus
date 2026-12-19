@@ -24,6 +24,9 @@ lv_coord_t SettingsCreateNavigation(lv_obj_t* screen);
 /** @brief 为已有子标签的亮度按钮设置统一尺寸、边框、主题及字体样式。 */
 void SettingsStyleBrightnessButton(lv_obj_t* button);
 
+/** @brief 创建与内容左侧对齐的全宽换行文本。 */
+lv_obj_t* SettingsCreateText(lv_obj_t* parent, const char* text, const lv_font_t* font);
+
 /** @brief 创建设置分区标题。 */
 void SettingsCreateSectionTitle(lv_obj_t* page, const char* text);
 

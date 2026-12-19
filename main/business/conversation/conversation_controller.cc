@@ -18,6 +18,7 @@
 #include "boards/common/audio/audio_codec.h"
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "boards/common/board/board.h"
+#include "business/bluetooth/bluetooth_control.h"
 #include "business/conversation/chat_cloud.h"
 #include "business/conversation/activation_polling.h"
 #include "business/yunxin_binding/yunxin_binding.h"
@@ -489,6 +490,7 @@ void ConversationController::StopSessionOnTask() {
     // 覆盖音频释放到协议关闭之间的收尾阶段，待机任务不能在此期间进入浅睡。
     PowerNeedHold closing(PowerNeed::ForegroundNetwork);
 
+    BluetoothRequestVoicePath(AudioClient::Assistant, false);
     // Only the last audio consumer releases tasks and I2S DMA.
     AudioRuntime::GetInstance().Release(AudioClient::Assistant);
     TeardownProtocol();
@@ -498,19 +500,18 @@ void ConversationController::StopSessionOnTask() {
 }
 
 bool ConversationController::RejectUnactivatedListening() {
-    if (!ConversationPresentation::IsActive() || PowerLifecycleIsStandby() ||
-        (!activation_.NeedsBinding() && !ActivationPolling::GetInstance().HasCode() &&
-         !YunxinBinding::NeedsBinding())) {
+    if (!ConversationPresentation::IsActive() || PowerLifecycleIsStandby()) {
         return false;
     }
     if (YunxinBinding::NeedsBinding()) {
         return true;
     }
+    if (!activation_.NeedsBinding() && !ActivationPolling::GetInstance().HasCode()) {
+        return false;
+    }
     auto notify = [](void*) {
-        auto& app = ConversationController::GetInstance();
-        if (ConversationPresentation::IsActive() && !PowerLifecycleIsStandby() &&
-            (app.activation_.NeedsBinding() || ActivationPolling::GetInstance().HasCode())) {
-            ConversationPresentation::Notify(LangString_DEVICE_ACTIVATE_FIRST);
+        if (ConversationPresentation::IsActive() && !PowerLifecycleIsStandby()) {
+            ConversationPresentation::NotifyBinding();
         }
     };
     if (!ConversationPresentation::Dispatch(notify, true)) {
@@ -819,6 +820,8 @@ void ConversationController::SetDeviceState(DeviceState state) {
             if (system.IsVoiceActive() && AudioRuntime::GetInstance().IsRunning()) {
                 AudioRuntime::GetInstance().Service().EnableVoiceCapture(false);
             }
+            // 对话空闲：耳机回 A2DP，便于播提示音/听书。
+            BluetoothRequestVoicePath(AudioClient::Assistant, false);
             break;
         case kDeviceStateListening:
             if (system.IsVoiceActive() && AudioRuntime::GetInstance().IsRunning() && protocol_ &&
@@ -837,6 +840,14 @@ void ConversationController::SetDeviceState(DeviceState state) {
                         return;
                     }
                 }
+                // 开麦前切 SCO；失败仍尝试采集（可能本机麦/未连耳机）。
+                const bool held = ConversationPresentation::IsPttHeld();
+                BluetoothRequestVoicePath(AudioClient::Assistant, true);
+                if (held && !ConversationPresentation::IsPttHeld()) {
+                    BluetoothRequestVoicePath(AudioClient::Assistant, false);
+                    SetDeviceState(kDeviceStateIdle);
+                    return;
+                }
                 protocol_->SendStartListening(listening_mode_);
                 AudioRuntime::GetInstance().Service().EnableVoiceCapture(true);
             }
@@ -846,6 +857,8 @@ void ConversationController::SetDeviceState(DeviceState state) {
                 AudioRuntime::GetInstance().Service().EnableVoiceCapture(false);
                 AudioRuntime::GetInstance().Service().ResetDecoder();
             }
+            // 播助理语音：回 A2DP。
+            BluetoothRequestVoicePath(AudioClient::Assistant, false);
             break;
         default:
             break;

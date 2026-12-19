@@ -1,9 +1,15 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <strings.h>
+#include <vector>
 #include <esp_log.h>
 #include "assets/lang_bluetooth.h"
 #include "assets/lang_config.h"
+#include "assets/lang_screen.h"
 #include "business/bluetooth/bluetooth_control.h"
+#include "boards/common/storage/sd_access.h"
 #include "ui/apps/settings/bluetooth/bluetooth_screen.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/common/runtime/page_lifecycle.h"
@@ -36,14 +42,17 @@ struct BluetoothUiState {
     lv_obj_t* mode2_panel = nullptr;                // 模式 2 面板
     lv_obj_t* mode_features_section = nullptr;     // 模式专有功能分区。
     lv_obj_t* hid_entry = nullptr;                  // 模式 5 HID 测试入口
-    lv_obj_t* device_list = nullptr;                // 设备列表
+    lv_obj_t* my_section = nullptr;                 // 我的设备分区
+    lv_obj_t* nearby_section = nullptr;             // 附近设备分区
+    lv_obj_t* my_list = nullptr;                    // 我的设备列表分组
+    lv_obj_t* nearby_list = nullptr;                // 附近设备列表分组
+    lv_obj_t* detail_view = nullptr;                // 我的设备详情
 };
 
 static UiPageLifecycle s_page;
 static UiPageLifecycle s_hid_page;
 static BluetoothControlSnapshot s_control;
-static uint32_t s_devices_revision = 0;
-static uint32_t s_status_revision = 0;
+static unsigned s_mount_generation = 0;
 static BtMode s_shown_mode = BtMode::kNone;
 
 static BluetoothUiState& Bluetooth_State();
@@ -52,15 +61,16 @@ static void Bluetooth_show_status(const char* text);
 static void Bluetooth_show_mode2_panel(bool show);
 static void Bluetooth_refresh_mode_buttons();
 static void Bluetooth_restore_mode_ui();
-static void Bluetooth_clear_device_list_ui();
-static void Bluetooth_add_device_to_list(const char* address, const char* name);
+static void Bluetooth_rebuild_my_devices_ui();
+static void Bluetooth_rebuild_nearby_ui();
+static void Bluetooth_list_message(lv_obj_t* parent, const char* text);
 static void Bluetooth_reset_ui_state();
 static lv_obj_t* Bluetooth_make_action_button(lv_obj_t* parent, const char* label, lv_event_cb_t callback);
 static void Bluetooth_on_mode_btn_clicked(lv_event_t* event);
-static void Bluetooth_on_call_mode_clicked(lv_event_t* event);
-static void Bluetooth_on_music_mode_clicked(lv_event_t* event);
 static void Bluetooth_on_reset_bt_clicked(lv_event_t* event);
 static void PollBluetoothControl();
+static BtDevice s_detail;
+static lv_obj_t* audio_devices_title = nullptr;
 
 static constexpr int kBluetoothContentPad = UiSx(14);  // 蓝牙页面内边距
 
@@ -76,12 +86,17 @@ static lv_obj_t* hid_test_screen = nullptr;       // HID 全屏测试页。
 static lv_obj_t* hid_test_status = nullptr;       // HID 测试页独立状态栏。
 static bool hid_alt_held = false;                 // UI 线程记录尚未释放的 Alt。
 static lv_obj_t* audio_devices_page = nullptr;    // 全屏音频设备管理页。
-static lv_obj_t* audio_devices_status = nullptr;  // 管理页状态文案。
+
+static void Bluetooth_show_device_lists();
+static void Bluetooth_rebuild_device_detail();
+static bool Bluetooth_close_device_detail();
 
 static void CloseAudioDevices() {
     if (audio_devices_page == nullptr) {
         return;
     }
+    s_detail = {};
+    audio_devices_title = nullptr;
     auto* panel = Bluetooth_State().mode2_panel;
     if (panel != nullptr && Bluetooth_State().root != nullptr) {
         lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
@@ -89,6 +104,9 @@ static void CloseAudioDevices() {
         lv_obj_set_flex_grow(panel, 0);
         lv_obj_set_height(panel, UiSy(230));
     }
+    lv_obj_clean(Bluetooth_State().my_list);
+    lv_obj_clean(Bluetooth_State().nearby_list);
+    lv_obj_clean(Bluetooth_State().detail_view);
     lv_obj_delete(audio_devices_page);
 }
 
@@ -98,7 +116,6 @@ static void OpenAudioDevices() {
         BluetoothCommandsBusy()) {
         return;
     }
-    BluetoothScanDevices();
     auto* page = lv_obj_create(lv_screen_active());
     audio_devices_page = page;
     Bluetooth_strip_container(page);
@@ -110,26 +127,30 @@ static void OpenAudioDevices() {
     const int side = ScreenPageInset(kBluetoothContentPad);
     lv_obj_set_style_pad_hor(page, side, 0);
     lv_obj_set_style_pad_bottom(page, kBluetoothContentPad, 0);
-    lv_obj_set_style_pad_row(page, kScreenListGap, 0);
+    lv_obj_set_style_pad_row(page, kSettingsSectionGap, 0);
     lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_event_cb(
-        page, [](lv_event_t*) { audio_devices_page = audio_devices_status = nullptr; }, LV_EVENT_DELETE, nullptr);
+        page, [](lv_event_t*) {
+            audio_devices_page = nullptr;
+            audio_devices_title = nullptr;
+        }, LV_EVENT_DELETE, nullptr);
     auto* header = ScreenCreatePageHeader(page, 0);
-    auto* back = ScreenCreateBackButton(header, [](lv_event_t*) { CloseAudioDevices(); });
+    auto* back = ScreenCreateBackButton(header, [](lv_event_t*) {
+        if (!Bluetooth_close_device_detail()) {
+            CloseAudioDevices();
+        }
+    });
     lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
-    ScreenCreatePageTitle(header, LangString_BT_AUDIO_DEVICES, side + kScreenBackButtonWidth);
+    audio_devices_title = ScreenCreatePageTitle(header, LangString_BT_AUDIO_DEVICES, side + kScreenBackButtonWidth);
     lv_obj_set_parent(panel, page);
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_height(panel, 0);
     lv_obj_set_flex_grow(panel, 1);
-    audio_devices_status = lv_label_create(page);
-    lv_obj_set_size(audio_devices_status, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(audio_devices_status, UiSy(80), 0);
-    lv_label_set_long_mode(audio_devices_status, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(audio_devices_status, LangString_BT_MODE2_SET);
-    lv_obj_set_style_text_font(audio_devices_status, UiFont(), 0);
-    lv_obj_set_style_text_color(audio_devices_status, UiColorForeground(), 0);
-    lv_obj_clear_flag(audio_devices_status, LV_OBJ_FLAG_CLICKABLE);
+    s_detail = {};
+    Bluetooth_show_device_lists();
+    s_mount_generation = SdAccessMountGeneration();
+    BluetoothLoadDevices();
+    BluetoothScanDevices();
 }
 
 static bool ReleaseHidAlt() {
@@ -180,14 +201,11 @@ static void Bluetooth_strip_container(lv_obj_t* obj) {
 }
 
 static void Bluetooth_show_status(const char* text) {
-    if (audio_devices_status != nullptr) {
-        lv_label_set_text(audio_devices_status, text);
-        return;
-    }
     if (hid_test_status != nullptr && lv_screen_active() == hid_test_screen) {
         lv_label_set_text(hid_test_status, text);
         return;
     }
+    // 设备管理页与其它蓝牙提示统一用顶部 Toast 弹层。
     ScreenShowToast(text);
 }
 
@@ -249,63 +267,155 @@ static void Bluetooth_show_mode2_panel(bool show) {
     }
 }
 
-static void Bluetooth_clear_device_list_ui() {
-    if (Bluetooth_State().device_list == nullptr) {
-        return;
-    }
-    lv_obj_clean(Bluetooth_State().device_list);
+static void Bluetooth_list_message(lv_obj_t* parent, const char* text) {
+    auto* box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_width(box, LV_PCT(100));
+    lv_obj_set_height(box, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(box, UiSy(64), 0);
+    lv_obj_set_style_pad_ver(box, UiSy(12), 0);
+    lv_obj_clear_flag(box, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+    auto* label = lv_label_create(box);
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(label, UiFont(), 0);
+    lv_label_set_text(label, text ? text : "");
 }
 
-static void Bluetooth_add_device_to_list(const char* address, const char* name) {
-    if (Bluetooth_State().device_list == nullptr) {
+static const char* Bluetooth_saved_status_text(const char* address) {
+    const bool is_active = strcasecmp(address, s_control.last_address) == 0;
+    if (is_active && s_control.connection == ConnState::kConnected) {
+        return LangString_QUICK_CONNECTED;
+    }
+    if (is_active && s_control.connection == ConnState::kConnecting) {
+        return LangString_BT_CONNECTING;
+    }
+    return LangString_SETTINGS_NOT_CONNECTED;
+}
+
+static void Bluetooth_show_device_lists() {
+    auto& ui = Bluetooth_State();
+    if (ui.my_section) {
+        lv_obj_clear_flag(ui.my_section, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ui.nearby_section) {
+        lv_obj_clear_flag(ui.nearby_section, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ui.detail_view) {
+        lv_obj_add_flag(ui.detail_view, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (audio_devices_title) {
+        lv_label_set_text(audio_devices_title, LangString_BT_AUDIO_DEVICES);
+    }
+}
+
+static bool Bluetooth_close_device_detail() {
+    if (!s_detail.address[0]) {
+        return false;
+    }
+    s_detail = {};
+    Bluetooth_show_device_lists();
+    Bluetooth_rebuild_my_devices_ui();
+    Bluetooth_rebuild_nearby_ui();
+    return true;
+}
+
+static void Bluetooth_rebuild_device_detail() {
+    auto* detail = Bluetooth_State().detail_view;
+    if (detail == nullptr || !s_detail.address[0]) {
         return;
     }
+    lv_obj_clean(detail);
+    auto* info = SettingsCreateListGroup(detail);
+    SettingsCreateListRow(info, LangString_BT_NAME_TITLE, s_detail.name[0] ? s_detail.name : s_detail.address);
+    SettingsCreateListRow(info, LangString_SETTINGS_WIFI_STATUS, Bluetooth_saved_status_text(s_detail.address));
+    auto* actions = SettingsCreateOptionGrid(detail, 2, 1);
+    ScreenCreateSelectableOption(actions, LangString_SETTINGS_PAGER_CONNECT, [](lv_event_t*) {
+        BluetoothConnectDevice(s_detail);
+    }, 0);
+    ScreenCreateSelectableOption(actions, LangString_SETTINGS_PAGER_FORGET, [](lv_event_t* event) {
+        auto* screen = lv_obj_get_screen(lv_event_get_target_obj(event));
+        ScreenConfirmDelete(screen, [device = s_detail, card = s_mount_generation] {
+            if (card == SdAccessMountGeneration()) {
+                BluetoothForgetDevice(device);
+            } else {
+                Bluetooth_show_status(LangString_BT_DEVICES_SAVE_FAILED);
+            }
+        }, LangString_BT_FORGET_CONFIRM);
+    }, 0);
+}
 
-    lv_obj_t* item = lv_obj_create(Bluetooth_State().device_list);
-    lv_obj_remove_style_all(item);
-    lv_obj_set_width(item, lv_pct(100));
-    lv_obj_set_height(item, kScreenOptionH);
-    lv_obj_set_style_pad_hor(item, kScreenOptionPad, 0);
-    lv_obj_clear_flag(item, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(item);
-
-    char* addr_copy = static_cast<char*>(lv_malloc(kAddrHexLen + 1));
-    if (addr_copy != nullptr) {
-        memcpy(addr_copy, address, kAddrHexLen + 1);
-        lv_obj_add_event_cb(
-            item,
-            [](lv_event_t* e) {
-                const char* addr = static_cast<const char*>(lv_event_get_user_data(e));
-                if (addr == nullptr) {
-                    return;
-                }
-                BluetoothConnectDevice(addr);
-            },
-            LV_EVENT_CLICKED, addr_copy);
-        lv_obj_add_event_cb(
-            item,
-            [](lv_event_t* e) {
-                char* addr = static_cast<char*>(lv_event_get_user_data(e));
-                lv_free(addr);
-            },
-            LV_EVENT_DELETE, addr_copy);
+static void Bluetooth_open_device_detail(lv_event_t* event) {
+    const auto index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+    if (index >= s_control.saved.size()) {
+        return;
     }
-
-    lv_obj_t* lbl = lv_label_create(item);
-    char display[96];
-    if (name[0] != '\0') {
-        snprintf(display, sizeof(display), "%s\n%s", name, address);
-    } else {
-        snprintf(display, sizeof(display), "%s", address);
+    s_detail = s_control.saved[index];
+    auto& ui = Bluetooth_State();
+    if (ui.my_section) {
+        lv_obj_add_flag(ui.my_section, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_label_set_text(lbl, display);
-    lv_obj_set_style_text_font(lbl, UiFont(), 0);
-    lv_obj_set_style_text_color(lbl, UiColorForeground(), 0);
-    lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 8, 0);
-    lv_obj_clear_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
-    ScreenStyleSelectable(item, lbl, false);
+    if (ui.nearby_section) {
+        lv_obj_add_flag(ui.nearby_section, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ui.detail_view) {
+        lv_obj_clear_flag(ui.detail_view, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (audio_devices_title) {
+        lv_label_set_text(audio_devices_title, s_detail.name[0] ? s_detail.name : s_detail.address);
+    }
+    Bluetooth_rebuild_device_detail();
+}
 
+static void Bluetooth_on_nearby_device_clicked(lv_event_t* event) {
+    const auto index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+    if (index < s_control.devices.size()) {
+        BluetoothConnectDevice(s_control.devices[index]);
+    }
+}
+
+static void Bluetooth_rebuild_my_devices_ui() {
+    auto* list = Bluetooth_State().my_list;
+    if (list == nullptr) {
+        return;
+    }
+    lv_obj_clean(list);
+    const auto& saved = s_control.saved;
+    if (saved.empty()) {
+        Bluetooth_list_message(list, LangString_BT_MY_DEVICES_EMPTY);
+        return;
+    }
+    for (size_t i = 0; i < saved.size(); ++i) {
+        const auto& device = saved[i];
+        SettingsCreateListRow(list, device.name[0] ? device.name : device.address,
+                              Bluetooth_saved_status_text(device.address), Bluetooth_open_device_detail, i);
+    }
+}
+
+static void Bluetooth_rebuild_nearby_ui() {
+    auto* list = Bluetooth_State().nearby_list;
+    if (list == nullptr) {
+        return;
+    }
+    lv_obj_clean(list);
+    const auto& saved = s_control.saved;
+    bool any = false;
+    for (size_t i = 0; i < s_control.devices.size(); ++i) {
+        const auto& device = s_control.devices[i];
+        const bool known = std::any_of(saved.begin(), saved.end(), [&](const BtDevice& item) {
+            return strcasecmp(item.address, device.address) == 0;
+        });
+        if (known) {
+            continue;
+        }
+        any = true;
+        SettingsCreateListRow(list, device.name[0] ? device.name : device.address, "",
+                              Bluetooth_on_nearby_device_clicked, i);
+    }
+    if (!any) {
+        Bluetooth_list_message(list, s_control.scanning ? LangString_BT_NEARBY_SCANNING_HINT : LangString_BT_NEARBY_SCAN_HINT);
+    }
 }
 
 static void Bluetooth_on_mode_btn_clicked(lv_event_t* e) {
@@ -328,14 +438,6 @@ static void Bluetooth_on_reset_bt_clicked(lv_event_t*) {
     if (!BluetoothResetModule([sequence] { return EpdWait(sequence, 5000); })) {
         Bluetooth_show_status(LangString_BT_PWR_RESET_FAILED);
     }
-}
-
-static void Bluetooth_on_call_mode_clicked(lv_event_t*) {
-    BluetoothSetCallMode(true);
-}
-
-static void Bluetooth_on_music_mode_clicked(lv_event_t*) {
-    BluetoothSetCallMode(false);
 }
 
 static lv_obj_t* CreateHidTestScreen() {
@@ -455,7 +557,7 @@ static lv_obj_t* CreateHidTestScreen() {
                 // 返回设置页时，新页已接管 UART，不能由旧测试页注销。
                 if (root == nullptr || lv_obj_get_screen(root) != lv_screen_active()) {
                     Bluetooth_screen_active = false;
-                    Bluetooth_release_page_audio_power();
+                    BluetoothLeaveControlPage();
                 }
             } else if (code == LV_EVENT_DELETE) {
                 if (lv_event_get_target_obj(e) == hid_test_screen) {
@@ -487,11 +589,8 @@ static void BuildBluetoothHelp(lv_obj_t* content) {
 }
 
 void BluetoothScreen::BuildInto(lv_obj_t* parent) {
-    s_control.revision = 0;
     BluetoothReadControl(s_control);
-    s_status_revision = s_control.status_revision;
     s_control.revision = 0;
-    s_devices_revision = 0;
     s_shown_mode = BtMode::kNone;
     s_page.Bind(parent, {PollBluetoothControl, [](UiPagePowerEvent event) {
         if (event == UiPagePowerEvent::PauseViews) {
@@ -552,49 +651,27 @@ void BluetoothScreen::BuildInto(lv_obj_t* parent) {
     Bluetooth_strip_container(panel);
     lv_obj_set_width(panel, lv_pct(100));
     lv_obj_set_height(panel, UiSy(230));
-    lv_obj_set_style_border_width(panel, kScreenBorderW, 0);
-    lv_obj_set_style_border_color(panel, UiColorForeground(), 0);
-    lv_obj_set_style_radius(panel, kScreenOptionRadius, 0);
-    lv_obj_set_style_pad_all(panel, UiSx(8), 0);
+    lv_obj_set_style_pad_all(panel, 0, 0);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(panel, kSettingsSectionGap, 0);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(panel, LV_DIR_VER);
 
-    lv_obj_t* list = lv_obj_create(panel);
-    Bluetooth_State().device_list = list;
-    Bluetooth_strip_container(list);
-    lv_obj_set_size(list, lv_pct(100), UiSy(140));
-    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 0);
-    lv_obj_set_style_border_width(list, kScreenBorderW, 0);
-    lv_obj_set_style_border_color(list, UiColorForeground(), 0);
-    lv_obj_set_style_radius(list, kScreenOptionRadius, 0);
-    lv_obj_set_style_pad_all(list, UiSx(6), 0);
-    lv_obj_set_style_pad_row(list, UiSy(6), 0);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_add_event_cb(
-        panel,
-        [](lv_event_t* e) {
-            auto* panel = lv_event_get_target_obj(e);
-            auto* list = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
-            const auto available = lv_obj_get_content_height(panel) - kScreenOptionH - UiSy(16);
-            lv_obj_set_height(list, available > 0 ? available : 1);
-        },
-        LV_EVENT_SIZE_CHANGED, list);
+    Bluetooth_State().my_section = SettingsCreateSection(panel, LangString_BT_MY_DEVICES);
+    Bluetooth_State().my_list = SettingsCreateListGroup(Bluetooth_State().my_section);
 
-    lv_obj_t* btn_row = lv_obj_create(panel);
-    Bluetooth_strip_container(btn_row);
-    lv_obj_set_width(btn_row, lv_pct(100));
-    lv_obj_set_height(btn_row, kScreenOptionH);
-    lv_obj_align(btn_row, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_flex_flow(btn_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(btn_row, kScreenOptionGap, 0);
+    Bluetooth_State().nearby_section = SettingsCreateSection(panel, LangString_BT_NEARBY_DEVICES);
+    Bluetooth_State().nearby_list = SettingsCreateListGroup(Bluetooth_State().nearby_section);
 
-    lv_obj_t* music = Bluetooth_make_action_button(btn_row, LangString_BT_MUSIC_BTN, Bluetooth_on_music_mode_clicked);
-    lv_obj_set_flex_grow(music, 1);
-
-    lv_obj_t* call = Bluetooth_make_action_button(btn_row, LangString_BT_CALL_BTN, Bluetooth_on_call_mode_clicked);
-    lv_obj_set_flex_grow(call, 1);
+    auto* detail = lv_obj_create(panel);
+    Bluetooth_State().detail_view = detail;
+    Bluetooth_strip_container(detail);
+    lv_obj_set_width(detail, lv_pct(100));
+    lv_obj_set_height(detail, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(detail, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(detail, kSettingsSectionGap, 0);
+    lv_obj_add_flag(detail, LV_OBJ_FLAG_HIDDEN);
 
     Bluetooth_restore_mode_ui();
 }
@@ -625,12 +702,14 @@ void BluetoothScreen::OnDeactivated() {
     if (hid_test_screen != nullptr && lv_screen_active() == hid_test_screen) {
         return;
     }
-    Bluetooth_release_page_audio_power();
+    BluetoothLeaveControlPage();
     Bluetooth_screen_active = false;
 }
 
 bool BluetoothScreen::DismissOverlay() {
-
+    if (Bluetooth_close_device_detail()) {
+        return true;
+    }
     if (audio_devices_page != nullptr) {
         CloseAudioDevices();
         return true;
@@ -667,28 +746,51 @@ static void Bluetooth_restore_mode_ui() {
 }
 
 static void PollBluetoothControl() {
+    if (audio_devices_page && s_mount_generation != SdAccessMountGeneration()) {
+        s_mount_generation = SdAccessMountGeneration();
+        s_detail = {};
+        Bluetooth_show_device_lists();
+        BluetoothLoadDevices();
+    }
+    const auto saved = s_control.saved_revision;
+    const auto nearby = s_control.devices_revision;
+    const auto status = s_control.status_revision;
+    const auto connection = s_control.connection;
+    char previous[kAddrHexLen + 1];
+    std::memcpy(previous, s_control.last_address, sizeof(previous));
     if (!BluetoothReadControl(s_control)) {
         return;
     }
-    const auto mode = BluetoothCurrentMode();
-    if (s_shown_mode != mode) {
-        s_shown_mode = mode;
+    if (s_shown_mode != BluetoothCurrentMode()) {
+        s_shown_mode = BluetoothCurrentMode();
         Bluetooth_restore_mode_ui();
     }
-    if (s_control.name[0] && Bluetooth_State().name_label) {
+    if (s_control.name[0] && Bluetooth_State().name_label &&
+        std::strcmp(lv_label_get_text(Bluetooth_State().name_label), s_control.name) != 0) {
         lv_label_set_text(Bluetooth_State().name_label, s_control.name);
     }
-    if (Bluetooth_State().device_list && s_devices_revision != s_control.devices_revision) {
-        s_devices_revision = s_control.devices_revision;
-        Bluetooth_clear_device_list_ui();
-        for (const auto& device : s_control.devices) {
-            Bluetooth_add_device_to_list(device.address, device.name);
-        }
+    if (status != s_control.status_revision && s_control.status[0]) {
+        Bluetooth_show_status(s_control.status);
     }
-    if (s_status_revision != s_control.status_revision) {
-        s_status_revision = s_control.status_revision;
-        if (s_control.status[0]) {
-            Bluetooth_show_status(s_control.status);
+    if (!audio_devices_page) {
+        return;
+    }
+    const bool saved_changed = saved != s_control.saved_revision;
+    const bool link_changed = connection != s_control.connection || std::strcmp(previous, s_control.last_address) != 0;
+    if (s_detail.address[0]) {
+        if (saved_changed && std::none_of(s_control.saved.begin(), s_control.saved.end(), [](const auto& device) {
+                return strcasecmp(device.address, s_detail.address) == 0;
+            })) {
+            Bluetooth_close_device_detail();
+        } else if (link_changed) {
+            Bluetooth_rebuild_device_detail();
         }
+        return;
+    }
+    if (saved_changed || link_changed) {
+        Bluetooth_rebuild_my_devices_ui();
+    }
+    if (saved_changed || nearby != s_control.devices_revision) {
+        Bluetooth_rebuild_nearby_ui();
     }
 }

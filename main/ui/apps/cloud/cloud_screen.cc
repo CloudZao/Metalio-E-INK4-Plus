@@ -54,7 +54,6 @@ static constexpr const char* kScreenId = "cloud";
 
 // 源值对齐 397 cloud_screen；经 UiSx/UiSy 同比例到 470
 static constexpr lv_coord_t kPad = UiSx(12);
-static constexpr lv_coord_t kFooterH = UiSy(36);
 static constexpr lv_coord_t kCloudRowH = UiSy(80);
 static constexpr int kCloudPageSize = 6;
 static constexpr lv_coord_t kCloudRowGap = UiSy(4);
@@ -67,14 +66,12 @@ static constexpr lv_coord_t kRowPad = UiSx(10);
 static constexpr lv_coord_t kRowBorderW = UiSx(2);
 static constexpr lv_coord_t kRowRadius = UiSx(8);
 static constexpr int64_t kSyncThrottleUs = 3000000;  // 手动刷新最短间隔 3s
-static constexpr lv_coord_t kSyncBtnH = UiSy(44);
 static constexpr lv_coord_t kSyncDividerW = 2;               // 底栏顶部分割线
-static constexpr lv_coord_t kSyncUnderlineH = 2;             // 「刷新」下划线
-static constexpr lv_coord_t kSyncUnderlinePadHor = UiSx(5);  // 下划线两端各外延；共比字宽加长 10px
 static constexpr lv_coord_t kSyncUnderlinePadBottom = UiSy(2);
-static constexpr lv_coord_t kListFrameBorderW = UiSx(2);  // 列表+刷新细外框（不含页码）
+static constexpr lv_coord_t kListFrameBorderW = UiSx(2);  // 列表+页码+刷新细外框
 static constexpr lv_coord_t kListFrameRadius = UiSx(10);
 static constexpr lv_coord_t kListFramePad = UiSx(10);
+static constexpr lv_coord_t kListFramePadBottom = UiSy(4);  // 底栏整体下移，略贴外框
 static constexpr lv_coord_t kTabH = UiSy(48);
 static constexpr lv_coord_t kTabBorderW = UiSx(3);
 static constexpr lv_coord_t kTabInset = UiSx(3);
@@ -85,9 +82,6 @@ static constexpr int kTabCount = 4;
 static constexpr int kFilterTabCount = 4;  // APP 推送框内：全部 / 壁纸 / 书籍 / 字体
 static constexpr lv_coord_t kFilterH = UiSy(40);
 static constexpr lv_coord_t kPanelGap = UiSy(12);
-static constexpr lv_coord_t kPageLblMargin = UiSx(16);
-static constexpr lv_coord_t kPageLblBottom = UiSy(4);
-static constexpr lv_coord_t kFooterOutsideH = kFooterH;
 static constexpr lv_coord_t kDownloadGap = UiSx(10);
 static constexpr lv_coord_t kDialogCardMargin = UiSx(80);
 static constexpr lv_coord_t kDialogCardPad = UiSx(18);
@@ -115,8 +109,8 @@ struct CloudPageState {
     struct Chrome {
         lv_obj_t* screen = nullptr;
         lv_obj_t* list_body = nullptr;
-        lv_obj_t* footer = nullptr;  // 框内刷新底栏
-        lv_obj_t* page_lbl = nullptr;          // 贴底，对齐壁纸页码
+        lv_obj_t* footer = nullptr;  // 框内：页码 + 下划线刷新
+        lv_obj_t* page_lbl = nullptr;          // 框内页码，刷新上方
         lv_obj_t* radio_status_lbl = nullptr;  // 贴底：AP打开中 / WiFi连接中 / 失败原因
         lv_obj_t* tab_btns[kTabCount] = {};
         lv_obj_t* tab_lbls[kTabCount] = {};
@@ -949,16 +943,11 @@ static void ApplyCloudDownloadResult(const CloudResourceRequest& result) try {
     RenderListPage();
 }
 
-static int CloudSyncRowHeight() {
-    return std::max<int>(
-        kSyncBtnH, ScreenTextHeight(UiFont()) + kSyncUnderlinePadBottom + kSyncUnderlineH + kSyncDividerW + UiSy(8));
-}
-
 static bool ShowBindingPanel();
 
 static void ScheduleUserCloudSync() {
     auto& st = s_cloud;
-    if (ShowBindingPanel()) {
+    if (ShowBindingPanel() || BindingPromptIfNeeded()) {
         return;
     }
     if (Board::GetInstance().IsWifiConfigMode()) {
@@ -1021,37 +1010,6 @@ static bool ShowBindingPanel() {
     return true;
 }
 
-static void FitApPanel() {
-    auto& chrome = s_cloud.chrome;
-    lv_obj_update_layout(chrome.ap_panel);
-    const int height = lv_obj_get_content_height(chrome.ap_panel);
-    const int width = lv_obj_get_content_width(chrome.ap_panel);
-    int fixed = 0;
-    for (auto* qr : {chrome.ap_qr_wifi, chrome.ap_qr_url}) {
-        auto* frame = lv_obj_get_parent(qr);
-        auto* step = lv_obj_get_parent(frame);
-        int visible = 0;
-        fixed += lv_obj_get_style_pad_top(step, LV_PART_MAIN) + lv_obj_get_style_pad_bottom(step, LV_PART_MAIN) +
-                 lv_obj_get_style_border_width(step, LV_PART_MAIN);
-        for (uint32_t i = 0; i < lv_obj_get_child_count(step); ++i) {
-            auto* child = lv_obj_get_child(step, i);
-            if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) {
-                continue;
-            }
-            ++visible;
-            if (child != frame) {
-                fixed += lv_obj_get_height(child);
-            }
-        }
-        fixed += std::max(0, visible - 1) * lv_obj_get_style_pad_row(step, LV_PART_MAIN);
-    }
-    // 短屏按文字实测高度分配二维码空间；极端长文本保留纵向滚动。
-    const int side =
-        std::max(112, std::min<int>({240, width - 2 * kUiQrFrameInset, (height - fixed) / 2 - 2 * kUiQrFrameInset}));
-    UiResizeQrCode(chrome.ap_qr_wifi, side);
-    UiResizeQrCode(chrome.ap_qr_url, side);
-}
-
 static void PaintApPanel(const ApTransferInfo& info) {
     auto& st = s_cloud;
     if (st.chrome.ap_ssid_lbl != nullptr) {
@@ -1065,11 +1023,11 @@ static void PaintApPanel(const ApTransferInfo& info) {
     if (st.chrome.ap_status_lbl != nullptr) {
         ShowObj(st.chrome.ap_status_lbl, false);
     }
-    FitApPanel();
+    UiFitQrSteps(st.chrome.ap_panel, st.chrome.ap_qr_wifi, st.chrome.ap_qr_url);
     char wifi_qr[64];
     std::snprintf(wifi_qr, sizeof(wifi_qr), "WIFI:T:nopass;S:%s;;", info.ssid);
-    ApQrPaint(st.chrome.ap_qr_wifi, wifi_qr);
-    ApQrPaint(st.chrome.ap_qr_url, info.url);
+    UiPaintQrCode(st.chrome.ap_qr_wifi, wifi_qr);
+    UiPaintQrCode(st.chrome.ap_qr_url, info.url);
 }
 
 static void LeaveUsbMode() {
@@ -1315,8 +1273,8 @@ static void OnSyncClicked(lv_event_t* e) {
 
 static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     auto& st = s_cloud;
-    // 为贴底页码留出 kFooterOutsideH，列表区可多挤一行
-    const lv_coord_t body_h = LV_VER_RES - status_height - kFooterOutsideH;
+    // 页码已收入列表外框底栏，主体可用到屏底
+    const lv_coord_t body_h = LV_VER_RES - status_height;
 
     lv_obj_t* body = lv_obj_create(scr);
     lv_obj_remove_style_all(body);
@@ -1413,6 +1371,7 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     lv_obj_set_style_border_color(list_frame, UiColorForeground(), 0);
     lv_obj_set_style_radius(list_frame, kListFrameRadius, 0);
     lv_obj_set_style_pad_all(list_frame, kListFramePad, 0);
+    lv_obj_set_style_pad_bottom(list_frame, kListFramePadBottom, 0);
     lv_obj_set_flex_flow(list_frame, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(list_frame, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(list_frame, 0, 0);
@@ -1468,61 +1427,9 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     Cloud_DisableScroll(list_body);
     st.chrome.list_body = list_body;
 
-    lv_obj_t* footer = lv_obj_create(list_frame);
-    lv_obj_remove_style_all(footer);
-    lv_obj_set_width(footer, lv_pct(100));
-    lv_obj_set_height(footer, CloudSyncRowHeight());
-    lv_obj_set_style_bg_opa(footer, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(footer, kSyncDividerW, 0);
-    lv_obj_set_style_border_color(footer, UiColorForeground(), 0);
-    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    Cloud_DisableScroll(footer);
-    lv_obj_clear_flag(footer, LV_OBJ_FLAG_CLICKABLE);
-    st.chrome.footer = footer;
-
-    // 分割线与居中的刷新入口
-    lv_obj_t* sync_btn = lv_obj_create(footer);
-    lv_obj_remove_style_all(sync_btn);
-    lv_obj_set_width(sync_btn, lv_pct(100));
-    lv_obj_set_height(sync_btn, lv_pct(100));
-    lv_obj_set_style_bg_opa(sync_btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(sync_btn, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(sync_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    Cloud_DisableScroll(sync_btn);
-    lv_obj_add_flag(sync_btn, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(sync_btn);
-    lv_obj_add_event_cb(sync_btn, OnSyncClicked, LV_EVENT_CLICKED, nullptr);
-
-    lv_obj_t* sync_text = lv_obj_create(sync_btn);
-    lv_obj_remove_style_all(sync_text);
-    lv_obj_set_size(sync_text, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_border_side(sync_text, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(sync_text, kSyncUnderlineH, 0);
-    lv_obj_set_style_border_color(sync_text, UiColorForeground(), 0);
-    lv_obj_set_style_pad_bottom(sync_text, kSyncUnderlinePadBottom, 0);
-    lv_obj_set_style_pad_hor(sync_text, kSyncUnderlinePadHor, 0);
-    lv_obj_set_style_bg_opa(sync_text, LV_OPA_TRANSP, 0);
-    Cloud_DisableScroll(sync_text);
-    lv_obj_clear_flag(sync_text, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* sync_lbl = lv_label_create(sync_text);
-    lv_label_set_text(sync_lbl, LangString_CLOUD_REFRESH);
-    lv_obj_set_style_text_font(sync_lbl, UiFont(), 0);
-    lv_obj_set_style_text_color(sync_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(sync_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    // 页码贴底，对齐壁纸页
-    st.chrome.page_lbl = lv_label_create(scr);
-    lv_label_set_text(st.chrome.page_lbl, "");
-    lv_obj_set_width(st.chrome.page_lbl, UiThemeIsReading() ? Cloud_ContentWidth() : LV_HOR_RES - kPageLblMargin);
-    lv_obj_set_style_text_align(st.chrome.page_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(st.chrome.page_lbl, UiFont(), 0);
-    lv_obj_set_style_text_color(st.chrome.page_lbl, UiColorForeground(), 0);
-    lv_obj_align(st.chrome.page_lbl, LV_ALIGN_BOTTOM_MID, 0, -kPageLblBottom);
-    lv_obj_clear_flag(st.chrome.page_lbl, LV_OBJ_FLAG_CLICKABLE);
-    Cloud_DisableScroll(st.chrome.page_lbl);
+    const auto footer = ScreenCreateSyncFooter(list_frame, LangString_CLOUD_REFRESH, OnSyncClicked);
+    st.chrome.footer = footer.container;
+    st.chrome.page_lbl = footer.page_label;
 
     st.chrome.radio_status_lbl = lv_label_create(list_frame);
     lv_label_set_text(st.chrome.radio_status_lbl, "");
@@ -1552,18 +1459,6 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
     lv_obj_set_scroll_dir(ap_panel, LV_DIR_VER);
     lv_obj_add_flag(ap_panel, LV_OBJ_FLAG_HIDDEN);
 
-    auto make_step = [](lv_obj_t* parent) {
-        lv_obj_t* half = lv_obj_create(parent);
-        lv_obj_remove_style_all(half);
-        lv_obj_set_width(half, lv_pct(100));
-        lv_obj_set_height(half, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(half, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(half, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(half, kRowGap, 0);
-        Cloud_DisableScroll(half);
-        lv_obj_clear_flag(half, LV_OBJ_FLAG_CLICKABLE);
-        return half;
-    };
     auto add_center = [](lv_obj_t* parent, const char* text, bool bold) {
         lv_obj_t* lbl = lv_label_create(parent);
         lv_label_set_text(lbl, text);
@@ -1576,25 +1471,20 @@ static void BuildCloudMainChrome(lv_obj_t* scr, lv_coord_t status_height) {
         lv_obj_clear_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
         return lbl;
     };
-    lv_obj_t* ap_top = make_step(ap_panel);
-    lv_obj_set_style_pad_top(ap_top, kListFramePad, 0);
+    lv_obj_t* ap_top = UiCreateQrStep(ap_panel, false);
     add_center(ap_top, LangString_CLOUD_AP_STEP1, true);
     add_center(ap_top, LangString_CLOUD_AP_JOIN, false);
-    st.chrome.ap_qr_wifi = ApQrCreate(ap_top);
+    st.chrome.ap_qr_wifi = UiCreateAutoQrCode(ap_top);
     st.chrome.ap_ssid_lbl = add_center(ap_top, "", false);
     st.chrome.ap_status_lbl = add_center(ap_top, "", false);
     lv_obj_add_flag(st.chrome.ap_status_lbl, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t* ap_bot = make_step(ap_panel);
-    lv_obj_set_style_border_side(ap_bot, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(ap_bot, kSyncDividerW, 0);
-    lv_obj_set_style_border_color(ap_bot, UiColorForeground(), 0);
-    lv_obj_set_style_pad_top(ap_bot, kListFramePad * 2, 0);
+    lv_obj_t* ap_bot = UiCreateQrStep(ap_panel, true);
     add_center(ap_bot, LangString_CLOUD_AP_STEP2, true);
     add_center(ap_bot, LangString_CLOUD_AP_OPEN, false);
     st.chrome.ap_url_lbl = add_center(ap_bot, "", false);
     add_center(ap_bot, LangString_CLOUD_AP_HINT, false);
-    st.chrome.ap_qr_url = ApQrCreate(ap_bot);
+    st.chrome.ap_qr_url = UiCreateAutoQrCode(ap_bot);
 
     lv_obj_t* wifi_panel = lv_obj_create(list_frame);
     st.chrome.wifi_panel = wifi_panel;

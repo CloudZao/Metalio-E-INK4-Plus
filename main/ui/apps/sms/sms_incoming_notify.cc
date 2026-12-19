@@ -76,7 +76,7 @@ static void ShowNotice(void* data) try {
             s_number.clear();
         }, LV_EVENT_DELETE, nullptr);
     } else {
-        lv_label_set_text(s_banner, text.c_str());
+        ScreenSetToastText(s_banner, text.c_str());
     }
     if (!s_timer) {
         s_timer = lv_timer_create([](lv_timer_t*) { CloseBanner(); }, 3000, nullptr);

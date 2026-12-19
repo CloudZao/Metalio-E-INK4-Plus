@@ -22,6 +22,8 @@
 #include "app_files.h"
 #include "app_store.h"
 #include "boards/common/storage/sd_access.h"
+#include "business/reader/book_library.h"
+#include "business/transfer/sd_files.h"
 #include "infra/storage/sd_file_commit.h"
 #include "infra/storage/sd_paths.h"
 #include "infra/tasks/task_create.h"
@@ -43,6 +45,7 @@ struct AppFileJob {
     std::vector<uint8_t> data; // 已复制的写入内容或读取结果
     std::vector<xz_app_file_entry_t> entries; // 至多一页属性结果
     xz_app_file_status_t status {sizeof(status), XZ_APP_FILE_RUNNING}; // mutex 保护
+    bool books = false; // 路径相对共享书库
     bool exclusive = false; // 已预留串行文件访问
     bool visible = true; // UI 线程撤销后不可再读取句柄
 };
@@ -75,7 +78,7 @@ static int FileError() {
     return XZ_APP_ERR_IO;
 }
 
-static bool FilePath(const char* input, std::string& output, bool root_allowed) {
+static bool FilePath(const char* input, std::string& output, bool root_allowed, bool books) {
     if (!input) return false;
     const size_t length = strnlen(input, 241);
     if (!length) {
@@ -88,6 +91,7 @@ static bool FilePath(const char* input, std::string& output, bool root_allowed) 
     do {
         const size_t end = output.find('/', start);
         std::string part = output.substr(start, end == std::string::npos ? end : end - start);
+        if (books && (part.front() == ' ' || !SdFileIsValidName(part.c_str()))) return false;
         for (char& c : part) {
             if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
         }
@@ -99,13 +103,20 @@ static bool FilePath(const char* input, std::string& output, bool root_allowed) 
     return true;
 }
 
-static std::string FileAbsolute(const AppFiles& state, const std::string& path) {
+static bool ResolveFilePath(const char* input, std::string& relative, bool root_allowed, bool& books) {
+    static constexpr char prefix[] = "books:/";
+    books = input && std::strncmp(input, prefix, sizeof(prefix) - 1) == 0;
+    return FilePath(books ? input + sizeof(prefix) - 1 : input, relative, root_allowed, books);
+}
+
+static std::string FileAbsolute(const AppFiles& state, const std::string& path, bool books) {
+    if (books) return path.empty() ? SD_PATH_BOOKS : SD_PATH_BOOKS "/" + path;
     return path.empty() ? state.root : state.root + "/" + path;
 }
 
-static bool UserObject(const std::string& relative, const struct stat& info) {
+static bool UserObject(const std::string& relative, const struct stat& info, bool books) {
     // 安装根目录的文件由商店管理；业务文件必须放在子目录中。
-    return S_ISDIR(info.st_mode) || (relative.find('/') != std::string::npos && S_ISREG(info.st_mode));
+    return S_ISDIR(info.st_mode) || ((books || relative.find('/') != std::string::npos) && S_ISREG(info.st_mode));
 }
 
 static xz_app_file_entry_t FileEntry(const char* name, const struct stat& info) {
@@ -141,6 +152,19 @@ static void RemoveTemporary(const std::string& path) {
     }
 }
 
+static int BookFileResult(SdFileStatus status) {
+    switch (status) {
+        case SdFileStatus::Ok: return XZ_APP_OK;
+        case SdFileStatus::NotReady: return XZ_APP_ERR_NOT_READY;
+        case SdFileStatus::Busy: return XZ_APP_ERR_BUSY;
+        case SdFileStatus::Invalid: return XZ_APP_ERR_INVALID;
+        case SdFileStatus::Exists: return XZ_APP_ERR_EXISTS;
+        case SdFileStatus::Missing: return XZ_APP_ERR_NOT_FOUND;
+        case SdFileStatus::Memory: return XZ_APP_ERR_MEMORY;
+        default: return FileError();
+    }
+}
+
 static int RunFileJob(AppFiles& state, AppFileJob& job, const char*& stage) {
     stage = "sd_access";
     if (job.cancelled.load()) return XZ_APP_ERR_CANCELLED;
@@ -148,12 +172,12 @@ static int RunFileJob(AppFiles& state, AppFileJob& job, const char*& stage) {
     SdAccessTransaction transaction;
     if (!transaction) return job.cancelled.load() ? XZ_APP_ERR_CANCELLED : XZ_APP_ERR_NOT_READY;
     if (job.cancelled.load()) return XZ_APP_ERR_CANCELLED;
-    const std::string path = FileAbsolute(state, job.path);
+    const std::string path = FileAbsolute(state, job.path, job.books);
     stage = "stat";
     struct stat info {};
     const bool exists = stat(path.c_str(), &info) == 0;
     if (!exists && errno != ENOENT) return FileError();
-    if (exists && !UserObject(job.path, info)) return XZ_APP_ERR_INVALID;
+    if (exists && !UserObject(job.path, info, job.books)) return XZ_APP_ERR_INVALID;
     if (job.operation == XZ_APP_FILE_MKDIR) {
         stage = "mkdir";
         if (exists) return S_ISDIR(info.st_mode) ? XZ_APP_OK : XZ_APP_ERR_EXISTS;
@@ -185,12 +209,12 @@ static int RunFileJob(AppFiles& state, AppFileJob& job, const char*& stage) {
                 std::strlen(entry->d_name) >= sizeof(xz_app_file_entry_t::name)) continue;
             const auto relative = job.path.empty() ? std::string(entry->d_name) : job.path + "/" + entry->d_name;
             std::string checked;
-            if (!FilePath(relative.c_str(), checked, false)) continue;
-            if (stat(FileAbsolute(state, relative).c_str(), &info) != 0) {
+            if (!FilePath(relative.c_str(), checked, false, job.books)) continue;
+            if (stat(FileAbsolute(state, relative, job.books).c_str(), &info) != 0) {
                 if (errno == ENOENT) continue; // 目录可能正与一次下载提交并行查询
                 return FileError();
             }
-            if (!UserObject(relative, info)) continue;
+            if (!UserObject(relative, info, job.books)) continue;
             if (cursor++ < job.cursor) continue;
             if (job.entries.size() == 16) {
                 job.status.next_cursor = cursor - 1;
@@ -202,19 +226,23 @@ static int RunFileJob(AppFiles& state, AppFileJob& job, const char*& stage) {
     if (job.operation == XZ_APP_FILE_REMOVE) {
         if (!exists) return XZ_APP_ERR_NOT_FOUND;
         stage = "remove";
+        if (job.books) {
+            return BookFileResult(SdFileDelete(path.c_str(), false, nullptr, &job.cancelled));
+        }
         return (S_ISDIR(info.st_mode) ? rmdir(path.c_str()) : unlink(path.c_str())) == 0 ? XZ_APP_OK : FileError();
     }
     if (job.operation == XZ_APP_FILE_RENAME) {
         if (!exists) return XZ_APP_ERR_NOT_FOUND;
-        const std::string destination = FileAbsolute(state, job.destination);
+        const std::string destination = FileAbsolute(state, job.destination, job.books);
+        stage = "rename";
+        if (job.books) return BookFileResult(SdFileRelocate(path.c_str(), destination.c_str()));
         struct stat target {};
         if (stat(destination.c_str(), &target) == 0) return XZ_APP_ERR_EXISTS;
         if (errno != ENOENT) return FileError();
         if (S_ISREG(info.st_mode) && job.destination.find('/') == std::string::npos) return XZ_APP_ERR_INVALID;
-        stage = "rename";
         return rename(path.c_str(), destination.c_str()) == 0 ? XZ_APP_OK : FileError();
     }
-    if (job.path.find('/') == std::string::npos || (exists && !S_ISREG(info.st_mode))) return XZ_APP_ERR_INVALID;
+    if ((!job.books && job.path.find('/') == std::string::npos) || (exists && !S_ISREG(info.st_mode))) return XZ_APP_ERR_INVALID;
     const bool write = job.operation == XZ_APP_FILE_WRITE;
     const bool replace = write && (job.flags & XZ_APP_FILE_TRUNCATE);
     if (!replace && !exists) return XZ_APP_ERR_NOT_FOUND;
@@ -282,6 +310,10 @@ static void FileWorker(void* context) {
     int result;
     try {
         result = RunFileJob(*work->owner, *work->job, stage);
+        if (job.books && ((job.operation == XZ_APP_FILE_MKDIR && result == XZ_APP_OK) ||
+                          (job.operation == XZ_APP_FILE_WRITE && (result == XZ_APP_OK || job.status.bytes)))) {
+            InvalidateBookLibraryCache();
+        }
     } catch (const std::bad_alloc&) {
         result = XZ_APP_ERR_MEMORY;
         errno = ENOMEM;
@@ -348,8 +380,11 @@ int AppFilesStart(const std::shared_ptr<AppFiles>& state, const xz_app_file_conf
     if (!query && state->exclusive.load()) return XZ_APP_ERR_BUSY;
     try {
         auto job = std::make_shared<AppFileJob>();
-        if (!FilePath(config->path, job->path, query) ||
-            (config->operation == XZ_APP_FILE_RENAME && !FilePath(config->destination, job->destination, false))) {
+        if (!ResolveFilePath(config->path, job->path, query, job->books)) return XZ_APP_ERR_INVALID;
+        bool destination_books = false;
+        if (config->operation == XZ_APP_FILE_RENAME &&
+            (!ResolveFilePath(config->destination, job->destination, false, destination_books) ||
+             destination_books != job->books)) {
             return XZ_APP_ERR_INVALID;
         }
         job->operation = config->operation;
@@ -440,8 +475,11 @@ int AppFilesSdPath(const std::shared_ptr<AppFiles>& state, const char* path, cha
     if (!buffer || !capacity) return XZ_APP_ERR_INVALID;
     try {
         std::string relative;
-        if (!FilePath(path, relative, false) || relative.find('/') == std::string::npos) return XZ_APP_ERR_INVALID;
-        const std::string resolved = state->root.substr(std::strlen(SD_APP_ROOT) + 1) + "/" + relative;
+        bool books = false;
+        if (!ResolveFilePath(path, relative, false, books) || (!books && relative.find('/') == std::string::npos)) {
+            return XZ_APP_ERR_INVALID;
+        }
+        const std::string resolved = FileAbsolute(*state, relative, books).substr(std::strlen(SD_APP_ROOT) + 1);
         if (resolved.size() > 240 || capacity <= resolved.size()) return XZ_APP_ERR_LIMIT;
         std::memcpy(buffer, resolved.c_str(), resolved.size() + 1);
         return resolved.size();
@@ -465,9 +503,13 @@ int AppFileDownload::Create(const std::shared_ptr<AppFiles>& state, const char* 
                             std::shared_ptr<AppFileDownload>& result) {
     if (!state || state->closed) return XZ_APP_ERR_NOT_READY;
     std::string relative;
-    if (!FilePath(path, relative, false) || relative.find('/') == std::string::npos) return XZ_APP_ERR_INVALID;
+    bool books = false;
+    if (!ResolveFilePath(path, relative, false, books) || (!books && relative.find('/') == std::string::npos)) {
+        return XZ_APP_ERR_INVALID;
+    }
     auto download = std::make_shared<AppFileDownload>();
-    download->target_ = FileAbsolute(*state, relative);
+    download->target_ = FileAbsolute(*state, relative, books);
+    download->books_ = books;
     download->temporary_ = download->target_.substr(0, download->target_.find_last_of('/')) + "/.xz-download.part";
     download->overwrite_ = overwrite;
     if (state->exclusive.exchange(true)) return XZ_APP_ERR_BUSY;
@@ -516,6 +558,9 @@ int AppFileDownload::Finish() {
         return result;
     }
     const int committed = FileCommit(temporary_, target_, overwrite_);
-    if (committed == XZ_APP_OK) temporary_.clear();
+    if (committed == XZ_APP_OK) {
+        temporary_.clear();
+        if (books_) InvalidateBookLibraryCache();
+    }
     return committed;
 }

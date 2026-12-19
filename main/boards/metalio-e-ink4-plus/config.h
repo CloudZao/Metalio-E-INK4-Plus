@@ -129,6 +129,8 @@
 #define NT26_MRDY_PIN GPIO_NUM_60
 #define NT26_SRDY_PIN GPIO_NUM_3
 #define BOARD_HAS_CELLULAR_VOICE 1 // 支持 4G 语音；NT26 I2S 经 ES8311 输出，麦克风 1 并接 ES8311
+#define BOARD_CELLULAR_HAS_EXTERNAL_SIM 1 // 是否装配外置 SIM 卡座
+#define BOARD_CELLULAR_INTERNAL_SIM_SLOT 1 // 内置 SIM 使用的模组通道
 
 // 显示刷新与界面
 #define BOARD_DISPLAY_GRAY_LEVELS 16            // 原生显示灰阶数
@@ -164,7 +166,7 @@
 #define BOARD_READER_PARA_GAP_MAX 104                 // 段距上限，像素
 #define BOARD_READER_AA_DEFAULT 0                     // 默认阅读抗锯齿开关
 #define BOARD_READER_AA_STRENGTH_DEFAULT 1            // 默认抗锯齿强度：0低、1中、2高
-#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒；开关仅当前会话生效
+#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒
 #define BOARD_READER_AUTO_TURN_MIN_SECONDS 5          // 自动翻页间隔下限，秒
 #define BOARD_READER_AUTO_TURN_MAX_SECONDS 45         // 自动翻页间隔上限，秒
 #define BOARD_READER_PAGE_TURN_DEFAULT 0              // 默认翻页方式：0滑动、2推白；须符合板卡能力

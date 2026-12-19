@@ -939,7 +939,7 @@ static bool PaintAuthorization(WorkbuddyScreenPage* page) {
             if (lv_qrcode_update(page->qr, url.data(), url.size()) != LV_RESULT_OK) {
                 lv_obj_add_flag(page->qr_frame, LV_OBJ_FLAG_HIDDEN);
                 SetLabelIfChanged(page->qr_hint, LangString_WB_QR_FAILED);
-                message = LangString_WB_QR_DISPLAY_FAILED;
+                message = LangString_COMMON_QR_DISPLAY_FAILED;
             } else {
                 page->painted_url = url;
             }

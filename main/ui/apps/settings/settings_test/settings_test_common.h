@@ -2,15 +2,16 @@
 
 #include <cstdint>
 #include "lvgl.h"
-#include "ui/common/drawing/ui_scale.h"
 #include "boards/common/board/dual_network_board.h"
+#include "config.h"
+#include "ui/common/drawing/ui_scale.h"
 
 // 设置 → 测试 Tab 内部共享类型与状态（仅 settings_test/ 内使用）。
 
 constexpr lv_coord_t kSettingsTestRowH = UiSy(40);
 constexpr lv_coord_t kSettingsTestIconSz = 28;
 constexpr int kSettingsTestSimExternal = 0;
-constexpr int kSettingsTestSimInternal = 1;
+constexpr int kSettingsTestSimInternal = BOARD_CELLULAR_INTERNAL_SIM_SLOT;
 constexpr uint32_t kSettingsTestCellWaitPollMs = 500;
 constexpr uint32_t kSettingsTestCellWaitMaxMs = 30000;
 
@@ -39,7 +40,6 @@ struct SettingsTestUi {
     bool wifi_scan_busy = false;
 
     SettingsTestCellState cell_state = SettingsTestCellState::Idle;
-    bool cell_auto = false;
     bool cell_busy = false;
 };
 

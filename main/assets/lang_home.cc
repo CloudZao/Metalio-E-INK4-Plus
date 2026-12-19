@@ -6,6 +6,7 @@
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "sysmgmt/storage/user_config.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "assets/lang_app_store.h"
 #include "assets/lang_bluetooth.h"
@@ -88,7 +89,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(STORE_LAST_UPDATED, "最近更新", "Last updated")                                                                                                                                      \
     X(STORE_NOT_PROVIDED, "未提供", "Not provided")                                                                                                                                        \
     X(STORE_LOCATION, "存储位置", "Storage")                                                                                                                                               \
-    X(STORE_CHECKING, "正在检查", "Checking")                                                                                                                                              \
     X(STORE_CANCEL, "取消", "Cancel")                                                                                                                                                      \
     X(STORE_NO_MATCH, "暂无符合条件的应用", "No matching apps")                                                                                                                            \
     X(STORE_TITLE, "应用商店", "App Store")                                                                                                                                                \
@@ -130,7 +130,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "App could not load. Check app and firmware compatibility.")                                                                                                                         \
     X(STORE_INVALID, "应用目录无效或接口版本不兼容", "Invalid app catalog or incompatible API version.")                                                                                   \
     X(STORE_SERVER_ERROR, "应用商店地址无效，请检查服务配置", "Invalid store address. Check service settings.")                                                                            \
-    X(YUNXIN_BINDING_OPEN_AI, "请前往网易AI扫码绑定设备", "Open NetEase AI and scan the code to link your device.")                                                                        \
+    X(DEVICE_GO_BIND, "前往绑定", "Link device")                                                                        \
     X(YUNXIN_BINDING_CHECKING, "正在检查设备绑定，请稍候…", "Checking device link. Please wait...")                                                                                        \
     X(YUNXIN_BINDING_SCAN, "请使用小程序扫码绑定设备\n完成绑定后即可使用此功能",                                                                                                           \
       "Scan with the mini program to link your device.\nThis feature is available once linking is complete.")                                                                              \
@@ -172,7 +172,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_INDENT_TWO, "2字", "2 chars")                                                                                                                                                   \
     X(BOOK_INDENT_THREE, "3字", "3 chars")                                                                                                                                                 \
     X(SETTINGS_TEST_FRONTLIGHT_START, "点击开启", "Tap to turn on")                                                                                                                        \
-    X(DEVICE_ACTIVATE_FIRST, "请先前往CloudZao app绑定设备", "Please link your device in the CloudZao app first")                                                                          \
+    X(DEVICE_ACTIVATE_FIRST, "请先前往 CloudZao App 或小程序绑定设备", "Link your device in the CloudZao app or mini program first.") \
+    X(DEVICE_LINK_APP_FIRST, "请先前往 CloudZao App 绑定设备", "Link your device in the CloudZao app first.")                                                                          \
     X(STORAGE_IO_ERROR, "SD 卡读写异常，请检查后重试", "SD card read/write error. Check it and retry.")                                                                                                                       \
     X(AUDIO_SERVICE_NOT_READY, "音频服务尚未就绪，请稍后重试", "Audio service is not ready. Try again shortly.")                                                                           \
     X(AUDIO_CALLBACK_UNAVAILABLE, "录音回调不可用，请重新进入应用", "Recording is unavailable. Reopen the app.")                                                                           \
@@ -449,7 +450,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(WB_QR_VALIDITY_PREFIX, "手机扫码绑定助理\n二维码有效期 ",                                                                                                                            \
       "Scan with your phone to link the assistant\nCode valid for ")                                                                                                                       \
     X(WB_QR_FAILED, "二维码生成失败，请点击刷新重试。", "Cannot generate code. Tap Refresh to retry.")                                                                                     \
-    X(WB_QR_DISPLAY_FAILED, "二维码暂时无法显示", "Cannot display the code")                                                                                                               \
+    X(COMMON_QR_DISPLAY_FAILED, "二维码暂时无法显示", "Cannot display the code")                                                                                                               \
     X(WB_RELINK_WAIT, "正在准备重新绑定，请稍候…", "Preparing to relink. Please wait...")                                                                                                  \
     X(WB_RECOGNIZING, "正在识别…", "Recognizing...")                                                                                                                                       \
     X(WB_SYNCING, "正在同步消息…", "Syncing messages...")                                                                                                                                  \
@@ -743,7 +744,11 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BATTERY_LOW_VOLTAGE_SHUTTING_DOWN, "当前电池电压过低，即将关机",                                                                                                                     \
       "Battery voltage critically low. Shutting down.")                                                                                                                                    \
     X(COMMON_UNKNOWN, "未知", "Unknown")                                                                                                                                                   \
+    X(COMMON_CHECKING, "正在检查", "Checking")                                                                                                                                             \
+    X(COMMON_COMPLETED, "已完成", "Completed")                                                                                                                                             \
+    X(COMMON_PENDING, "未完成", "Pending")                                                                                                                                                 \
     X(POWERED_OFF, "已关机", "Powered off")                                                                                                                                                \
+    X(SETTINGS_TAB_NETWORK, "网络", "Network")                                                                                                                                             \
     X(SETTINGS_TAB_THEME, "主题", "Theme")                                                                                                                                                 \
     X(SETTINGS_TAB_LANGUAGE, "语言", "Language")                                                                                                                                           \
     X(SETTINGS_TAB_HAPTIC, "震动", "Haptic")                                                                                                                                               \
@@ -863,7 +868,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_DATETIME_HOUR, "时", "Hour")                                                                                                                                                \
     X(SETTINGS_DATETIME_MINUTE, "分", "Minute")                                                                                                                                            \
     X(SETTINGS_TAB_TEST, "测试", "Test")                                                                                                                                                   \
-    X(SETTINGS_TAB_ABOUT, "关于", "About")                                                                                                                                                 \
     X(SETTINGS_THEME_MODE, "显示模式", "Display mode") \
     X(SETTINGS_THEME_DAY, "白天模式", "Day mode") \
     X(SETTINGS_THEME_NIGHT, "黑夜模式", "Night mode") \
@@ -877,7 +881,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_THEME_TITLE, "首页样式", "Home style")                                                                                                                                      \
     X(SETTINGS_THEME_PIXEL, "像素视界", "Pixel Vision")                                                                                                                                    \
     X(HOME_PIXEL_TODAY, "今日事项", "Today")                                                                                                                                               \
-    X(HOME_PIXEL_PENDING, "未完成", "Pending")                                                                                                                                             \
     X(HOME_PIXEL_DAY_NOTE, "诸事皆宜", "A good day")                                                                                                                                       \
     X(HOME_PIXEL_READ, "阅读", "Read")                                                                                                                                                     \
     X(HOME_PIXEL_NOTES, "便签", "Notes")                                                                                                                                                   \
@@ -888,6 +891,27 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_LANG_TITLE, "系统语言", "System language")                                                                                                                                         \
     X(SETTINGS_LANG_ZH_CN, "简体中文", "简体中文")                                                                                                                                         \
     X(SETTINGS_LANG_EN_US, "English", "English")                                                                                                                                           \
+    X(BINDING_TITLE, "绑定", "Linking")                                                                                                                                                       \
+    X(DEVICE_BIND_TITLE, "设备绑定", "Device linking")                                                                                                                                     \
+    X(DEVICE_BIND_STATUS, "绑定状态", "Link status")                                                                                                                                       \
+    X(DEVICE_PROFILE_FETCHING, "正在获取用户信息", "Fetching user information")                                                                                                          \
+    X(DEVICE_BOUND, "已绑定", "Linked")                                                                                                                                                    \
+    X(DEVICE_UNBOUND, "未绑定", "Not linked")                                                                                                                                              \
+    X(DEVICE_CODE, "绑定码", "Linking code")                                                                                                                                                   \
+    X(DEVICE_CODE_HINT, "请在 CloudZao App 或小程序中输入以上绑定码。", "Enter the code above in the CloudZao app or mini program.")                                                                                                \
+    X(DEVICE_DOWNLOAD_APP, "扫码下载 App：", "Scan to download the app:")                                                                                                                                            \
+    X(DEVICE_DOWNLOAD_APP_STEP, "1. 扫码下载 App：", "1. Scan to download the app:")                                                                                                                                 \
+    X(DEVICE_SCAN_LINK, "2. 使用 App 扫码绑定设备：", "2. Scan with the app to link your device:")                                                                                                                       \
+    X(DEVICE_DOWNLOAD_CLOUDZAO, "扫码下载 CloudZao App：", "Scan to download the CloudZao app:")                                                                                                                     \
+    X(SETTINGS_ONBOARDING, "开机引导", "Setup guide")                                                                                                                                      \
+    X(ONBOARDING_LANG_HINT, "请选择系统语言。", "Select your system language.")                                                                                                            \
+    X(ONBOARDING_NETWORK_HINT, "请连接网络，也可稍后在设置中连接。", "Connect now or later in Settings.")                                                                                  \
+    X(ONBOARDING_NETWORK_SELECT, "选择网络", "Select network")                                                                                                                             \
+    X(ONBOARDING_SKIP, "暂时跳过", "Skip for now")                                                                                                                                         \
+    X(ONBOARDING_NEXT, "下一步", "Next")                                                                                                                                                   \
+    X(ONBOARDING_DONE_TITLE, "设置完成", "Setup complete")                                                                                                                                 \
+    X(ONBOARDING_DONE_HINT, "之后可随时在设置中修改这些选项。", "You can change these options at any time in Settings.")                                                                   \
+    X(ONBOARDING_START, "开始使用", "Get started")                                                                                                                                         \
     X(SETTINGS_HAPTIC_TITLE, "震动反馈", "Haptic feedback")                                                                                                                                  \
     X(SETTINGS_HAPTIC_INTENSITY_TITLE, "震动强度", "Intensity")                                                                                                                      \
     X(SETTINGS_HAPTIC_WEAK, "弱", "Weak")                                                                                                                                                  \
@@ -969,8 +993,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BT_MODE_HELP_TITLE, "模式与功能说明", "Modes and features") \
     X(BT_MODE1_HELP, "使用本机麦克风和扬声器，无需配对蓝牙设备。\n选择本机音频后，即可使用设备上的语音和音频功能；从其他模式切回时，声音恢复由本机播放。", \
       "Use the built-in microphone and speaker without Bluetooth pairing.\nSelect Local audio to use voice and audio features on the device. Switching back from another mode restores playback through the built-in speaker.") \
-    X(BT_MODE2_HELP, "将设备声音播放到蓝牙音箱或耳机。\n先让音箱或耳机进入配对状态，选择蓝牙发送，再进入蓝牙设备管理扫描并连接。听音频选择音乐模式；语音对话选择通话模式，耳机需支持麦克风和通话功能。", \
-      "Play device audio through a Bluetooth speaker or headset.\nPut it in pairing mode, select Bluetooth transmit, then open Bluetooth device manager to scan and connect. Choose Music for playback or Call for voice conversations; calls require a headset with microphone and calling support.") \
+    X(BT_MODE2_HELP, "将设备声音播放到蓝牙音箱或耳机。\n先让音箱或耳机进入配对状态，选择蓝牙发送，再进入蓝牙设备管理。进入后会自动扫描附近设备；点附近设备可直接连接。我的设备可进入详情，查看连接状态，并选择连接或忘记设备。", \
+      "Play device audio through a Bluetooth speaker or headset.\nPut it in pairing mode, select Bluetooth transmit, then open Bluetooth device manager. Nearby devices are scanned automatically; tap one to connect. Open a saved device to check status, then connect or forget it.") \
     X(BT_MODE3_HELP, "将设备作为蓝牙音箱，接收手机等设备的声音。\n选择蓝牙接收后，在手机等设备的蓝牙设置中查找并连接本页显示的蓝牙名称，再从手机播放音频。音源和播放控制由手机等发送设备管理。", \
       "Use this device as a Bluetooth speaker for a phone or another audio source.\nSelect Bluetooth receive, pair from the source's Bluetooth settings using the name shown on this page, then play audio. Control playback on the source device.") \
     X(BT_MODE5_HELP, "向电脑发送蓝牙按键和麦克风语音。\n选择蓝牙键盘与语音，在电脑上配对并选择蓝牙麦克风。打开 HID 测试页和电脑上的空白文本框，点击测试按键；按住 Alt 可测试组合键。实际功能取决于蓝牙模块固件及电脑支持。", \
@@ -988,6 +1012,16 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BT_SWITCH_MODE5, "切换模式5...", "Switching to mode 5...")                                                                                                                           \
     X(BT_HID_TITLE, "HID 快捷键测试", "HID shortcut test")                                                                                                                                 \
     X(BT_AUDIO_DEVICES, "蓝牙设备管理", "Bluetooth device manager")                                                                                                                        \
+    X(BT_MY_DEVICES, "我的设备", "My devices")                                                                                                                                             \
+    X(BT_NEARBY_DEVICES, "附近设备", "Nearby devices")                                                                                                                                     \
+    X(BT_NEARBY_SCAN_HINT, "未发现附近设备\n请将耳机或音箱置于配对模式", "No nearby devices\nPut the headset or speaker in pairing mode")                                                \
+    X(BT_NEARBY_SCANNING_HINT, "正在扫描附近设备…\n请将耳机或音箱置于配对模式", "Scanning nearby devices…\nPut the headset or speaker in pairing mode")                                  \
+    X(BT_BUSY, "蓝牙忙，请稍后重试", "Bluetooth busy. Try again.") \
+    X(BT_LINK_VERSION, "需蓝牙固件 V1.14 或更高版本", "Requires Bluetooth V1.14 or later") \
+    X(BT_COMMAND_FAILED, "蓝牙操作失败，请重试", "Bluetooth failed. Try again.") \
+    X(BT_FORGET_CONFIRM, "移除记录？已连接时还会断开并清除芯片配对。", "Remove device? If connected, this disconnects and clears chip pairings.")                                                                                                          \
+    X(BT_MY_DEVICES_EMPTY, "暂无已保存设备，连接成功后会显示在这里", "No saved devices yet. Connected devices appear here.")                                                              \
+    X(BT_DEVICES_SAVE_FAILED, "设备记录读写失败，请检查 SD 卡", "Check SD card for device records")                                                                                                          \
     X(BT_HID_HINT, "先在电脑配对 HID，再打开空白文本框测试。单击按钮发送一次按键，按住 Alt 可测试长按。",                                                                                  \
       "Pair HID on your PC, then test in a blank text field. Click buttons send one keystroke; hold Alt to test a held key.")                                                              \
     X(BT_HID_ENTER, "回车", "Enter")                                                                                                                                                       \
@@ -1009,13 +1043,10 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BT_HID_DISCONNECTED, "HID 未连接，请先在电脑配对并连接", "HID disconnected; pair and connect on PC")                                                                                 \
     X(BT_HID_SEND_FAILED, "快捷键发送失败，请重试", "Could not send shortcut; try again")                                                                                                  \
     X(BT_HID_NEED_MODE5, "请先切换到模式5", "Switch to mode 5 first")                                                                                                                      \
-    X(BT_MUSIC_BTN, "音乐模式", "Music")                                                                                                                                                   \
-    X(BT_CALL_BTN, "通话模式", "Call")                                                                                                                                                     \
     X(BT_MODE1_SET, "模式1 已设置", "Mode 1 set")                                                                                                                                          \
     X(BT_MODE2_SET, "模式2 已设置，可扫描设备", "Mode 2 set, ready to scan")                                                                                                               \
     X(BT_MODE3_SET, "模式3 已设置", "Mode 3 set")                                                                                                                                          \
     X(BT_SCANNING, "正在扫描...", "Scanning...")                                                                                                                                           \
-    X(BT_FOUND_FMT, "发现设备: %s", "Found: %s")                                                                                                                                           \
     X(BT_SCAN_DONE_FMT, "扫描完成，共 %d 个设备", "Scan done, %d device(s)")                                                                                                               \
     X(BT_CONNECTING, "正在连接...", "Connecting...")                                                                                                                                       \
     X(BT_CONNECT_OK, "连接成功", "Connected")                                                                                                                                              \
@@ -1026,15 +1057,12 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BT_SWITCH_MODE2, "切换模式2...", "Switching to mode 2...")                                                                                                                           \
     X(BT_SWITCH_MODE3, "切换模式3...", "Switching to mode 3...")                                                                                                                           \
     X(BT_UART_NOT_INIT, "UART 未初始化", "UART not initialized")                                                                                                                           \
-    X(BT_SWITCH_CALL, "切换通话模式...", "Switching to call mode...")                                                                                                                      \
-    X(BT_SWITCH_MUSIC, "切换音乐模式...", "Switching to music mode...")                                                                                                                    \
     X(BT_PWR_RESET_OK, "蓝牙电源已复位", "BT power reset")                                                                                                                                 \
     X(BT_PWR_RESETTING, "正在复位，请稍候...", "Resetting, please wait...")                                                                                                                \
     X(BT_PWR_RESET_RECONNECT, "已复位，正在重新连接...", "Reset complete, reconnecting...")                                                                                                \
     X(BT_PWR_RESET_FAILED, "复位失败，请重试", "Reset failed, please retry")                                                                                                               \
     X(BT_NEED_MODE2, "请先切换到模式2", "Switch to mode 2 first")                                                                                                                          \
     X(BT_SCAN_START, "开始扫描...", "Starting scan...")                                                                                                                                    \
-    X(BT_NEED_CONNECT, "请先连接蓝牙设备", "Connect a Bluetooth device first")                                                                                                             \
     X(SETTINGS_FRONTLIGHT_TITLE, "前光", "Frontlight")                                                                                                                                     \
     X(SETTINGS_FRONTLIGHT_COOL, "冷光", "Cool")                                                                                                                                            \
     X(SETTINGS_FRONTLIGHT_WARM, "暖光", "Warm")                                                                                                                                            \
@@ -1043,7 +1071,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_FRONTLIGHT_BRIGHTNESS_FMT, "亮度：%d", "Brightness: %d")                                                                                                                    \
     X(SETTINGS_FRONTLIGHT_BRIGHTNESS_DEC, "-", "-")                                                                                                                                        \
     X(SETTINGS_FRONTLIGHT_BRIGHTNESS_INC, "+", "+")                                                                                                                                        \
-    X(SETTINGS_ABOUT_MODEL, "设备型号", "Device model")                                                                                                                                    \
+    X(SETTINGS_HARDWARE_INFO, "硬件信息", "Hardware information")                                                                                                                          \
     X(SETTINGS_ABOUT_CHIP, "芯片型号", "Chip")                                                                                                                                             \
     X(SETTINGS_ABOUT_CORES, "CPU 核心", "CPU cores")                                                                                                                                       \
     X(SETTINGS_ABOUT_CORES_FMT, "%u 核", "%u cores")                                                                                                                                       \
@@ -1089,6 +1117,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_TEST_BATTERY_CURR, "电流", "Current")                                                                                                                                       \
     X(SETTINGS_TEST_BATTERY_GAUGE_STAT, "表计状态", "Gauge state")                                                                                                                         \
     X(SETTINGS_TEST_BATTERY_CHARGING, "充电中", "Charging")                                                                                                                                \
+    X(SETTINGS_TEST_BATTERY_FULL, "已充满", "Full")                                                                                                                                        \
     X(SETTINGS_TEST_BATTERY_DISCHARGING, "放电中", "Discharging")                                                                                                                          \
     X(SETTINGS_TEST_BATTERY_IDLE_LOAD, "空载", "Idle")                                                                                                                                     \
     X(SETTINGS_TEST_BATTERY_VBUS, "VBUS", "VBUS")                                                                                                                                          \
@@ -1174,7 +1203,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(TASK_BATCH_START_FAIL, "批量任务启动失败", "Failed to start batch")                                                                                                                  \
     X(TASK_CHOOSE_ACTION, "选择操作", "Choose action")                                                                                                                                     \
     X(TASK_COMPLETE, "完成", "Done")                                                                                                                                                       \
-    X(TASK_COMPLETED, "已完成", "Completed")                                                                                                                                               \
     X(TASK_COMPLETED_N_FMT, "已完成 %d 项", "Completed %d")                                                                                                                                \
     X(TASK_COMPLETE_FAIL, "完成失败", "Complete failed")                                                                                                                                   \
     X(TASK_COMPLETE_START_FAIL, "完成任务启动失败", "Failed to start complete")                                                                                                            \
@@ -1213,8 +1241,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(TASK_TITLE_TODO, "待办事项", "Schedule")                                                                                                                                             \
     X(CONNECTED_TO, "已连接 ", "Connected ")                                                                                                                                               \
     X(SETTINGS_NET_WIFI_CFG_HINT, "扫描附近 WiFi，选择后输入密码", "Scan nearby Wi-Fi and enter the password")                                                                             \
-    X(SETTINGS_NET_REBOOT_COUNT_FMT, "%s\n%d 秒后重启…", "%s\nRebooting in %d s…")                                                                                                         \
-    X(SETTINGS_NET_REBOOTING, "正在重启…", "Rebooting…")                                                                                                                                   \
     X(NETWORK_TITLE, "配置 WIFI", "Configure Wi-Fi")                                                                                                                                       \
     X(NETWORK_TAB_NEARBY, "附近", "Nearby")                                                                                                                                                \
     X(NETWORK_TAB_SAVED, "已保存", "Saved")                                                                                                                                                \
@@ -1523,7 +1549,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(WALLPAPER_CLEAR_SELECTION, "取消设置", "Clear selection")                                                                                                                            \
     X(WALLPAPER_SHUTDOWN_ON, "已设为关机", "Power-off selected")                                                                                                                           \
     X(WALLPAPER_STANDBY_ON, "已设为待机", "Standby selected") \
-    X(SETTINGS_DEVICE_INFORMATION, "设备信息", "Device information") \
+    X(SETTINGS_DEVICE_INFORMATION, "用户信息", "User information") \
     X(SETTINGS_CONVERSATION_SPEECH_SETTINGS, "语音设置", "Speech settings") \
     X(SETTINGS_CONVERSATION_CLOUD_SERVICE, "云服务", "Cloud service") \
     X(SETTINGS_CONVERSATION_BAIWEN_AI, "百问AI", "Baiwen AI") \
@@ -1971,7 +1997,7 @@ static void LangPersistTask(void*) {
         }
         bool saved = false;
         try {
-            Settings settings("ui", true);
+            Settings settings(kBoardUiNvsNamespace, true);
             const bool written = settings.SetString("language", code);
             saved = settings.Commit() && written;
         } catch (const std::bad_alloc&) {
@@ -2019,7 +2045,7 @@ bool LangSetLanguage(const char* code, bool persist) {
 }
 
 void LangInitFromNvs() {
-    Settings settings("ui", false);
+    Settings settings(kBoardUiNvsNamespace, false);
     const std::string saved = settings.GetString("language", "");
     if (saved.empty()) {
         LangSetLanguage(LANG_DEFAULT_CODE, false);

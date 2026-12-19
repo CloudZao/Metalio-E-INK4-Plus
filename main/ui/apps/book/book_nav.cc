@@ -101,7 +101,11 @@ static void UpdateChapterLoadingHint() {
         chapter_loading_since_us = now;
     }
     if (!chapter_loading_hint && now - chapter_loading_since_us >= 150000) {
-        chapter_loading_hint = ScreenCreateToast(reader.read_scr, LangString_BOOK_CHAPTER_LOADING);
+        chapter_loading_hint = ScreenCreateToast(reader.read_scr, LangString_BOOK_CHAPTER_LOADING, [](lv_event_t* event) {
+            lv_event_stop_bubbling(event);
+            // 保留到本次加载结束，避免轮询重新创建提示。
+            lv_obj_add_flag(chapter_loading_hint, LV_OBJ_FLAG_HIDDEN);
+        });
         lv_obj_add_event_cb(chapter_loading_hint, [](lv_event_t*) {
             chapter_loading_hint = nullptr;
         }, LV_EVENT_DELETE, nullptr);

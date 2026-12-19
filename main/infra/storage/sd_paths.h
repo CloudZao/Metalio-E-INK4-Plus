@@ -112,8 +112,10 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_WIFI_CONFIG SD_PATH_SETTINGS "/wificonfig.json"  // 无线网络配置
 #define SD_PATH_SYS_CONFIG SD_PATH_SETTINGS "/sys_config.json"  // 系统配置与设备校准镜像
 #define SD_PATH_READER_DATA SD_PATH_SETTINGS "/reader_data.json"  // 阅读摘要镜像，不包含逐本记录
+#define SD_PATH_BT_AUDIO_DEVICES SD_PATH_SETTINGS "/bluetooth_audio_devices.json"  // 模式2已保存耳机/音箱
 
 #define SD_PATH_SYSTEM SD_PATH_SETTINGS "/system"  // 系统持久数据
+#define SD_PATH_DEVICE SD_PATH_SYSTEM "/device"  // 按出厂 MAC 隔离的机主资料
 #define SD_PATH_TELEPHONY SD_PATH_SYSTEM "/telephony"  // 通讯录与通话记录
 #define SD_PATH_PHONE_CONTACTS SD_PATH_TELEPHONY "/contacts.json"
 #define SD_PATH_CALL_LOG SD_PATH_TELEPHONY "/call_log.json"

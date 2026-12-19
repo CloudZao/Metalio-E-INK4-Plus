@@ -1,8 +1,15 @@
+#include <algorithm>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "battery_gauge.h"
+#include "boards/common/power/cx25601n/cx25601n.h"
+#include "infra/storage/settings.h"
+#include "infra/tasks/task_create.h"
+#if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+#include "boards/common/audio/bluetooth/bluetooth_audio.h"
+#endif
 
 #define TAG "BatteryGauge"
 
@@ -10,7 +17,6 @@ static constexpr uint8_t kRegVoltage = 0x08;
 static constexpr uint8_t kRegCurrent = 0x0C;
 static constexpr int kI2cTimeoutMs = 200;  // 含时钟拉伸
 static constexpr int kProbeTimeoutMs = 100;
-static constexpr uint16_t kBatteryEmptyMv = 3300;
 #if !BOARD_BATTERY_LINEAR
 static constexpr uint16_t kDischargeMv[] = BOARD_BATTERY_DISCHARGE_MV;
 #endif
@@ -42,48 +48,80 @@ float BatteryGauge::VoltageToPercent(uint16_t mv, bool charging) {
     return 100.0f;
 }
 
-bool BatteryGauge::Begin(const power_i2c_t* bus) {
+void BatteryGauge::Begin(const power_i2c_t* bus) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (bus == nullptr) {
-        return ReportError("bus", ESP_ERR_INVALID_ARG);
+    if (!bus || !bus->device) {
+        ESP_LOGE(TAG, "operation=init stage=bus result=invalid");
+        return;
     }
-    if (!bus_valid_) {
-        bus_ = *bus;
-        bus_valid_ = true;
-    }
-    return EnsureReady();
+    bus_ = *bus;
+    EnsureReady();
 }
 
 bool BatteryGauge::EnsureReady() {
-    if (ready_) {
-        #ifdef BOARD_CX2271_SENSE_MILLIOHM
-        if (addr_ == 0x18) {
-            uint8_t state = 0;
-            if (!TransferRegister(0x09, &state, 1)) {
-                return false;
-            }
-            if (!Cx2271CanSample(state)) {
-                ready_ = false;
-                retry_at_us_ = 0;
-            }
+    #ifdef BOARD_CX2271_SENSE_MILLIOHM
+    if (ready_ && addr_ == 0x18) {
+        uint8_t state = 0;
+        if (!TransferRegister(0x09, &state, 1)) {
+            return false;
         }
-        #endif
-        if (ready_) {
-            return true;
+        if (!Cx2271CanSample(state)) {
+            ready_ = false;
         }
     }
-    if (!bus_valid_ || esp_timer_get_time() < retry_at_us_) {
+    #endif
+    if (ready_) {
+        return true;
+    }
+    if (!bus_.device || initializing_ || esp_timer_get_time() < retry_at_us_) {
         return false;
     }
-    battery_snapshot_.store(0, std::memory_order_release);
+    // 先登记在途任务再检查暂停，避免待机检查与任务创建交错时漏等。
+    initializing_ = true;
+    if (initialization_paused_) {
+        initializing_ = false;
+        return false;
+    }
+    battery_snapshot_.store(0);
+    const auto worker = [](void* arg) {
+        auto& gauge = *static_cast<BatteryGauge*>(arg);
+        {
+            std::lock_guard<std::mutex> lock(gauge.mutex_);
+            if (!gauge.InitializeGauge()) {
+                gauge.retry_at_us_ = esp_timer_get_time() + kRetryDelayUs;
+            }
+            gauge.initializing_ = false;
+        }
+        vTaskDelete(nullptr);
+    };
+    if (FirmwareCreateTask(worker, "gauge_init", 4096, this, 2, nullptr, tskNO_AFFINITY, 0) != pdPASS) {
+        retry_at_us_ = esp_timer_get_time() + kRetryDelayUs;
+        initializing_ = false;
+    }
+    return false;
+}
+
+bool BatteryGauge::InitializeGauge() {
     model_name_.store(nullptr);
     sample_ = {};
-    retry_at_us_ = esp_timer_get_time() + 10LL * 1000 * 1000;
-    addr_ = 0x55;
+    #ifdef BOARD_CX2271_SENSE_MILLIOHM
+    Settings settings("battery", true);
+    const int cached = settings.GetInt("gauge", -1);
+    bool cache_model = !settings.ReadFailed();
+    if (cached == -1 && cache_model) {
+        // SD 卡手动请求和恢复出厂共用此路径，旧标记不能跳过配置。
+        Settings bq("bq27220", true);
+        cache_model = bq.EraseKey("config_ver") && bq.EraseKey("fcc_init") && bq.Commit();
+        if (!cache_model) {
+            ESP_LOGW(TAG, "operation=reset_config result=failed model=pending");
+        }
+    }
+    addr_ = cached == 1 ? 0x18 : 0x55;
+    #endif
     esp_err_t err = power_i2c_probe(&bus_, addr_, kProbeTimeoutMs);
     #ifdef BOARD_CX2271_SENSE_MILLIOHM
     if (err == ESP_ERR_NOT_FOUND) {
-        addr_ = 0x18;
+        addr_ = addr_ == 0x55 ? 0x18 : 0x55;
         err = power_i2c_probe(&bus_, addr_, kProbeTimeoutMs);
     }
     #endif
@@ -94,23 +132,22 @@ bool BatteryGauge::EnsureReady() {
         model_name_.store("BQ27220", std::memory_order_relaxed);
     }
     #ifdef BOARD_CX2271_SENSE_MILLIOHM
-    if (addr_ == 0x18) {
-        uint8_t value = 0;
-        if (!TransferRegister(0x00, &value, 1)) {
+    const bool cx2271 = addr_ == 0x18;
+    uint8_t state = 0;
+    if (cx2271) {
+        uint8_t id = 0;
+        if (!TransferRegister(0x00, &id, 1)) {
             return false;
         }
         // 先确认 CX2271 身份，禁止仅凭地址 ACK 写唤醒命令。
-        if (value != 0x01) {
-            return ReportError("identity", value);
+        if (id != 0x01) {
+            return ReportError("identity", id);
         }
         model_name_.store("CX2271", std::memory_order_relaxed);
-        if (!TransferRegister(0x09, &value, 1)) {
+        if (!TransferRegister(0x09, &state, 1)) {
             return false;
         }
-        if (!Cx2271CanSample(value)) {
-            if (value != 0x02) {
-                return ReportError("state", value, 0x09);
-            }
+        if (state == 0x02) {
             // V0.0.11：先解锁，再按顺序退出 shutdown 并启动计量。
             uint8_t commands[][2] = {{0x90, 0x00}, {0x91, 0x55}, {0x08, 0x26}, {0x08, 0x06}};
             for (auto& command : commands) {
@@ -118,6 +155,8 @@ bool BatteryGauge::EnsureReady() {
                     return false;
                 }
             }
+        } else if (!Cx2271CanSample(state)) {
+            return ReportError("state", state, 0x09);
         }
     }
     #endif
@@ -128,8 +167,8 @@ bool BatteryGauge::EnsureReady() {
             vTaskDelay(pdMS_TO_TICKS(500));
         }
         #ifdef BOARD_CX2271_SENSE_MILLIOHM
-        if (addr_ == 0x18) {
-            uint8_t state = 0;
+        // 首次状态可采样时直接读取电压，唤醒后或重试时才复查状态。
+        if (cx2271 && (state == 0x02 || i > 0)) {
             if (!TransferRegister(0x09, &state, 1)) {
                 return false;
             }
@@ -142,23 +181,42 @@ bool BatteryGauge::EnsureReady() {
         }
         #endif
         if (ReadSample(true, mv)) {
-            #if BOARD_BATTERY_USE_CHIP_SOC
-            if (addr_ == 0x55) {
-                sample_.chip_soc = ConfigureBq27220();
-                if (!sample_.chip_soc) {
-                    ESP_LOGW(TAG, "operation=soc_config result=failed fallback=voltage");
-                }
-            }
-            #endif
-            ResetDisplay();
-            full_confirmed_ = false;
-            ready_ = true;
-            next_error_us_ = 0;
-            ESP_LOGI(TAG, "online addr=0x%02x voltage=%u mV", addr_, static_cast<unsigned>(mv));
-            return true;
+            break;
         }
     }
-    return false;
+    if (!mv) {
+        return false;
+    }
+    #if BOARD_BATTERY_USE_CHIP_SOC
+    // 欠压时让保护任务尽快读取电压和电流，充电恢复后再配置。
+    deferred_config_ = addr_ == 0x55 && mv <= CX25601N_UV_SHUTDOWN_MV;
+    if (addr_ == 0x55 && !deferred_config_) {
+        sample_.chip_soc = ConfigureBq27220();
+        if (!sample_.chip_soc) {
+            // 配置耗时较长，回退到电压换算时重新采样。
+            mv = 0;
+            ESP_LOGW(TAG, "operation=soc_config result=failed fallback=voltage");
+        }
+    }
+    #endif
+    ResetDisplay();
+    full_confirmed_ = false;
+    next_error_us_ = 0;
+    ready_ = true;
+    SampleLevel(mv);
+    if (!ready_) {
+        return false;
+    }
+    #ifdef BOARD_CX2271_SENSE_MILLIOHM
+    // 欠压暂缓或配置失败时保留重新探测请求，电压采样仍可用。
+    const int model = cx2271 ? 1 : 0;
+    if (cache_model && cached != model && (cx2271 || !BOARD_BATTERY_USE_CHIP_SOC || sample_.chip_soc) &&
+        (!settings.SetInt("gauge", model) || !settings.Commit())) {
+        ESP_LOGW(TAG, "operation=cache_model result=failed");
+    }
+    #endif
+    ESP_LOGI(TAG, "online addr=0x%02x voltage=%u mV", addr_, static_cast<unsigned>(mv ? mv : sample_.mv));
+    return true;
 }
 
 bool BatteryGauge::ReadSample(bool voltage, int32_t& sample) {
@@ -196,96 +254,87 @@ bool BatteryGauge::ReadSample(bool voltage, int32_t& sample) {
     return true;
 }
 
-bool __attribute__((noinline)) BatteryGauge::ReadMeasurement(bool voltage, int32_t& sample) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return EnsureReady() && ReadSample(voltage, sample);
+bool BatteryGauge::ReadVoltageAndCurrent(uint16_t& mv, int16_t& ma) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    return lock && EnsureReady() && ReadVoltageAndCurrentLocked(mv, ma);
 }
 
-bool BatteryGauge::ReadVoltageMv(uint16_t& mv) {
-    int32_t sample = 0;
-    if (!ReadMeasurement(true, sample)) {
+bool BatteryGauge::ReadVoltageAndCurrentLocked(uint16_t& mv, int16_t& ma, int32_t voltage) {
+    int32_t current = 0;
+    if ((!voltage && !ReadSample(true, voltage)) || !ReadSample(false, current)) {
         return false;
     }
-    mv = static_cast<uint16_t>(sample);
+    mv = static_cast<uint16_t>(voltage);
+    ma = static_cast<int16_t>(current);
     return true;
 }
 
-bool BatteryGauge::ReadCurrentMa(int16_t& current_ma) {
-    int32_t sample = 0;
-    if (!ReadMeasurement(false, sample)) {
-        return false;
-    }
-    current_ma = static_cast<int16_t>(sample);
-    return true;
-}
-
-int BatteryGauge::ApplyMonoStep(int target_pct, bool charging) {
-    target_pct = (target_pct / kSocStepPct) * kSocStepPct;
-
-    const int64_t now = esp_timer_get_time();
-    if (displayed_soc_ < 0) {
-        displayed_soc_ = target_pct;
-        last_soc_step_us_ = now;
-        return displayed_soc_;
-    }
-
-    if (now - last_soc_step_us_ < kSocStepUs) {
-        return displayed_soc_;
-    }
-
-    if (charging || BOARD_BATTERY_LINEAR) {
-        if (target_pct > displayed_soc_) {
-            displayed_soc_ += kSocStepPct;
-            last_soc_step_us_ = now;
-        }
-    } else {
-        if (target_pct < displayed_soc_) {
-            displayed_soc_ -= kSocStepPct;
-            last_soc_step_us_ = now;
-        }
-    }
-    return displayed_soc_;
-}
-
-void BatteryGauge::PublishLevel(int level) {
-    const bool charging = sample_.ma > 5 && level < 100;
-    const bool discharging = sample_.ma < -5;
+void BatteryGauge::PublishLevel(int level, bool charging, bool discharging) {
     battery_snapshot_.store(
         0x100u | static_cast<uint32_t>(level) | (charging ? 0x200u : 0) | (discharging ? 0x400u : 0),
         std::memory_order_release);
 }
 
 bool BatteryGauge::GetBatteryLevel(int& level, bool& charging, bool& discharging, Sample* sample) {
+    #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool ready = EnsureReady();
-    bool valid = false;
-    if (ready) {
-        #if BOARD_BATTERY_USE_CHIP_SOC
-        valid = sample_.chip_soc ? SampleBq27220() : SampleVoltageLevel();
-        #else
-        valid = SampleVoltageLevel();
-        #endif
+    const bool valid = SampleLevel();
+    const bool have_sample = true;
+    #else
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock) {
+        if (sample) {
+            *sample = {};
+        }
+        return false;
     }
+    const bool valid = EnsureReady() && SampleLevel();
+    const bool have_sample = ready_;
+    #endif
     if (!valid) {
         battery_snapshot_.store(0, std::memory_order_release);
     }
     if (sample) {
-        *sample = ready && ready_ ? sample_ : Sample{};
+        *sample = have_sample ? sample_ : Sample{};
     }
-    return valid && GetCachedBatteryLevel(level, charging, discharging);
+    return GetCachedBatteryLevel(level, charging, discharging);
 }
 
-bool BatteryGauge::SampleVoltageLevel() {
-    sample_.mv = 0;
-    int32_t voltage = 0;
-    int32_t current = 0;
-    if (!ReadSample(true, voltage) || !ReadSample(false, current)) {
+bool BatteryGauge::SampleLevel(int32_t initial_mv) {
+    #if BOARD_BATTERY_USE_CHIP_SOC
+    if (sample_.chip_soc) {
+        return SampleBq27220();
+    }
+    #endif
+    #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+    (void)initial_mv;
+    voltage_valid_until_us_ = BluetoothAudio_PollBattery(sample_.percent, sample_.mv);
+    sample_.charge = LiteChargeGetStatus();
+    if (!sample_.mv || sample_.charge == LiteChargeState::Unavailable) {
         full_above_since_us_ = 0;
         return false;
     }
-    sample_.mv = static_cast<uint16_t>(voltage);
-    sample_.ma = static_cast<int16_t>(current);
-    const uint16_t mv = sample_.mv;
+    const bool full_signal = sample_.charge == LiteChargeState::Full;
+    const bool exit_full = !full_signal;
+    const int charge_dir = sample_.charge == LiteChargeState::Discharging ? -1 : 1;
+    const bool charging = sample_.charge == LiteChargeState::Charging;
+    #else
+    sample_.mv = 0;
+    if (!ReadVoltageAndCurrentLocked(sample_.mv, sample_.ma, initial_mv)) {
+        full_above_since_us_ = 0;
+        return false;
+    }
+    #if BOARD_BATTERY_USE_CHIP_SOC
+    if (deferred_config_ && sample_.mv > kBatteryEmptyMv) {
+        ready_ = false;
+        return false;
+    }
+    #endif
+    const bool full_signal = sample_.mv >= kFullConfirmMv;
+    const bool exit_full = sample_.mv < kFullExitMv;
+    const bool charging = sample_.ma > 5;
+    const int charge_dir = charging ? 1 : (sample_.ma < -5 ? -1 : 0);
+    #endif
     const int64_t now = esp_timer_get_time();
     if (now < sample_ready_at_us_) {
         return false;
@@ -294,62 +343,58 @@ bool BatteryGauge::SampleVoltageLevel() {
         full_above_since_us_ = 0;
     }
     last_sample_us_ = now;
-    const bool raw_charging = sample_.ma > 5;
-    // 两条曲线的百分比不能混合滤波；保留显示值及正常步进限制。
-    if (displayed_soc_ >= 0 && raw_charging != (last_charge_dir_ > 0)) {
-        filter_primed_ = false;
+    // 切换充放电方向时重新计时，切换曲线时清空旧滤波值。
+    if (charge_dir != last_charge_dir_) {
+        if ((charge_dir > 0) != (last_charge_dir_ > 0)) {
+            filter_primed_ = false;
+        }
+        last_charge_dir_ = charge_dir;
+        last_soc_step_us_ = now;
     }
     float smoothed;
     if (!filter_primed_ || now - last_filter_us_ >= kSamplePeriodUs) {
-        smoothed = FilterPush(VoltageToPercent(mv, raw_charging));
+        // Lite 无电流测量，始终按放电曲线换算。
+        smoothed = FilterPush(VoltageToPercent(sample_.mv, sample_.ma > 5));
         last_filter_us_ = now;
     } else {
         smoothed = filter_sum_ / kFilterSize;
     }
-    int target = static_cast<int>(smoothed);
-    if (target < 0) {
-        target = 0;
-    }
-    if (target > 100) {
-        target = 100;
-    }
 
-    bool full_ok = false;
-    if (mv >= kFullConfirmMv) {
-        if (full_above_since_us_ == 0) {
-            full_above_since_us_ = now;
-        }
-        full_ok = (now - full_above_since_us_ >= kFullHoldUs);
-    } else {
+    if (!full_signal) {
         full_above_since_us_ = 0;
-    }
-    if (full_ok) {
+    } else if (!full_above_since_us_) {
+        full_above_since_us_ = now;
+    } else if (now - full_above_since_us_ >= kFullHoldUs) {
         full_confirmed_ = true;
     }
-    if (mv < kFullExitMv) {
+    if (exit_full) {
         full_confirmed_ = false;
     }
-    if (target >= 100 && !full_confirmed_) {
-        target = 100 - kSocStepPct;
-    }
-    if (full_confirmed_) {
-        target = 100;
-    }
 
-    const bool discharging = sample_.ma < -5;
-    const int charge_dir = raw_charging ? 1 : (discharging ? -1 : 0);
-
-    if (displayed_soc_ >= 0 && charge_dir != last_charge_dir_) {
+    // 未确认满电时保留最后一档，尾充结束后仍允许步进到 100%。
+    const int stepped = static_cast<int>(smoothed) / kSocStepPct * kSocStepPct;
+    const int target = full_confirmed_ ? 100 : std::clamp(stepped, 0, 100 - kSocStepPct);
+    if (displayed_soc_ < 0) {
+        displayed_soc_ = target;
         last_soc_step_us_ = now;
-        last_charge_dir_ = charge_dir;
-    } else if (displayed_soc_ < 0) {
-        last_charge_dir_ = charge_dir;
+    } else if (now - last_soc_step_us_ >= kSocStepUs) {
+        const bool increasing = charge_dir > 0 || full_confirmed_;
+        if (increasing ? target > displayed_soc_ : target < displayed_soc_) {
+            displayed_soc_ += increasing ? kSocStepPct : -kSocStepPct;
+            last_soc_step_us_ = now;
+        }
     }
-
-    // 尾充终止后电流可归零，已确认满电仍允许沿步进升至 100%。
-    PublishLevel(ApplyMonoStep(target, raw_charging || full_confirmed_));
+    PublishLevel(displayed_soc_, charging && displayed_soc_ < 100, charge_dir < 0);
     return true;
 }
+
+#if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+BatteryGauge::Sample BatteryGauge::GetCachedSample() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // 串口应答过期不影响独立采集的供电状态。
+    return esp_timer_get_time() <= voltage_valid_until_us_ ? sample_ : Sample{.charge = sample_.charge};
+}
+#endif
 
 bool BatteryGauge::GetCachedBatteryLevel(int& level, bool& charging, bool& discharging) const {
     const auto snapshot = battery_snapshot_.load(std::memory_order_acquire);
@@ -371,8 +416,15 @@ void BatteryGauge::ResetDisplay() {
 }
 
 void BatteryGauge::ResumeFromStandby() {
+    // 取消待机时，后台配置可能尚未完成，由初始化任务发布首次采样。
+    if (initializing_) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     ResetDisplay();
+    #if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+    sample_ = {};
+    #endif
     #if BOARD_BATTERY_USE_CHIP_SOC
     if (ready_ && sample_.chip_soc) {
         SampleBq27220();
@@ -387,7 +439,7 @@ bool __attribute__((noinline)) BatteryGauge::ReportError(const char* stage, int 
     const int64_t now = esp_timer_get_time();
     if (now >= next_error_us_) {
         ESP_LOGW(TAG, "addr=0x%02x stage=%s reg=0x%02x code=0x%x", addr_, stage, reg, static_cast<unsigned>(code));
-        next_error_us_ = now + 10LL * 1000 * 1000;
+        next_error_us_ = now + kRetryDelayUs;
     }
     return false;
 }
@@ -436,20 +488,4 @@ float BatteryGauge::FilterPush(float sample) {
     filter_sum_ += sample;
     filter_idx_ = (filter_idx_ + 1) % kFilterSize;
     return filter_sum_ / kFilterSize;
-}
-
-extern "C" signed int battery_get_bat_voltage(void) {
-    uint16_t mv = 0;
-    if (!BatteryGauge::GetInstance().ReadVoltageMv(mv)) {
-        return 0;
-    }
-    return static_cast<signed int>(mv);
-}
-
-extern "C" signed int battery_get_bat_current(void) {
-    int16_t ma = 0;
-    if (!BatteryGauge::GetInstance().ReadCurrentMa(ma)) {
-        return 0;
-    }
-    return static_cast<signed int>(ma) * 10000;
 }

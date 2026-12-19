@@ -12,7 +12,7 @@
 #include "boards/common/storage/sd_access.h"
 #include "call_log.h"
 #include "infra/storage/sd_paths.h"
-#include "phone_storage.h"
+#include "infra/storage/json_file.h"
 #include "sysmgmt/tasks/task_executor.h"
 
 static constexpr const char* kTag = "CallLog";
@@ -71,8 +71,8 @@ static std::vector<CallLogEntry> BuildCallLogSnapshot(const CallLogEntry* newer,
 }
 
 static bool LoadFile(std::vector<CallLogEntry>& out) {
-    PhoneStorageJson root(nullptr, cJSON_Delete);
-    if (!PhoneStorageRead(kTag, SD_PATH_CALL_LOG, kMaxFileBytes, root)) {
+    JsonFileRoot root(nullptr, cJSON_Delete);
+    if (!ReadJsonFile(kTag, SD_PATH_CALL_LOG, kMaxFileBytes, root)) {
         return false;
     }
     if (!root) {
@@ -114,7 +114,7 @@ static bool LoadFile(std::vector<CallLogEntry>& out) {
 }
 
 static bool SaveFile(const std::vector<CallLogEntry>& entries) {
-    PhoneStorageJson root(cJSON_CreateObject(), cJSON_Delete);
+    JsonFileRoot root(cJSON_CreateObject(), cJSON_Delete);
     cJSON* calls = root ? cJSON_AddArrayToObject(root.get(), "calls") : nullptr;
     if (!calls) {
         ESP_LOGE(kTag, "operation=save stage=json result=no_memory");
@@ -133,7 +133,7 @@ static bool SaveFile(const std::vector<CallLogEntry>& entries) {
             return false;
         }
     }
-    return PhoneStorageWrite(kTag, SD_PATH_TELEPHONY, SD_PATH_CALL_LOG, root.get());
+    return WriteJsonFile(kTag, SD_PATH_TELEPHONY, SD_PATH_CALL_LOG, root.get());
 }
 
 static void CallLogWorker() {

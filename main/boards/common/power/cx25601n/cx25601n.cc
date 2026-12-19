@@ -42,7 +42,6 @@ static constexpr uint8_t REG_UNLOCK = 0x70;
 
 static constexpr int I2C_TIMEOUT_MS = 100;
 static constexpr int OTG_ENTRY_DELAY_MS = 30;
-static constexpr int32_t kUvBatfetShutdownMv = 3100;  // 无适配器且 ≤3.1V → BATFET Shutdown
 
 static power_i2c_t s_bus{};
 static bool s_bus_valid = false;
@@ -109,11 +108,6 @@ static esp_err_t set_vreg_hw_mv(uint32_t mv) {
     return err;
 }
 
-static int32_t ibat_to_ma(int32_t ibat_scaled) {
-    int32_t ma = ibat_scaled / 1000;
-    return ma > 0 ? ma : 0;
-}
-
 static void apply_vreg_fixed(uint32_t mv) {
     if (mv < CX25601N_VREG_MIN_MV) {
         mv = CX25601N_VREG_MIN_MV;
@@ -163,32 +157,34 @@ static void kick_recharge(int32_t vbat, uint32_t vreg_target) {
 static void charger_vreg_task(void* arg) {
     (void)arg;
 
+    auto& gauge = BatteryGauge::GetInstance();
+    uint32_t interval_ms = 2000;
     while (true) {
+        vTaskDelay(pdMS_TO_TICKS(interval_ms));
         const uint32_t vreg_target = s_vreg_vol_mv;
-        const int32_t vbat_peek = battery_get_bat_voltage();
-        const bool below_cutoff = (vreg_target >= CX25601N_VREG_MIN_MV && vreg_target <= CX25601N_VREG_MAX_MV &&
-                                   vbat_peek >= 2500 && static_cast<uint32_t>(vbat_peek) < vreg_target);
-        vTaskDelay(pdMS_TO_TICKS(below_cutoff ? 2000 : 10000));
-
         if (vreg_target < CX25601N_VREG_MIN_MV || vreg_target > CX25601N_VREG_MAX_MV) {
             continue;
         }
 
         apply_vreg_fixed(vreg_target);
-
-        const int32_t vbat = battery_get_bat_voltage();
-        const int32_t ima = ibat_to_ma(battery_get_bat_current() / 10);
+        uint16_t vbat = 0;
+        int16_t ima = 0;
+        if (!gauge.ReadVoltageAndCurrent(vbat, ima)) {
+            interval_ms = 500;
+            continue;
+        }
+        const bool vbat_below = vbat < vreg_target;
+        interval_ms = vbat_below ? 2000 : 10000;
         uint8_t stat = 0;
         const bool have_stat = (cx25601n_get_chrg_stat(&stat) == ESP_OK);
         const bool idle = have_stat && (stat == CX25601N_CHG_STAT_NOT);
-        const bool vbat_below = (vbat >= 2500 && static_cast<uint32_t>(vbat) < vreg_target);
 
         int level = -1;
         bool charging = false;
         bool discharging = false;
-        const bool have_level = BatteryGauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
+        const bool have_level = gauge.GetCachedBatteryLevel(level, charging, discharging);
         const bool empty = have_level && level == 0;
-        const bool low_voltage = vbat >= 2500 && vbat <= kUvBatfetShutdownMv;
+        const bool low_voltage = vbat <= CX25601N_UV_SHUTDOWN_MV;
 
         // 无外部输入时，低电压或有效显示电量为 0% 均提示后断电；低电压提示优先。
         if (!s_battery_shutdown_done && (low_voltage || empty)) {
@@ -210,7 +206,7 @@ static void charger_vreg_task(void* arg) {
                     }
                 }
             }
-        } else if (s_battery_shutdown_done && !empty && vbat > kUvBatfetShutdownMv + 100) {
+        } else if (s_battery_shutdown_done && !empty && vbat > CX25601N_UV_SHUTDOWN_MV + 100) {
             s_battery_shutdown_done = false;
         }
 

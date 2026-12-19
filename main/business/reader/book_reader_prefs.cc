@@ -75,6 +75,7 @@ static int s_underline = 0;
 static std::atomic<int> s_background{0}; // 壁纸能力可在后台提交阅读背景选择
 static int s_shake_turn = 0;
 static int s_shake_level = 3;
+static int s_auto_turn = 0;
 static int s_auto_turn_seconds = BOARD_READER_AUTO_TURN_SECONDS;
 static int s_writing_mode = kBookReaderWritingHorizontal;
 static int s_text_align = kBookReaderTextAlignJustify;
@@ -219,6 +220,7 @@ static void LoadFromNvs() {
         const int mapped = old_level <= kLegacyDefaultLevel ? (old_level - 1) / 2 : (old_level * 2 - 4) / 3;
         s_shake_level = std::clamp(mapped, 1, 5);
     }
+    s_auto_turn = settings.GetInt("auto_turn", 0) != 0;
     s_auto_turn_seconds = std::clamp<int>(settings.GetInt("auto_turn_s", BOARD_READER_AUTO_TURN_SECONDS),
                                           BOARD_READER_AUTO_TURN_MIN_SECONDS, BOARD_READER_AUTO_TURN_MAX_SECONDS);
     s_writing_mode = settings.GetInt("writing_mode", 0) == 1 ? 1 : 0;
@@ -275,6 +277,7 @@ enum class BookPrefsPersistKind : uint8_t {
     kInlineImages = 18,
     kFooterLayout = 19,
     kTextAlign = 20,
+    kAutoTurn = 21,
     kCount,
 };
 
@@ -331,6 +334,9 @@ static void PersistOne(BookPrefsPersistArg* p) {
                 break;
             case BookPrefsPersistKind::kAutoTurnSeconds:
                 settings.SetInt("auto_turn_s", p->ival);
+                break;
+            case BookPrefsPersistKind::kAutoTurn:
+                settings.SetInt("auto_turn", p->ival);
                 break;
             case BookPrefsPersistKind::kShakeTurn:
                 settings.SetInt("shake_turn", p->ival);
@@ -973,6 +979,26 @@ void BookReaderPrefsSetShakeLevel(int value) {
     StartPersist(arg);
 }
 
+int BookReaderPrefsAutoTurn() {
+    BookReaderPrefsEnsureLoaded();
+    return s_auto_turn;
+}
+
+void BookReaderPrefsSetAutoTurn(int value) {
+    BookReaderPrefsEnsureLoaded();
+    value = value != 0;
+    if (s_auto_turn == value) {
+        return;
+    }
+    s_auto_turn = value;
+    auto* arg = NewPersistArg(BookPrefsPersistKind::kAutoTurn);
+    if (!arg) {
+        return;
+    }
+    arg->ival = value;
+    StartPersist(arg);
+}
+
 int BookReaderPrefsAutoTurnSeconds() {
     BookReaderPrefsEnsureLoaded();
     return s_auto_turn_seconds;
@@ -1047,5 +1073,6 @@ void BookReaderPrefsResetReading() {
     BookReaderPrefsSetPageTurn(BOARD_READER_PAGE_TURN_DEFAULT);
     BookReaderPrefsSetShakeTurn(0);
     BookReaderPrefsSetShakeLevel(3);
+    BookReaderPrefsSetAutoTurn(0);
     BookReaderPrefsSetAutoTurnSeconds(BOARD_READER_AUTO_TURN_SECONDS);
 }

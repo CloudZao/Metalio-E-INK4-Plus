@@ -791,10 +791,7 @@ lv_obj_t* PagerScreen::Create() {
     s_gap = kScreenListGap;
     const int width = LV_HOR_RES - 2 * side;
     auto* header = ScreenCreatePageHeader(root, status.height);
-    auto* title = ScreenCreatePageTitle(header, LangString_SETTINGS_PAGER_MANAGE, side);
-    if (!UiThemeIsReading()) {
-        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_LEFT, 0);
-    }
+    ScreenCreatePageTitle(header, LangString_SETTINGS_PAGER_MANAGE, side);
     const int top = status.height + kScreenListContentTop;
     const int navigation = SettingsCreateNavigation(root);
     s_body = Container(root, width, LV_VER_RES - top - UiSx(12) - navigation);

@@ -2,7 +2,7 @@
 #include <stdbool.h>
 
 /**
- * @brief 在 EPD/I2C 初始化后、触摸采样及后台任务启动前检查并升级触摸固件
- * @return 未启用升级、版本无需更新或升级成功时返回 true，失败时返回 false
+ * @brief 在网络初始化前复位 FT6336U、按需升级固件并设置中断模式
+ * @return 芯片可用于触摸采样时返回 true
  */
-bool TouchFirmware_UpgradeOnBoot();
+bool TouchFirmware_PrepareOnBoot();

@@ -18,6 +18,8 @@
 #define NT26_MRDY_PIN GPIO_NUM_21  // NT26 MRDY
 #define NT26_SRDY_PIN GPIO_NUM_5   // NT26 SRDY
 #define BOARD_HAS_CELLULAR_VOICE 1 // 4G 语音：扩展器 PA_SWITCH 高电平功放切到 4G 通话，低电平为蓝牙芯片；麦克风直连 NT26
+#define BOARD_CELLULAR_HAS_EXTERNAL_SIM 1 // 是否装配外置 SIM 卡座
+#define BOARD_CELLULAR_INTERNAL_SIM_SLOT 1 // 内置 SIM 使用的模组通道
 
 #define BT_AUDIO_TX_PIN GPIO_NUM_48  // 蓝牙音频 UART TX
 #define BT_AUDIO_RX_PIN GPIO_NUM_47  // 蓝牙音频 UART RX
@@ -137,7 +139,7 @@
 #define BOARD_READER_PARA_GAP_MAX 104                 // 段距上限，像素
 #define BOARD_READER_AA_DEFAULT 0                     // 默认阅读抗锯齿开关
 #define BOARD_READER_AA_STRENGTH_DEFAULT 1            // 默认抗锯齿强度：0低、1中、2高
-#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒；开关仅当前会话生效
+#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒
 #define BOARD_READER_AUTO_TURN_MIN_SECONDS 5          // 自动翻页间隔下限，秒
 #define BOARD_READER_AUTO_TURN_MAX_SECONDS 45         // 自动翻页间隔上限，秒
 #define BOARD_READER_PAGE_TURN_DEFAULT 0              // 默认翻页方式：0滑动、2推白；须符合板卡能力

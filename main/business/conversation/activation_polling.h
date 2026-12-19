@@ -37,6 +37,9 @@ public:
     /** @brief 获取可跨任务使用的验证码副本 */
     std::string Code();
 
+    /** @brief 仅当绑定码变化时更新调用方的副本。 */
+    bool ReadCodeChanges(std::string& code);
+
     /** @brief 查询是否存在待绑定验证码 */
     bool HasCode();
 

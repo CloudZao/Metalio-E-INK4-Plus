@@ -311,40 +311,7 @@ static void OnFontHintView(lv_event_t* event) {
 }
 
 static void ShowMissingFontHint(void*) {
-    auto* bar = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(bar);
-    lv_obj_set_size(bar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    ScreenStyleToast(bar);
-    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(bar, 8, 0);
-    auto* notice = lv_label_create(bar);
-    lv_obj_remove_style_all(notice);
-    lv_label_set_text(notice, LangString_BOOK_FONT_COMPLETE_HINT);
-    lv_label_set_long_mode(notice, LV_LABEL_LONG_WRAP);
-    lv_obj_clear_flag(notice, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_set_style_max_width(notice, LV_HOR_RES - UiSx(160), 0);
-
-    auto* button = lv_obj_create(bar);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, LV_SIZE_CONTENT, kShelfViewBtnH);
-    lv_obj_set_style_pad_hor(button, UiSx(12), 0);
-    lv_obj_set_style_border_width(button, 2, 0);
-    lv_obj_set_style_border_color(button, UiColorForeground(), 0);
-    lv_obj_set_style_radius(button, UiSx(4), 0);
-    lv_obj_set_style_bg_color(button, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-    Book_DisableScroll(button);
-    HapticAttachClick(button);
-    lv_obj_add_event_cb(button, OnFontHintView, LV_EVENT_CLICKED, bar);
-    auto* label = lv_label_create(button);
-    lv_label_set_text(label, LangString_BOOK_FONT_HINT_VIEW);
-    lv_obj_set_style_text_font(label, Book_ItemFont(), 0);
-    lv_obj_set_style_text_color(label, UiColorForeground(), 0);
-    lv_obj_center(label);
-    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_delete_delayed(bar, 10000);
+    ScreenShowActionToast(LangString_BOOK_FONT_COMPLETE_HINT, LangString_BOOK_FONT_HINT_VIEW, OnFontHintView);
 }
 
 extern "C" {

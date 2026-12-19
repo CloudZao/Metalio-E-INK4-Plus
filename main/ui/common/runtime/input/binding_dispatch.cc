@@ -244,6 +244,14 @@ void BindingDispatch(BindingKey key, InputAction action) {
     }
     if (long_press) {
         s_long |= bit;
+        constexpr uint32_t volume_keys = (uint32_t{1} << static_cast<unsigned>(BindingKey::VolumeUp)) |
+                                         (uint32_t{1} << static_cast<unsigned>(BindingKey::VolumeDown));
+        if ((bit & volume_keys) && (s_held & volume_keys) == volume_keys &&
+            std::strcmp(VkKey_ActiveScreen(), "onboarding") == 0 && VkKey_OnLongPress("vk_volume_both")) {
+            // 离页后仍可能收到另一键的长按或松手点击，直到下次按下才恢复分发。
+            s_cancelled |= volume_keys;
+            return;
+        }
     }
     BindingMask mask = KeyBindingsGet(key, long_press);
     const bool reader_volume_key = VkKey_VolumeKeysTurnPages() &&

@@ -4,11 +4,7 @@
 #include <cstring>
 #include <string>
 #include <esp_log.h>
-#include <esp_system.h>
 #include <esp_wifi.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include "sysmgmt/system_control.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "assets/lang_config.h"
 #include "ui/apps/settings/network/network_keyboard.h"
@@ -74,11 +70,8 @@ void Network_OpenStatusOverlay(const char* msg) {
             }
         }
     }, LV_EVENT_DELETE, nullptr);
-    s_window_modal.Bind(mask, [](void*) {
-        if (!Network_State().restart_pending.load()) {
-            Network_CloseStatusOverlay();
-        }
-    }, nullptr, UiModalPolicy::Dismissible, [](void*) { Network_CloseStatusOverlay(); });
+    s_window_modal.Bind(mask, [](void*) { Network_CloseStatusOverlay(); }, nullptr,
+                        UiModalPolicy::Dismissible, [](void*) { Network_CloseStatusOverlay(); });
     lv_obj_update_layout(mask);
 
     lv_obj_t* card = lv_obj_create(mask);
@@ -99,12 +92,6 @@ void Network_OpenStatusOverlay(const char* msg) {
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(lbl, UiFont(), 0);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-}
-
-void Network_SetStatusOverlayText(const char* msg) {
-    if (Network_State().ui.status_msg != nullptr) {
-        lv_label_set_text(Network_State().ui.status_msg, msg != nullptr ? msg : "");
-    }
 }
 
 void Network_OnScreenUnload(lv_event_t* /*e*/) {

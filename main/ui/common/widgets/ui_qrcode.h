@@ -9,8 +9,14 @@ lv_obj_t* UiCreateQrCode(lv_obj_t* parent, lv_coord_t side);
 /** @brief 调整二维码及外框尺寸，调用后须重新编码内容。 */
 void UiResizeQrCode(lv_obj_t* qr, lv_coord_t side);
 
-/** @brief 更新传输二维码，编码失败时保留可定位日志。 */
-void ApQrPaint(lv_obj_t* qr, const char* text);
+/** @brief 创建纵向排列的二维码步骤，后续步骤在上方显示分隔线。 */
+lv_obj_t* UiCreateQrStep(lv_obj_t* parent, bool divider);
 
-/** @brief 按传输页面可用空间创建二维码。 */
-lv_obj_t* ApQrCreate(lv_obj_t* parent);
+/** @brief 根据可见内容的实测高度为一个或两个二维码分配等高空间，调整后需重新编码。 */
+void UiFitQrSteps(lv_obj_t* viewport, lv_obj_t* first, lv_obj_t* second = nullptr);
+
+/** @brief 更新二维码，编码失败时记录日志并返回 false。 */
+bool UiPaintQrCode(lv_obj_t* qr, const char* text);
+
+/** @brief 按页面可用空间创建二维码。 */
+lv_obj_t* UiCreateAutoQrCode(lv_obj_t* parent);

@@ -184,19 +184,25 @@ static void Home_RefreshInstalledApps(std::vector<AppStoreItem> items) {
     kSlashAppCount = static_cast<int>(kSlashApps.size());
 }
 
-static void Home_ApplyStorageApps(std::vector<AppStoreItem> items);
+static bool Home_TryApplyStorageApps(std::vector<AppStoreItem>&& items);
 
 static void Home_DeleteInstalledAppsTimer(lv_event_t* event) {
     lv_timer_delete(static_cast<lv_timer_t*>(lv_event_get_user_data(event)));
 }
 
 static void Home_PollInstalledApps(lv_timer_t* timer) {
-    if (lv_timer_get_user_data(timer) != Home_scr || Home_scr != lv_screen_active() ||
-        !SdCardManager::GetInstance().IsMounted()) {
+    if (lv_timer_get_user_data(timer) != Home_scr || Home_scr != lv_screen_active()) {
         return;
     }
     const auto change_count = AppStoreInstalledAppsChangeCount();
     if (s_home_loaded_change_count == change_count || s_home_failed_scan_change_count == change_count) {
+        return;
+    }
+    // 换卡或卸载后先撤下旧入口，即使新扫描无法开始。
+    if (!s_home_installed.empty() && !Home_TryApplyStorageApps({})) {
+        return;
+    }
+    if (!SdCardManager::GetInstance().IsMounted()) {
         return;
     }
     if (!s_home_scan) {
@@ -223,13 +229,9 @@ static void Home_PollInstalledApps(lv_timer_t* timer) {
         s_home_scan.reset();
         return;
     }
-    if (!EpdTryBeginUiRender()) {
+    if (!Home_TryApplyStorageApps(std::move(s_home_scan->installed))) {
         return;
     }
-    struct HomeScreenUiRenderGuard {
-        ~HomeScreenUiRenderGuard() { EpdEndUiRender(); }
-    } guard;
-    Home_ApplyStorageApps(std::move(s_home_scan->installed));
     s_home_loaded_change_count = change_count;
     s_home_scan.reset();
 }
@@ -242,6 +244,8 @@ static void Home_StartInstalledAppsTimer(lv_obj_t* screen) {
         return;
     }
     lv_obj_add_event_cb(screen, Home_DeleteInstalledAppsTimer, LV_EVENT_DELETE, timer);
+    // 立刻尝试提交扫描，避免首屏只显示内置应用后再补安装应用
+    lv_timer_ready(timer);
 }
 
 lv_obj_t* Home_apps = nullptr;
@@ -361,18 +365,23 @@ static void Home_CreatePageIndicator(lv_obj_t* screen) {
     Home_UpdatePageIndicator();
 }
 
-static void Home_ApplyStorageApps(std::vector<AppStoreItem> items) {
+static bool Home_TryApplyStorageApps(std::vector<AppStoreItem>&& items) {
+    if (!EpdTryBeginUiRender()) {
+        return false;
+    }
+    struct HomeScreenUiRenderGuard {
+        ~HomeScreenUiRenderGuard() { EpdEndUiRender(); }
+    } guard;
     const int old_pages = Home_PageCount();
     Home_RefreshInstalledApps(std::move(items));
     const int pages = Home_PageCount();
     if (Home_page < 0 || Home_page >= pages) {
         Home_page = 0;
     }
-    if (old_pages != pages && Home_scr != nullptr) {
+    if (old_pages != pages && Home_scr && (!UiThemeIsReading() || Home_apps)) {
         if (Home_page_lbl) {
             lv_obj_delete(Home_page_lbl);
         }
-        Home_page_lbl = nullptr;
         Home_CreatePageIndicator(Home_scr);
         if (Home_apps && !Home_slash_layout && !UiThemeIsReading() && HomeScreen::LoadCardStyle() != kHomeStylePixel) {
             lv_obj_t* hero = nullptr;
@@ -393,6 +402,7 @@ static void Home_ApplyStorageApps(std::vector<AppStoreItem> items) {
     // 只更新当前首页的应用区，不重新进入首页，也不请求切页推白。
     Home_FillAppsPage();
     ESP_LOGI(TAG, "app list ready count=%u", static_cast<unsigned>(s_home_installed.size()));
+    return true;
 }
 
 ScreenPaintCoalesce s_home_paint{};
@@ -509,6 +519,9 @@ void Home_OnHomeDeleted(lv_event_t* e) {
 void Home_LaunchAppAsync(void* user_data) {
     std::unique_ptr<AppEntry> entry(static_cast<AppEntry*>(user_data));
     if (entry == nullptr || (entry->create == nullptr && entry->installed_id.empty() && entry->builtin_id == UiAppId::None)) {
+        return;
+    }
+    if (!entry->installed_id.empty() && s_home_loaded_change_count != AppStoreInstalledAppsChangeCount()) {
         return;
     }
     ESP_LOGI(TAG, "operation=launch builtin=%u", static_cast<unsigned>(entry->builtin_id));
@@ -674,9 +687,8 @@ static lv_obj_t* CreateHomeScreen(bool apps) {
     }
     lv_obj_t* scr = lv_obj_create(nullptr);
     Home_scr = scr;
-    if (!UiThemeIsReading() || apps) {
-        Home_StartInstalledAppsTimer(scr);
-    }
+    // 阅读首页也提前扫描，进「我的应用」时列表通常已就绪
+    Home_StartInstalledAppsTimer(scr);
     lv_obj_set_style_bg_color(scr, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(scr, UiFont(), 0);
