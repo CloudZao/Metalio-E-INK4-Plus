@@ -9,6 +9,7 @@ import re
 
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"}
 INCLUDE = re.compile(r'^[\t ]*#[\t ]*include[\t ]+([^\n]+)', re.MULTILINE)
+RAW_SCREEN_LOAD = re.compile(r'\blv_(?:screen|scr)_load(?:_anim)?\s*\(')
 LAYERS = {"boards", "infra", "business", "sysmgmt", "ui", "assets"}
 SDK_MACROS = {
     "FT_FREETYPE_H": "freetype/freetype.h",
@@ -104,6 +105,11 @@ def check(root, databases=()):
             for match in re.finditer(r'\bxTaskCreate(?:PinnedToCoreWithCaps|PinnedToCore|WithCaps)?\s*\(', text):
                 line = text.count("\n", 0, match.start()) + 1
                 errors.append(f"main/{source.as_posix()}:{line}: dynamic tasks must use FirmwareCreateTask")
+        if (source != Path("ui/common/runtime/screen_common_nav.cc") and
+                source.parts[:4] != ("ui", "common", "drawing", "adapter")):
+            for match in RAW_SCREEN_LOAD.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                errors.append(f"main/{source.as_posix()}:{line}: load screens through the shared navigation API")
         for match in INCLUDE.finditer(text):
             operand = match[1].strip()
             location = f"main/{source.as_posix()}:{text.count(chr(10), 0, match.start()) + 1}"

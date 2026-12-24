@@ -166,7 +166,7 @@
 切块规则：尽量在 `0x1E` 或 UTF-8 码点边界切开；单段超过 `chunk_max_uncomp` 时按码点硬切。  
 设备与 Web 阅读器按 `\\n` 折行，按空格正常占位。
 
-**扫描 PDF（整页图）**：转换工具 `--pdf-pages-as-images` 将每页光栅化为 IMAGE 块，并置 Header `PAGE_IMAGES`；默认页图框 **480×720**（铺满阅读区全宽）；`chunk_max` 可升至设备硬上限 **49152**（与固件 `kMaxChunk` 一致，可容纳 480×720 A2I1）。页图另受 `--pdf-page-max` / `--pdf-page-scale` 约束。插图框 `--image-max` 亦支持 `orig`（不按最大框预缩小，仅受 chunk 预算约束，比例保持原图）。设备 / Web 模拟器对 `PAGE_IMAGES` 书：正文区无左右边距，图从 `(0,0)` 起按视口缩放显示。
+**扫描 PDF（整页图）**：转换工具 `--pdf-pages-as-images` 将每页光栅化为 IMAGE 块，并置 Header `PAGE_IMAGES`；默认页图框 **480×720**（铺满阅读区全宽）；`chunk_max` 可升至设备硬上限 **49152**（与固件 `kMaxChunk` 一致，可容纳 480×720 A2I1）。页图另受 `--pdf-page-max` / `--pdf-page-scale` 约束。插图框 `--image-max` 亦支持 `orig`（不按最大框预缩小，仅受 chunk 预算约束，比例保持原图）。设备对 `PAGE_IMAGES` 书：正文区无左右边距，图从 `(0,0)` 起按视口缩放显示。
 
 **A2I1 二值化（仅转换侧，默认）**：写出仍为 `fmt=3` A2I1；可选方法 `otsu`（默认）/ `bayer`（与固件 `GrayToL8Dither` 同构）/ `dither` / `sauvola` / `fixed`，以及对比度、固定阈值、Sauvola 窗口与 k。Web 可对 **PDF 页** 与 **EPUB 插图** 做「原色 | 灰度 | 二值」预览后再转换。阅读端（Web / ESP32）解码逻辑不变。
 

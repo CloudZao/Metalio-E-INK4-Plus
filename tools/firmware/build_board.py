@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-ALIASES = {"470": "metalio-e-ink4-plus", "397": "metalio-e-ink-4"}
+ALIASES = {"470": "metalio-e-ink4-plus", "397": "metalio-e-ink-4", "397-lite": "metalio-e-ink4-lite"}
 
 
 def board_target(defaults):
@@ -22,7 +22,7 @@ def board_target(defaults):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("board", help="470, 397, or a board directory name; append -global for Global")
+    parser.add_argument("board", help="470, 397, 397-lite, or a board directory name; append -global for Global")
     parser.add_argument("action", choices=["build", "reconfigure", "menuconfig"], nargs="?", default="build")
     parser.add_argument("--build-dir", type=Path)
     args = parser.parse_args()
@@ -40,8 +40,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     build = (args.build_dir or ROOT / "build" / args.board).resolve()
-    defaults = [ROOT / "sdkconfig.defaults"]
-    defaults.append(board_dir / "sdkconfig.defaults")
+    defaults = [ROOT / "sdkconfig.defaults", board_dir / "sdkconfig.defaults"]
     build.mkdir(parents=True, exist_ok=True)
     marker = build / "board-profile.txt"
     if marker.exists() and marker.read_text(encoding="utf-8").strip() != args.board:

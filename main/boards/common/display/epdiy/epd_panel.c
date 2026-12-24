@@ -51,11 +51,11 @@ bool EpdPanel_Init(void) {
 
     ESP_LOGI(TAG, "path: rotation=LANDSCAPE waveform=MY_WAVEFORM modes=%d hl.front=%p VE_pack=REV",
              MY_WAVEFORM.num_modes, (void*)s_hl.front_fb);
-    // TPS 就绪标志在 poweron 序列里置位；勿在上电前读 tps_ok
+    // 电源就绪标志在对应芯片的上电流程结束后置位。
     epd_poweron();
-    s_ready = epd_board_adapter_tps_ok();
+    s_ready = epd_board_adapter_pmic_ok();
     if (!s_ready) {
-        ESP_LOGE(TAG, "TPS not ready");
+        ESP_LOGE(TAG, "Panel PMIC not ready");
         return false;
     }
     epd_poweroff();

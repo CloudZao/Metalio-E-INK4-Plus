@@ -319,6 +319,8 @@ void epd_board_metalio_eink4_plus_ana_sw_set(bool high) {
     static bool s_gpio_ready = false;
     if (!s_gpio_ready) {
         gpio_reset_pin(ANA_SW_GPIO);
+        // 先写目标电平再启用输出，避免 GPIO36 短暂拉低导致 USB 断开。
+        gpio_set_level(ANA_SW_GPIO, high ? 1 : 0);
         gpio_set_direction(ANA_SW_GPIO, GPIO_MODE_OUTPUT);
         s_gpio_ready = true;
     }

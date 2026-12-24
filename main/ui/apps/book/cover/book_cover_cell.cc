@@ -7,10 +7,8 @@
 #include "ui/common/widgets/screen_text.h"
 #include "ui/apps/book/cover/book_cover_cell.h"
 #include "assets/lang_config.h"
-#include "business/reader/list_thumbnail_cache.h"
 #include "business/reader/reader.h"
 #include "ui/common/runtime/haptic_feedback.h"
-#include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/apps/book/book_font_runtime.h"
 #include "ui/apps/book/book_screen_priv.h"
 #include "ui/apps/book/book_text_util.h"
@@ -19,30 +17,83 @@
 #include "business/reader/book_reader_prefs.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
 #include "ui/apps/book/shelf/book_shelf_ops.h"
+#include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/widgets/screen_options.h"
+#include "ui/common/widgets/reading_assets.h"
 
-lv_obj_t* CreateCoverSlot(lv_obj_t* parent, const BookInfo& info, lv_coord_t w, lv_coord_t h, RasterImage* cover_out,
-                          bool* need_embed_fill, bool directory) {
-    if (need_embed_fill != nullptr) {
-        *need_embed_fill = false;
+lv_coord_t ReadingCoverCaptionHeight() {
+    return std::max<lv_coord_t>(ReadingY(62), ScreenTextHeight(UiFont(UiFontRole::Caption)) + ReadingY(24));
+}
+
+lv_obj_t* CreateReadingCoverCaption(lv_obj_t* parent, const std::string& title, lv_coord_t width, int pct_x10,
+                                     bool directory) {
+    const int inset = ReadingX(4);
+    const int inner = width - 2 * inset;
+    auto* caption = lv_obj_create(parent);
+    lv_obj_remove_style_all(caption);
+    const int height = ReadingCoverCaptionHeight();
+    lv_obj_set_size(caption, width, height);
+    lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, 0);
+    ReadingSetSurface(caption, directory ? ReadingSurface::FolderTitle : ReadingSurface::Standard);
+    Book_DisableScroll(caption);
+    lv_obj_clear_flag(caption, LV_OBJ_FLAG_CLICKABLE);
+    EpdSetContentRole(caption, EpdContentRole::UiAntialias);
+
+    if (pct_x10 < 0) {
+        ReadingLine(caption, title.c_str(), UiFontRole::Caption, inset, 0, inner, height, LV_TEXT_ALIGN_CENTER);
+        return caption;
     }
+    // 固定预留完整百分比宽度，异步更新进度时书名保持原位。
+    const int percent_w = ScreenMeasureTextWidth(UiFont(UiFontRole::Caption), "100%");
+    const int title_w = inner - percent_w - ReadingX(4);
+    const int line_h = height - ReadingY(22);
+    ReadingLine(caption, title.c_str(), UiFontRole::Caption, inset, 0, title_w, line_h);
+    ReadingLine(caption, "", UiFontRole::Caption, width - inset - percent_w, 0, percent_w, line_h,
+                LV_TEXT_ALIGN_RIGHT);
+    auto* progress = lv_bar_create(caption);
+    lv_obj_remove_style_all(progress);
+    lv_obj_set_size(progress, width - 2 * ReadingX(10), ReadingY(9));
+    lv_obj_align(progress, LV_ALIGN_BOTTOM_MID, 0, -ReadingY(9));
+    lv_bar_set_range(progress, 0, 1000);
+    lv_obj_set_style_radius(progress, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(progress, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(progress, UiColorBackground(), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(progress, UiColorForeground(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(progress, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(progress, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_clear_flag(progress, LV_OBJ_FLAG_CLICKABLE);
+    Book_DisableScroll(progress);
+    UpdateReadingCoverProgress(caption, pct_x10);
+    return caption;
+}
+
+void UpdateReadingCoverProgress(lv_obj_t* caption, int pct_x10) {
+    const int progress = std::clamp(pct_x10, 0, 1000);
+    if (auto* bar = lv_obj_get_child_by_type(caption, 0, &lv_bar_class)) {
+        lv_bar_set_value(bar, progress, LV_ANIM_OFF);
+    }
+    if (auto* value = lv_obj_get_child_by_type(caption, 1, &lv_label_class)) {
+        lv_label_set_text_fmt(value, "%d%%", progress / 10);
+    }
+}
+
+lv_obj_t* CreateCoverSlot(lv_obj_t* parent, const BookInfo& info, lv_coord_t w, lv_coord_t h, bool directory) {
     lv_obj_t* host = lv_obj_create(parent);
     lv_obj_remove_style_all(host);
     lv_obj_set_size(host, w, h);
-    lv_obj_set_style_pad_all(host, kCoverFrameBorder, 0);
-    lv_obj_set_style_bg_color(host, UiColorSurface(0xF0F0F0), 0);
-    lv_obj_set_style_bg_opa(host, LV_OPA_COVER, 0);
-    StyleBookCoverFrame(host);
+    const auto& shelf = Book_State().shelf;
+    if (shelf.reading_layout && lv_obj_get_screen(parent) == shelf.list_scr) {
+        ReadingSetSurface(host, directory ? ReadingSurface::FolderPreview : ReadingSurface::Standard);
+        EpdSetContentRole(host, EpdContentRole::UiAntialias);
+    } else {
+        lv_obj_set_style_pad_all(host, kCoverFrameBorder, 0);
+        lv_obj_set_style_bg_color(host, UiColorSurface(0xF0F0F0), 0);
+        StyleBookCoverFrame(host, false);
+    }
     lv_obj_clear_flag(host, LV_OBJ_FLAG_CLICKABLE);
     Book_DisableScroll(host);
 
-    if (cover_out != nullptr) {
-        cover_out->Reset();
-    }
-    lv_obj_t* img = lv_image_create(host);
-    EpdSetContentRole(img, EpdContentRole::Cover);
-    lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t* ph_lbl = lv_label_create(host);
     lv_label_set_text(ph_lbl, directory ? LangString_BOOK_FOLDER : FormatLabel(info.format));
     lv_obj_set_style_text_font(ph_lbl, Book_ListFont(), 0);
@@ -54,21 +105,6 @@ lv_obj_t* CreateCoverSlot(lv_obj_t* parent, const BookInfo& info, lv_coord_t w, 
     }
     lv_obj_center(ph_lbl);
     lv_obj_clear_flag(ph_lbl, LV_OBJ_FLAG_CLICKABLE);
-    bool cached = false;
-    if (!directory && cover_out) {
-        cached = GetListThumbnail(info.path.c_str(), CoverFrameInner(w), CoverFrameInner(h), info.file_size, info.mtime,
-                                  *cover_out);
-        if (cached) {
-            lv_image_set_src(img, &cover_out->dsc);
-            lv_obj_center(img);
-            lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(ph_lbl, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (need_embed_fill) {
-        *need_embed_fill = !directory && !cached && cover_out && !info.path.empty() &&
-                           !ListThumbnailUnavailable(info.path.c_str(), info.file_size, info.mtime);
-    }
     return host;
 }
 
@@ -88,19 +124,22 @@ lv_obj_t* CreateBookCoverCell(lv_obj_t* parent, const BookInfo& info, int index,
     Book_DisableScroll(cell);
     lv_obj_set_user_data(cell, reinterpret_cast<void*>(static_cast<intptr_t>(index)));
     HapticAttachClick(cell);
-    lv_obj_add_event_cb(cell, directory ? OnShelfFolderClicked : OnBookRowClicked, LV_EVENT_CLICKED,
+    lv_obj_add_event_cb(cell, directory ? OnShelfFolderClicked : OnBookRowClicked,
+                        long_press_delete ? LV_EVENT_SHORT_CLICKED : LV_EVENT_CLICKED,
                         reinterpret_cast<void*>(static_cast<intptr_t>(index)));
     if (long_press_delete) {
         lv_obj_add_event_cb(cell, OnBookRowLongPressed, LV_EVENT_LONG_PRESSED,
                             reinterpret_cast<void*>(static_cast<intptr_t>(index)));
     }
 
-    auto cover = std::make_unique<RasterImage>();
-    bool need_embed_fill = false;
-    lv_obj_t* host = CreateCoverSlot(cell, info, cell_w, cover_h, cover.get(), &need_embed_fill, directory);
-    cover_store.push_back(std::move(cover));
-    if (!directory && (need_embed_fill || st.shelf.back_root == BookUiState::NavRoot::kShelf)) {
-        EnqueueListCoverFill(info, CoverFrameInner(cell_w), CoverFrameInner(cover_h), host, cover_store.back().get());
+    const bool reading = st.shelf.reading_layout;
+    auto* host = CreateCoverSlot(cell, info, cell_w, cover_h, directory);
+    if (reading && directory) {
+        EnqueueListCoverFill(info, cell_w, cover_h, host, nullptr);
+    } else if (!directory) {
+        cover_store.push_back(std::make_unique<RasterImage>());
+        EnqueueListCoverFill(info, reading ? cell_w : CoverFrameInner(cell_w), reading ? cover_h : CoverFrameInner(cover_h),
+                             host, cover_store.back().get());
     }
 
     const int pct_x10 =
@@ -116,7 +155,14 @@ lv_obj_t* CreateBookCoverCell(lv_obj_t* parent, const BookInfo& info, int index,
         }
     }
 
-    if (show_title) {
+    if (reading) {
+        lv_obj_set_style_layout(cell, LV_LAYOUT_NONE, 0);
+        lv_obj_set_height(cell, cover_h + ReadingCoverCaptionHeight());
+        lv_obj_set_style_radius(cell, ReadingX(9), 0);
+        lv_obj_set_style_clip_corner(cell, true, 0);
+        CreateReadingCoverCaption(cell, info.title, cell_w,
+                                  directory ? -1 : Book_CachedProgressX10OrZero(info.path.c_str()), directory);
+    } else if (show_title) {
         const lv_font_t* item_font = Book_ItemFont();
         lv_obj_t* title = lv_label_create(cell);
         lv_obj_set_width(title, cell_w);
@@ -128,28 +174,17 @@ lv_obj_t* CreateBookCoverCell(lv_obj_t* parent, const BookInfo& info, int index,
         lv_label_set_text(title, clipped.c_str());
         lv_obj_clear_flag(title, LV_OBJ_FLAG_CLICKABLE);
     }
-    if (long_press_delete && st.shelf.shelf_multi) {
-        lv_obj_t* check = lv_obj_create(cell);
-        lv_obj_remove_style_all(check);
-        lv_obj_set_size(check, kShelfCoverCheckSize, kShelfCoverCheckSize);
-        lv_obj_set_style_bg_color(check, UiColorBackground(), 0);
-        lv_obj_set_style_bg_opa(check, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(check, UiColorForeground(), 0);
+    if (long_press_delete) {
+        const auto size = reading ? kShelfCheckSize : kShelfCoverCheckSize;
+        auto* check = ScreenCreateSelectionCheckbox(cell, size, Book_ItemFont(), false);
         lv_obj_set_style_border_width(check, 2, 0);
         lv_obj_set_style_radius(check, LV_RADIUS_CIRCLE, 0);
         lv_obj_add_flag(check, LV_OBJ_FLAG_FLOATING);
-        lv_obj_add_flag(check, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(check, LV_OBJ_FLAG_EVENT_BUBBLE);
-        lv_obj_set_pos(check, cell_w - kShelfCoverCheckSize / 2, 0);
-        Book_DisableScroll(check);
-
-        if (ShelfItemSelected(index)) {
-            lv_obj_t* mark = lv_label_create(check);
-            lv_label_set_text(mark, "√");
-            lv_obj_set_style_text_font(mark, Book_ItemFont(), 0);
-            lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
-            lv_obj_center(mark);
-            lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(check, LV_OBJ_FLAG_HIDDEN);
+        if (reading) {
+            lv_obj_align(check, LV_ALIGN_TOP_RIGHT, -ReadingX(7), ReadingY(7));
+        } else {
+            lv_obj_set_pos(check, cell_w - kShelfCoverCheckSize / 2, 0);
         }
     }
 

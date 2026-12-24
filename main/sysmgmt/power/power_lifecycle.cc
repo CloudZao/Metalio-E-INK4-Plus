@@ -10,6 +10,7 @@
 #include "business/app_store/app_files.h"
 #include "infra/tasks/task_create.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
+#include "business/network/network_settings.h"
 #include "business/network/wifi_setup.h"
 #include "business/app_store/app_camera_preview.h"
 #include "sysmgmt/system_state.h"
@@ -21,7 +22,8 @@
 #include "boards/common/board/board.h"
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/board/nt26_board.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/input/input.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/cx25601n.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/storage/sd_access.h"
@@ -59,7 +61,7 @@ static void NetworkPowerRestored(bool recover) {
     if (auto* cell = CellularBoard()) {
         cell->OnPowerRestored();
         if (recover) {
-            cell->RecoverAfterPowerOnAsync();
+            PowerLifecycleResumeCellular();
         }
     }
 }
@@ -76,12 +78,17 @@ static void NotifyNetworkChanged() {
 }
 
 static void PowerOffTask(void*) {
+    BatteryGauge::GetInstance().SetInitializationPaused(true);
     TtfConvertCancel();
-    const int64_t font_deadline = esp_timer_get_time() + 30000000;
-    while ((TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy()) && esp_timer_get_time() < font_deadline) {
+    const int64_t prepare_deadline = esp_timer_get_time() + 30000000;
+    const auto pending = [] {
+        return TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy() ||
+               BatteryGauge::GetInstance().IsInitializing();
+    };
+    while (pending() && esp_timer_get_time() < prepare_deadline) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    esp_err_t result = (TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy()) ? ESP_ERR_TIMEOUT : power_hw_prepare_power_off();
+    esp_err_t result = pending() ? ESP_ERR_TIMEOUT : power_hw_prepare_power_off();
     if (result == ESP_OK) {
         power_hw_pa_set(false);
         const auto sd = power_hw_sd_restore();
@@ -115,6 +122,7 @@ static void PowerOffTask(void*) {
         while (!ScreenLvAsyncUrgent([](void*) {
             UiRollbackPowerOff();
             s_power_off_started.store(false);
+            BatteryGauge::GetInstance().SetInitializationPaused(PowerLifecycleIsStandby());
         })) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
@@ -159,6 +167,11 @@ void PowerLifecycleInit() {
 
 void PowerLifecycleResumeCellular() {
     if (auto* cell = CellularBoard()) {
+        // 手动切卡由切卡流程统一重连，避免先启动旧卡注册占用模组。
+        const auto request = NetworkSettingsCurrent();
+        if (request && request->operation == NetworkSettingsOperation::SwitchSim) {
+            return;
+        }
         cell->RecoverAfterPowerOnAsync();
     }
 }
@@ -210,7 +223,9 @@ bool PowerLifecycleIsStandby() {
 }
 
 void PowerLifecycleSetStandby(bool standby) {
+    InputSetStandby(standby);
     s_system_standby.store(standby, std::memory_order_release);
+    BatteryGauge::GetInstance().SetInitializationPaused(standby || PowerLifecycleIsPoweringOff());
 }
 
 esp_err_t PowerLifecycleBeginBatteryShutdown(bool low_voltage) {
@@ -250,8 +265,7 @@ void PowerLifecycleResumeStandbyActivities() {
     BlePageTurnerSetStandby(false);
     UiResumeStandbyApplications();
 
-    // 清除待机前电量，待唤醒负载稳定 3s 后重新校准。
-    Bq27220Gauge::GetInstance().ResetFilter();
+    BatteryGauge::GetInstance().ResumeFromStandby();
     if (auto* disp = LVAdapterDisplay::Instance()) {
         disp->UpdateStatusBar(true);
     }
@@ -295,6 +309,9 @@ bool PowerLifecycleIsPoweringOff() {
 }
 
 const char* PowerLifecyclePendingStandbyWork() {
+    if (BatteryGauge::GetInstance().IsInitializing()) {
+        return "battery_gauge";
+    }
     if (AppFilesBusy()) {
         return "app_files";
     }

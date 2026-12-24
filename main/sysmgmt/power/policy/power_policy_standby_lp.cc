@@ -3,6 +3,7 @@
 #include <esp_sleep.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "config.h"
 #include "infra/storage/key_bindings.h"
 #include "infra/tasks/task_create.h"
 #include "sysmgmt/system_state.h"
@@ -43,43 +44,34 @@ static bool PollStandbyPhysicalKeys() {
         PowerPolicyRequestDismissStandbyOverlay();
         return true;
     }
-    const bool power_long = InputTakeShutdownRequest();
-    const bool power_short = InputTakePowerClick();
-    const uint32_t power_bit = 1u << static_cast<unsigned>(BindingKey::Power);
-    if ((power_long || power_short) && !(s_standby_consumed & power_bit)) {
-        s_standby_consumed |= power_bit;
-        if (DispatchStandbyBinding(BindingKey::Power, power_long)) return true;
-    }
     const uint32_t latch = power_hw_take_key_wake_latch();
-    for (unsigned key = 0; key < 4; ++key) {
+    for (unsigned key = 0; key < InputKeyCount; ++key) {
         const auto binding = static_cast<BindingKey>(key);
-        if (!KeyBindingsNeedsWake(binding)) continue;
         const auto input = static_cast<InputKey>(key);
+        int64_t held_us = 0;
+        const bool sampled = InputTakeStandbyPress(input, &held_us);
+        if (!KeyBindingsNeedsWake(binding)) {
+            continue;
+        }
         const uint32_t bit = 1u << key;
         const bool down = InputKeyIsDown(input);
         if (s_standby_consumed & bit) {
             if (!down) s_standby_consumed &= ~bit;
             continue;
         }
-        if (!(latch & bit) && !down) continue;
+        if (!sampled && !(latch & bit) && !down) {
+            continue;
+        }
         const int threshold = key == static_cast<unsigned>(BindingKey::Power) ? kPowerLongPressMs : kBootLongPressMs;
-        const int64_t started = esp_timer_get_time();
+        const int64_t started = esp_timer_get_time() - held_us;
         while (InputKeyIsDown(input) && esp_timer_get_time() - started < threshold * 1000LL) {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
         const bool long_press = esp_timer_get_time() - started >= threshold * 1000LL;
         s_standby_consumed |= bit;
-        if (key == static_cast<unsigned>(BindingKey::Power)) {
-            InputTakePowerClick();
-            InputTakeShutdownRequest();
-        }
         if (DispatchStandbyBinding(binding, long_press)) return true;
     }
     return false;
-}
-
-static bool HandleGpioWakeFromLightSleep() {
-    return PollStandbyPhysicalKeys();
 }
 
 static bool DelayMsWithStandbyKeyPoll(uint32_t delay_ms) {
@@ -205,9 +197,10 @@ static bool RunLightSleepSlice() {
     CloseStandbyAwakeSegmentLocked();
     xSemaphoreGive(power_policy_mu);
 
-    ESP_LOGI(TAG, "LP phase pre_sleep max_us=%llu", static_cast<unsigned long long>(slice));
+    const int64_t sleep_start_us = esp_timer_get_time();
+    ESP_LOGD(TAG, "LP phase pre_sleep max_us=%llu", static_cast<unsigned long long>(slice));
     const esp_err_t sleep_result = power_hw_light_sleep_once(slice);
-    ESP_LOGI(TAG, "LP phase post_sleep");
+    ESP_LOGD(TAG, "LP phase post_sleep");
     if (sleep_result != ESP_OK) {
         xSemaphoreTake(power_policy_mu, portMAX_DELAY);
         OpenStandbyAwakeSegmentLocked();
@@ -220,7 +213,7 @@ static bool RunLightSleepSlice() {
     if (IsKeyWakeCause(cause)) {
         ESP_LOGI(TAG, "key wake cause=%d", static_cast<int>(cause));
         // GPIO2 为共享中断，不能仅凭 EXT1 原因合成电源键短按。
-        if (HandleGpioWakeFromLightSleep()) {
+        if (PollStandbyPhysicalKeys()) {
             return true;
         }
         xSemaphoreTake(power_policy_mu, portMAX_DELAY);
@@ -230,10 +223,15 @@ static bool RunLightSleepSlice() {
     }
     if (cause == ESP_SLEEP_WAKEUP_TIMER) {
         xSemaphoreTake(power_policy_mu, portMAX_DELAY);
-        power_policy_standby_elapsed_us += static_cast<int64_t>(slice);
+        // 板级定时器可能为按键采样提前唤醒。
+        power_policy_standby_elapsed_us += esp_timer_get_time() - sleep_start_us;
         OpenStandbyAwakeSegmentLocked();
         xSemaphoreGive(power_policy_mu);
+        #if defined(BOARD_STANDBY_KEY_POLL_US) && BOARD_STANDBY_KEY_POLL_US > 0
+        return PollStandbyPhysicalKeys();
+        #else
         return false;
+        #endif
     }
     ESP_LOGW(TAG, "light sleep wake cause=%d, skip slice", static_cast<int>(cause));
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
@@ -329,7 +327,7 @@ static void StandbyLpTask(void* /*arg*/) {
         }
 
         s_standby_consumed = 0;
-        for (unsigned key = 0; key < 4; ++key) {
+        for (unsigned key = 0; key < InputKeyCount; ++key) {
             if (InputKeyIsDown(static_cast<InputKey>(key))) s_standby_consumed |= 1u << key;
         }
 
@@ -380,6 +378,7 @@ static void StandbyLpTask(void* /*arg*/) {
             power_hw_sd_restore();
             PowerLifecycleResumeCellular();
             InputTakePowerClick();
+            InputTakeShutdownRequest();
             // Do not depend on MainEventLoop, which may still be waiting for a
             // network request. Retry the LVGL queue with the wake request intact.
             while (StandbyPresentation::IsActive() && !ScreenLvAsyncUrgent([](void*) { StandbyPresentation::FinishWake(); })) {

@@ -17,13 +17,6 @@ typedef struct {
     uint32_t context; // 与该次按压对应的早震状态
 } touch_input_point_t;
 
-typedef struct {
-    bool ok;
-    uint32_t samples, read_errors, irqs;
-    int last_error, raw_x, raw_y, irq_level, pause_depth;
-} touch_input_stats_t;
-touch_input_stats_t touch_input_stats(void);
-
 typedef enum {
     TouchInputSampleReleased,  // 正常抬起
     TouchInputSamplePressed,   // 按下或移动，坐标有效
@@ -38,8 +31,8 @@ typedef enum {
 typedef uint32_t (*touch_input_sample_cb_t)(touch_input_sample_state_t state, int raw_x, int raw_y, int lx, int ly);
 
 /**
- * @brief 复位并探测 FT6336U；GPIO5 下降沿中断 + 独立 feed 任务
- * @return true 芯片有应答
+ * @brief 在 FT6336U 就绪后配置下降沿中断并启动采样任务
+ * @return 中断和采样任务就绪时返回 true
  */
 bool touch_input_init(void);
 
@@ -73,11 +66,6 @@ void touch_input_set_ui_suppress(bool suppress);
  * @note 保留已采样的 press/release；恢复后继续交付，避免刷屏吞掉点击
  */
 void touch_input_set_feed_paused(bool paused);
-
-/**
- * @brief 触控芯片是否已探测成功
- */
-bool touch_input_ok(void);
 
 #ifdef __cplusplus
 }

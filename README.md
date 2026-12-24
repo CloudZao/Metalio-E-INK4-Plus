@@ -13,7 +13,7 @@
 
 - [Multi-board architecture, UI layout and integration](docs/hardware-adaptation.md)
 
-Build profiles: `470`, `397`, `470-global` and `397-global`. Activate ESP-IDF 6.1, then run `python tools/firmware/build_board.py <profile>`. Each profile uses a separate build directory. Hardware-specific constraints and resources are described in the integration guide.
+Build profiles include `470`, `397`, `397-lite` and their `-global` variants. Activate ESP-IDF 6.1, then run `python tools/firmware/build_board.py <profile>`. Each profile uses a separate build directory. Hardware-specific constraints and resources are described in the integration guide.
 
 - [App Store](docs/app-store_en.md)
 - [ELF app developer guide](tools/elf_app/README.md)
@@ -53,7 +53,7 @@ ELF apps install independently on SD and support host-managed HTTP/HTTPS, WebSoc
 | **MCU** | **ESP32-S31** (RISC-V; Flash **16 MB**, Octal PSRAM @ **200 MHz**) |
 | **Display** | 4.7" parallel e-paper, ED047TC2_1216; FT6336U touch; dual-channel frontlight |
 
-Product data lives under SD `metalio/e-ink/`. Cloud APIs use **ink-screen** push and library sync. The e-paper UI uses full / partial refresh; lists and the reader do not scroll.
+Product data lives under SD `metalio/e-ink/`. The device supports cloud content push and reading progress sync. The e-paper UI uses full / partial refresh; lists and the reader do not scroll.
 
 > Compared with [Metalio E-Ink 4](https://github.com/CloudZao/Metalio-E-INK4): Plus moves to **ESP32-S31**, a **larger parallel** panel + frontlight, and a different pin / USB architecture. Do not reuse the 397 SPI pin map.
 
@@ -68,6 +68,7 @@ Product data lives under SD `metalio/e-ink/`. Cloud APIs use **ink-screen** push
 
 ### 2.2 E-paper reading
 
+- **Audiobook playback**: Online narration, speed and voice selection, previews and a stop timer require compatible service configuration. See [audiobook playback](docs/audiobook-playback-controls.en.md).
 - **E-paper UI**: LVGL I1 / A2I1 via EPDiy; full and partial refresh; page the reader with bezel keys or volume keys (TCA9555 **P1.0** + / **P1.1** -); Settings lists move by viewport, show a scrollbar and stop between text lines
 - **Logical UI size**: 680x1212 with 2px insets on all sides; standby and shutdown use the full 684x1216 panel (`DISPLAY_CONTENT_*` in `config.h`).
 - **Library**: 3x3 cover grid -> detail -> body; `.ebook` / `.epub` / `.txt`
@@ -82,6 +83,8 @@ Product data lives under SD `metalio/e-ink/`. Cloud APIs use **ink-screen** push
 ### 2.3 Local multimodal features
 
 - **4G calls**: domestic cellular 397 and 470 devices support external-SIM dialing, contacts and outgoing call history. See [device use](docs/device-guide.md#4g-calls) for requirements and limits.
+- **SMS**: domestic cellular variants support messaging, conversation search and incoming alerts. See [device use](docs/device-guide.md#sms) for requirements and limits.
+- **Files**: browse the SD card, search, sort, create folders, rename, move and delete entries. See [device use](docs/device-guide.md#files) for operations and limits.
 - **Daily checklist**: cloud sync + local cache (also shown on classic standby)
 - **Wallpaper**: SD gallery; standby and power-off can each use a fullscreen wallpaper or a transparent wallpaper over the current screen
 - **Transfer**: cloud push of books, wallpapers, fonts to SD
@@ -114,7 +117,7 @@ PA enable is TCA9555 **P0.4** (`PA_EN`, NS4150 CTRL), policy-driven (phone/BT / 
 
 ## 3. Use cases
 
-The first home page enables these six apps (`home_screen.cc` -> `kApps[]`):
+The first page of the default theme includes these six apps.
 
 | App | Typical use |
 |:---|:---|
@@ -441,7 +444,7 @@ In Baiwen AI, ask the assistant to look at or identify something to request a ph
 
 ## 11. Built-in apps
 
-Home list: `home_screen.cc` -> `kApps[]` (max 6 per page).
+See `home_screen.cc` for pagination of built-in and installed apps.
 
 ### 11.0 Home apps
 
@@ -473,14 +476,14 @@ See `main/ui/apps/assistant/README.md`.
 - **Photo questions**: Baiwen supports one pending photo, a floating thumbnail, deletion and an overlay viewer. Send submits a default image question over WebSocket after upload; releasing a photo-associated recording uploads the image before submitting the recording end message. A new recording replaces the previous question without cancelling its upload. Ordinary recordings do not include earlier photos. The backend must enable vision. See [assistant screen](main/ui/apps/assistant/README.md) for protocol and retry behavior.
 - Server sends **A2UI**; device pages by glyph metrics; `vk_prev` / `vk_next`
 - **Create Daily checklist by voice**: conversation can create todos on the cloud checklist and refresh local `checklist_cache`
-- Session may persist under `/sdcard/metalio/e-ink/chat_log/` (cleared on boot; RAM-only without SD)
-- Image cache: `.../a2ui_cache/` (cleared on boot)
+- Session may persist under `/sdcard/metalio/e-ink/temp/bwchat/messages/` (cleared on boot, kept in memory without an SD card)
+- Image cache: `.../temp/bwchat/images/` (cleared on boot)
 - Settings -> Conversation follows server TTS preference
 
 ### 11.3 Reader (book)
 
 - Path: `/sdcard/metalio/e-ink/books` (user-facing `metalio/e-ink/books`)
-- Formats: `.ebook` / `.epub` / `.txt`; legacy `.txt.idx` for resume compatibility; side-car cover `.a2i1`
+- Formats: `.ebook` / `.epub` / `.txt`; legacy `.txt.idx` for resume compatibility; cover cache in `.a2l8` or `.a2i1` format
 - EPUB chapter navigation reads EPUB 3 nav with EPUB 2 NCX fallback, retains directory hierarchy, and opens the page containing each target anchor. Native directory targets start a new page even when several chapters share one content document; duplicate targets do not add blank pages. Multiple entries may target the same content document. Missing anchors fall back to the document start. Text EPUBs without a usable native directory show no table of contents; spine file numbers are not inserted as body headings. Navigation is parsed as a stream without fixed file-size or entry-count limits; capacity depends on available memory. Nesting depth is limited to 64 and labels to 1,024 bytes. Failed navigation parsing falls back to NCX when available. Image and cover loading skip navigation parsing. Horizontal EPUB and .ebook text uses glyph widths for English word wrapping: after reserving room for a hyphen, words move to the next line when more than five letters remain; otherwise a display-only hyphen marks the split. Words wider than a full line are split across lines. If the first contents target follows the first book page, the nine-row contents view includes a Home entry. Its label follows the book language: EPUB uses the OPF language declaration; missing declarations, TXT and .ebook use a bounded heuristic over chapter titles, with Home as the fallback.
 - Page numbers show the current page within the current chapter. Percentages follow source content positions; only the active chapter is paginated. Chapter transitions show “Loading chapter…” when necessary. TXT files without detected chapters use streaming page turns and display `--/--` for page totals. Resume first shows one page from a stable source anchor, then completes chapter pagination and contents structure in the background, retaining legacy compatibility. Background scans, structural caching and limitations are described in [reader scheduling](docs/ui-scheduling.md).
 - Reading settings → Text layout → Illustrations is enabled by default and saved automatically. Turn it off to replace book images with “[Illustration]” and reflow the text. The Chinese interface shows “[插图]”. Turn it back on to restore images.
@@ -497,7 +500,7 @@ See `main/ui/apps/assistant/README.md`.
 - Reading settings → Orientation: portrait, left landscape, right landscape, or auto; the selection is saved. Auto works in the reading page, reading settings, fonts, bookmarks, and contents. It uses the SC7A20H gravity readings and rotates after the detected orientation remains stable for 0.8 seconds. Ambiguous readings keep the current orientation; upside-down portrait is excluded from auto mode. While the new page layout is pending, a loading message replaces only the reading content, leaving menus, navigation, and standby available. The current page replaces the message when ready. Leaving the reader restores portrait.
 - Reading settings → Page turn settings: slide or white wipe; the selection is saved. White wipe runs right to left for the next page and left to right for the previous page in either orientation. Required cleaning uses a full refresh.
 - Reading settings → Page turn settings also offers Shake to turn (off by default). Rightward movement relative to the current screen orientation turns to the next page; leftward movement turns to the previous page. Each accepted gesture has a 0.6-second cooldown; vertical and out-of-plane movements are excluded. Sensitivity ranges from 1 to 5 (default 3), with higher levels requiring less movement. Both settings are saved. Shake detection pauses during menus, standby, touch input, and page updates.
-- Boot may sync progress via `library/sync`
+- Reading progress syncs automatically after the first connection following startup. For manual sync, tap the icon at the top right of the shelf in Reading Theme (4.7-inch models only) or select **Sync progress** on the reading home page in other themes. See the [device guide](docs/device-guide.md#reading).
 - PC conversion: `tools/ebook/README.md`
 
 ### 11.4 Wallpaper and standby
@@ -537,7 +540,7 @@ APP push writes books, fonts and wallpapers to SD in fixed-size chunks without a
 | **Wi-Fi** | Automatic discovery, saved and other networks, connection details and signal strength |
 | **Bluetooth** | Audio modes, device information, sender devices and HID key tests |
 | **Page turner** | Auto-connect, current device and device management |
-| **Theme** | White background / Dotted gray / Black border / Slash grid / Pixel Vision |
+| **Theme** | White background / Dotted gray / Black border / Slash grid / Pixel Vision / Reading Theme (4.7-inch models only) |
 | **System font** | Opens at the current font; preview and apply TTF/OTF files from `fonts_ttf`. Uses built-in text while restoring the font after standby; a failed startup or standby restore shows a dialog with the default font in use |
 | **Frontlight** | Frontlight mode and brightness |
 | **Screen** | Refresh modes and VCOM calibration; black-depth options appear without valid calibration; the [VCOM factory tool](tools/vcom/README.md) supports programming, verified readback and cloud sync |
@@ -568,15 +571,13 @@ Product root: `/sdcard/metalio/e-ink/` (`sd_paths.h`)
 | `.../wallpaper` | Wallpapers and shutdown art |
 | `.../fonts`, `.../fonts_ttf` | Reader `.ef` fonts, extension `.fontpack` files and `.ttf` / `.otf` fonts |
 | `.../fonts_ime/zh-CN` | Chinese input dictionary and licenses |
-| `.../settings` | Wi-Fi configuration; `books/` stores reading positions, time and bookmarks; `sysmgmt/logs/` stores runtime logs and crash dumps |
-| `.../temp/books` | `cache/` stores rebuildable covers, page counts and TXT indexes; `work/` stores pagination work files |
+| `.../settings` | System and network settings, reading records and app state. `system/logs/` holds runtime logs and crash dumps. |
+| `.../temp/books` | `cache/` stores rebuildable covers and reading indexes. `work/` stores pagination work files |
 | `.../temp/bwchat` | `images/` stores chat images; `messages/` stores session JSON for the current boot, cleared on startup |
-| `.../temp/wallpaper` | `work/` stores image processing and preview work files; `meta/` stores wallpaper names |
-| `.../temp/transfer/work` | Download and preview work files owned by the transfer app |
+| `.../temp/wallpaper` | `work/` holds wallpaper work files and replacement backups. `meta/` stores wallpaper names |
+| `.../apps`, `.../temp/app_store` | Installed ELF apps and store download and installation files |
 
-See [SD storage and data management](docs/sd-storage.md) for recovery, sidecar compatibility and cleanup rules. Back up reading positions, bookmarks and other important data before clearing temporary files or organizing books and wallpaper on a computer.
-
-Deleting books or wallpaper on the device also cleans their associated data. Direct deletion through a computer USB drive bypasses this cleanup. See [SD data management](docs/sd-storage.md) for the detailed effects.
+Deleting a book on the device removes its covers and indexes but keeps progress and bookmarks. Deleting files on a computer skips this cleanup. Back up important data first. Avoid clearing all of `temp/` because it may hold the only copy of a wallpaper awaiting recovery. See [SD storage and data management](docs/sd-storage.md) for paths, developer guidelines and cleanup rules.
 
 ---
 
@@ -596,7 +597,7 @@ See the [ble_chip Bluetooth audio protocol](docs/ble_chip-audio-protocol.md) for
 
 ESP32-S31 sends AT commands over **UART1** (115200, GPIO 39/38). Settings -> Bluetooth embeds `BluetoothScreen`. This is **not** the ESP Classic Bluetooth stack.
 
-Bluetooth settings lists the Bluetooth name, firmware version, reset action, and current mode. The Bluetooth name is read-only; renaming is not exposed in the interface. Opening the page queries both name and firmware version. Tap to refresh queries `AT+GVER=1` from the firmware row; the row stays disabled until a valid version arrives or the five-second wait ends. Tap to reset Bluetooth chip runs directly from its row. Mode buttons are arranged in two columns and switch directly when tapped. A fixed-height area below shows only the selected mode description. The Bluetooth settings pane does not scroll. In Bluetooth transmit mode, Bluetooth device manager opens a full-screen view for scanning, connecting, and selecting music or call audio. The top status bar remains visible; there is no upper-left back button. Short or long Home returns to Bluetooth settings first.
+Bluetooth settings shows the device name and offers firmware updates, chip reset and mode selection. In Bluetooth transmit mode, opening Bluetooth device manager scans for nearby devices. Tap a nearby device to connect. Open a saved device to check its status, connect or remove the record. Switching devices and clearing the current pairing require Bluetooth firmware V1.14 or later. Use the upper-left back button or Home to return one level at a time.
 
 | Mode | AT sequence (each ends with `\r\n`) | Meaning | How to enter |
 |:---:|:---|:---|:---|
@@ -617,7 +618,7 @@ Mode 5 provides an HID shortcut test entry at the bottom of Bluetooth settings. 
 
 | Item | Requirement |
 |:---|:---|
-| **ESP-IDF** | **v6.1** (must match repo `sdkconfig` / S31 support) |
+| **ESP-IDF** | **v6.1** (with ESP32-S31 support) |
 | **Target** | `esp32s31` (preconfigured; usually no `set-target`) |
 | **Board** | Metalio E-Ink4-Plus (`main/boards/metalio-e-ink4-plus/`) |
 | **OS** | Linux / macOS / Windows (WSL2 recommended) |
@@ -643,7 +644,7 @@ git clone <your-repo-url>
 cd xingzhi-ai-470
 ```
 
-> Repo ships a board-tuned `sdkconfig`; typically `idf.py build` is enough.
+> In a fresh checkout, `idf.py build` defaults to the domestic 470. The build generates a local `sdkconfig` from the shared and board-specific `sdkconfig.defaults` files.
 
 ### 13.4 Key config summary
 
@@ -666,7 +667,7 @@ cd xingzhi-ai-470
 idf.py build
 ```
 
-International variants use the `470-global` or `397-global` build profile and share the corresponding hardware. They use Wi-Fi only and hide WorkBuddy on home. English is the default without a saved language preference; saved preferences take priority. Cloud AI still requires compatible service configuration and device binding; binding does not imply a purchased plan. See [multi-board configuration](docs/hardware-adaptation.md) and [International usage](docs/device-guide.md#international-variants).
+International variants use the `470-global`, `397-global` or `397-lite-global` build profile and share the corresponding hardware. They use Wi-Fi only and hide WorkBuddy on home. English is the default without a saved language preference; saved preferences take priority. Cloud AI still requires compatible service configuration and device binding; binding does not imply a purchased plan. See [multi-board configuration](docs/hardware-adaptation.md) and [International usage](docs/device-guide.md#international-variants).
 
 ### 14.2 About sdkconfig
 
@@ -674,7 +675,7 @@ The aging counter and pixel clock fonts use native lossless LVGL compression. Th
 
 With CP936 selected, the build generates compact read-only mappings from the current SDK FatFS tables using `tools/firmware/generate_fatfs_cp936.py`. Unicode/OEM conversion uses these mappings; uppercase conversion remains in the SDK. Generation does not modify SDK files or filesystem data. These optimizations affect the application image only, with no changes to the partition layout, resource images or SD fonts.
 
-**Do not edit `sdkconfig` casually.** It is tuned for e-paper, PSRAM, and partitions. Bad edits can break refresh, Wi-Fi, or SD mount.
+Maintain shared settings in the root `sdkconfig.defaults` and board-specific settings in `main/boards/<board-directory>/sdkconfig.defaults`. The generated `sdkconfig` is local to your workspace. See [Build and flash](docs/hardware-adaptation.md#build-and-flash) to reproduce a configuration or switch boards.
 
 ### 14.3 Merge full firmware (release)
 
@@ -785,7 +786,9 @@ Plus is **S31 + parallel 4.7" + FT6336 + frontlight**. The 397 board is **S3 + S
 
 ### WorkBuddy
 
-The home screen shows six apps per page. Page two contains WorkBuddy; use the page keys to switch. The bottom dots only indicate the page and do not respond to taps; the active dot is larger. Page keys wrap between the first and last pages; holding a key cycles one page at a time. Page changes wipe the display to white before drawing the target page. The upper information area stays visible in each theme. Pressing Home on page two returns to the first home page; leaving WorkBuddy returns to the app page it was opened from. Pixel View labels the app buddy and uses the same icon display size as the other apps; other themes label it workbuddy.
+The default theme shows up to six apps per page. The bottom dots indicate the current page. The page keys wrap around. Hold a key to keep turning pages. Page changes wipe the screen to white before drawing the next page. Leaving an app returns to its page. Press Home to return to the first page. Pixel Vision labels WorkBuddy as buddy.
+
+On 4.7-inch models, select **Settings → Theme → Reading Theme** to apply the layout immediately. Home shows the current book, reading time and other recent books. The bottom bar appears on Home, the shelf, the app grid and Settings. It hides while a device test is running. See the [device guide](docs/device-guide.md#reading-theme).
 
 Pixel Vision loads the latest book's saved progress asynchronously on demand, without scanning or warming the library. Recent-reading filenames stay on one line, with middle ellipsis for long names and the extension retained. Today counts tasks scheduled for the current date; Done and Pending count all cached tasks, including undated tasks, matching the task app. Without cached data, counts show `--`. Before the device clock is set, only Today shows `--`.
 

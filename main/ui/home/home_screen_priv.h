@@ -49,10 +49,6 @@ constexpr lv_coord_t HOME_SLASH_PAD_SLANT = UiSx(10);
 constexpr lv_coord_t HOME_SLASH_PAD_COL = UiSx(14);
 constexpr lv_coord_t HOME_SLASH_NAME_NUDGE_R = UiSx(12);
 constexpr lv_coord_t HOME_SLASH_BORDER_W = UiSx(4);
-static_assert(BOARD_HOME_STYLE_DEFAULT >= HomeScreen::kCardStyleWhite &&
-              BOARD_HOME_STYLE_DEFAULT <= HomeScreen::kCardStylePixel);
-
-#define HOME_APP_CARD_STYLE_DEFAULT BOARD_HOME_STYLE_DEFAULT  // 默认首页主题，由板级配置维护
 
 constexpr const char* TAG = "HomeScreen";
 constexpr const char* kScreenId = "home";
@@ -95,8 +91,6 @@ extern lv_obj_t* Home_scr;
 extern int Home_page;
 extern bool Home_slash_layout;
 extern lv_coord_t Home_slash_apps_h;
-extern int Home_card_style;
-extern bool Home_card_style_ready;
 
 /** @brief 灰网点纹理图 */
 const lv_image_dsc_t* Home_GrayDitherImg();

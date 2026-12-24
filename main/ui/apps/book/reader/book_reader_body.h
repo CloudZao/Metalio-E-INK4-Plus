@@ -24,6 +24,9 @@ lv_obj_t* ResumeReaderScreen();
 /** @brief 渲染当前正文页 */
 void RenderReaderPage();
 
+/** @brief 启动时登记阅读字体和界面字库的缺字提示，一次开机只提示一次。 */
+void BookInstallMissingFontHint();
+
 /** @brief 清除旧正文，在阅读内容区显示加载提示，不遮挡阅读菜单 */
 void ShowReaderPageLoading();
 

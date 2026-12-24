@@ -17,15 +17,16 @@
 #include "epub_document.h"
 #include "reader_types.h"
 #include "txt_chapter.h"
-#ifndef EBOOK_EMULATOR
 #include "infra/diagnostics/firmware_memory.h"
-#endif
+
+struct BookSessionProgressBlob;
+enum class SdBookRecordStatus : uint8_t;
 
 // TXT / EPUB / EBOOK 阅读会话：先按源锚点生成一页预览，后台补齐结构缓存和当前章节分页。
 // TXT 目录按原始字节扫描；无可用目录时保留逐页流式阅读，不估算全书总页数。
 // EPUB 目录范围可细分同一个正文文件或跨正文文件；EBOOK 保留原始章节编号。
 // 正文分页存于 SD，内存只保留固定窗口及当前页；独立导航游标准备成功后由 UI 发布。
-// POS4 保存正文锚点、文件身份及阅读时长；保留 POS1/2/3 和 BKM1 的必要读取兼容。
+// 进度快照保存正文锚点、文件身份及阅读时长；兼容旧进度和 BKM1 书签。
 //
 // 阅读时长（单书）：
 // - 终身累计 reading_seconds_：跨日不清零；仅 Close/Open 边界重置内存，Open 后从 .pos 恢复
@@ -125,10 +126,8 @@ public:
 
     /** @brief 关闭旧会话并打开指定书籍，准备当前阅读位置；失败原因通过 Error 获取 */
     bool Open(const BookInfo& info);
-#ifndef EBOOK_EMULATOR
     /** @brief 删除书籍及关联数据并更新阅读统计；正在打开或阅读时拒绝删除。 */
     static bool DeleteFile(const char* book);
-#endif
 
     /** @brief 停止阅读计时、提交尚未接纳的最终进度并释放会话资源 */
     void Close();
@@ -159,14 +158,6 @@ public:
     /** @brief 获取供界面展示的作者信息 */
     const std::string& Author() const {
         return display_author_;
-    }
-
-    /** @brief 首次按目标框解码并缓存封面，无封面或解码失败时返回 false */
-    bool EnsureCover(int max_w, int max_h);
-
-    /** @brief 借用已准备的封面位图，尚未准备或失败时为空 */
-    const RasterImage& Cover() const {
-        return cover_;
     }
 
     /** @brief 获取当前阅读章节的页数，无目录 TXT 流式模式不提供总页数 */
@@ -237,11 +228,11 @@ public:
     /** @brief 接入已完成原子保存的书签快照，不访问存储。 */
     void AdoptBookmarks(BookBookmarkStore store) { bookmarks_ = std::move(store); }
 
-    /** @brief 按书签的稳定源位置导航，书签不可用或导航失败时返回 false */
-    bool GoToBookmark(uint32_t id);
-
-    /** @brief 加载正文引用的图片并适配目标框，优先复用页图缓存 */
-    bool LoadPageImage(const std::string& href, int max_w, int max_h, RasterImage& out);
+    /**
+     * @brief 按需创建并复用会话专用的 EPUB 图片读取对象，失败返回空指针
+     * @note 仅由串行图片工作任务调用；调用期间会话关闭和 SD 卸载必须等待任务结束。
+     */
+    EpubDocument* AcquirePageImageEpub();
 
     /** @brief 按资源路径和目标框匹配页图缓存，命中后拷贝到 out，不读盘 */
     bool TryCopyCachedPageImage(const std::string& href, int max_w, int max_h, RasterImage& out) const;
@@ -301,24 +292,27 @@ public:
         return page_images_mode_;
     }
 
-    /** @brief 读取最新进度的千分比，无有效百分比字段时返回 -1 */
-    static int PeekReadingProgressX10(const char* book_path);
-
-    /** @brief 读取最新进度中的累计阅读秒数，无时长字段时返回零 */
-    static uint32_t PeekReadingSeconds(const char* book_path);
-
-    /** @brief 读取单书今日阅读秒数，时钟无效或记录日期非今日时返回零，不改写文件 */
-    static uint32_t PeekReadingDailySeconds(const char* book_path);
-
-    // 一次打开 .pos 取进度/终身/当日（供开机上报等批量路径，避免连开三次）。
     struct ProgressPeek {
         int progress_x10 = -1;  // -1=无有效百分比
         uint32_t reading_seconds = 0;
-        uint32_t daily_seconds = 0;  // 已按「是否今日」过滤
     };
 
-    /** @brief 一次读取进度及累计、今日秒数，优先使用待执行快照，其次读取正式或可恢复记录 */
+    struct ReadingSyncPeek : ProgressPeek {
+        uint32_t today_reading_seconds = 0; // 上报时刻对应的北京时间当日累计
+        int64_t last_read_at_ms = 0; // 0 表示没有有效的结算时间
+    };
+
+    /** @brief 一次读取进度及累计秒数，优先使用待执行快照，其次读取正式或可恢复记录 */
     static ProgressPeek PeekProgress(const char* book_path);
+
+    /** @brief 读取指定进度记录，区分读取成功、缺失和无法读取。 */
+    static SdBookRecordStatus PeekProgressRecord(const char* progress_path, ReadingSyncPeek& out, int64_t reported_at_ms);
+
+    /** @brief 查询是否还有待交付的阅读进度。 */
+    static bool ProgressWritesPending();
+
+    /** @brief 移动文件及关联数据，阻止与阅读会话或进度写入冲突。 */
+    static bool RelocateLibraryPath(const char* from, const char* to);
 
     /** @brief 获取内存中已结算的累计阅读秒数，活动计时段需先停止或保存才能计入 */
     uint32_t ReadingSeconds() const {
@@ -342,8 +336,8 @@ public:
     }
 
     /**
-     * @brief 提交 POS4 正文锚点与进度快照；合并同书待执行写入，由存储任务落盘。
-     * @return 快照被接纳时返回 true；模拟器直接返回写盘结果。
+     * @brief 提交正文锚点与进度快照；合并同书待执行写入，由存储任务落盘。
+     * @return 快照被接纳时返回 true。
      */
     bool SaveProgress();
 
@@ -455,16 +449,18 @@ private:
         uint32_t day_id = 0;
         uint32_t daily_seconds = 0;
         bool has_daily = false;
-        bool has_source_anchor = false; // POS4 的稳定正文锚点
+        uint32_t beijing_day = 0; // 北京时间自 Unix 纪元起的日编号
+        uint32_t beijing_seconds = 0;
+        int64_t last_read_at_ms = 0;
+        bool has_source_anchor = false; // 稳定正文锚点
         BookSourcePosition source_anchor;
-        uint64_t file_size = 0; // POS4 书籍身份
+        uint64_t file_size = 0; // 书籍身份
         int64_t mtime = 0;
         uint32_t format = 0, parser_version = 0;
         bool has_txt_anchor = false;  // 是否有可用的 TXT 源字节锚点
         uint32_t txt_anchor = 0;      // TXT 页首源字节
         bool txt_para_start = true;   // 锚点是否为段落起始
     };
-    enum class PosLoadStatus : int8_t { kMissing = 0, kInvalid = -1, kOk = 1 };
 
     bool OpenImpl(const BookInfo& info);
     bool OpenTxt(const char* path, size_t known_size, const PosFileData& position);
@@ -516,12 +512,10 @@ private:
     mutable bool sd_handles_detached_ = false;  // 浅睡卸 SD 期间禁止再 fopen，避免句柄在 unmount 前被意外拉回
     static std::string TxtIndexPath(const char* txt_path);
     static std::string ProgressPath(const char* book_path);
-    static PosLoadStatus LoadPosFile(const char* pos_path, PosFileData& out);
-    static PosLoadStatus LoadPosFileOnce(const char* pos_path, PosFileData& out);
+    static void DecodeProgressSnapshot(const BookSessionProgressBlob& blob, PosFileData& out);
+    static SdBookRecordStatus LoadPosFile(const char* pos_path, PosFileData& out);
     // 本地日历日 YYYYMMDD；时钟不可信返回 0。
     static uint32_t LocalCalendarDayId();
-    // 若 day_id 对应今日秒数（时钟有效且日戳匹配）；否则 0。
-    static uint32_t DailySecondsIfToday(const PosFileData& data);
     uint32_t FontFingerprint() const;
     bool TryLoadLegacyTxtIndex(const char* txt_path, size_t file_size);
     void FoldReadingClock();
@@ -560,6 +554,7 @@ private:
     TextStyle text_style_;  // 导航游标复制的排版快照
 
     std::unique_ptr<EpubDocument> epub_;
+    std::unique_ptr<EpubDocument> page_image_epub_; // 图片任务独占，跨批次复用索引和文件句柄
     std::unique_ptr<EbookDocument> ebook_;
     // .ebook 可见章 → 文件章下标（跳过空章）
     std::vector<int> ebook_spine_;
@@ -610,8 +605,6 @@ private:
     std::vector<TocEntry> toc_;
     std::vector<BookSourcePosition> epub_toc_positions_;  // 原生目录映射到稳定正文块，随导航游标发布
 
-    RasterImage cover_;
-    bool cover_tried_ = false;
 
     struct CachedPageImage {
         std::string href;          // 书内资源路径
@@ -626,16 +619,17 @@ private:
     void ReclaimPageImagesLocked() const;
     mutable std::mutex page_image_cache_mu_;                   // 仅保护图片缓存，不持锁读盘或解码
     mutable std::vector<CachedPageImage> cached_page_images_;  // 从久未使用到最近使用排列
-    #ifndef EBOOK_EMULATOR
     static void ReclaimOptionalMemory(void* context);
     FirmwareCacheReclaimer memory_reclaimer_{ReclaimOptionalMemory, this}; // 先注销回调，再销毁缓存
-    #endif
 
     // 终身累计阅读秒；仅 Close/Open 边界重置内存，Open 后从 .pos 恢复
     uint32_t reading_seconds_ = 0;
     // 单书当日秒 + 对应本地日戳（YYYYMMDD；0=未知/未对时）
     uint32_t daily_seconds_ = 0;
     uint32_t reading_day_id_ = 0;
+    uint32_t beijing_day_ = 0; // 同步使用的北京时间日编号
+    uint32_t beijing_seconds_ = 0;
+    int64_t last_read_at_ms_ = 0; // 最近一次有效时长结算的 Unix 毫秒
     bool reading_clock_active_ = false;
     int64_t reading_clock_since_us_ = 0;  // esp_timer_get_time()，仅 active 时有效
 };

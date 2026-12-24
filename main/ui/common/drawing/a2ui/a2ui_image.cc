@@ -21,6 +21,7 @@
 #include "infra/network/http/api_http.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
 static const char* TAG = "a2ui_image";
 
@@ -549,13 +550,8 @@ static bool apply_image(lv_obj_t* img_obj, uint8_t* owned_blob, int blob_len, ui
     lv_obj_set_size(img_obj, static_cast<lv_coord_t>(out_w), static_cast<lv_coord_t>(out_h));
     lv_obj_set_style_bg_opa(img_obj, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(img_obj, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_invalidate(img_obj);
-    lv_obj_t* parent = lv_obj_get_parent(img_obj);
-    if (parent) {
-        lv_obj_invalidate(parent);
-    }
-
     if (!already_locked) {
+        UiPageLifecycle::MarkDetails(img_obj);
         adapter->UnlockUi();
     }
     (void)s_disp;
@@ -564,8 +560,7 @@ static bool apply_image(lv_obj_t* img_obj, uint8_t* owned_blob, int blob_len, ui
     return true;
 }
 
-// Normalize new image sources once, before publishing or writing the cache.
-// Legacy A2I1 is never re-encoded or upgraded.
+// 下载和缓存读取共用同一套格式校验与转换。
 static esp_err_t normalize_payload(uint8_t*& buffer, int& length) {
     if (!buffer || length < 4) {
         return ESP_FAIL;
@@ -574,7 +569,17 @@ static esp_err_t normalize_payload(uint8_t*& buffer, int& length) {
         return length <= A2UI_IMG_MAX_LOCAL && ValidateA2l8Bytes(buffer, length) ? ESP_OK : ESP_FAIL;
     }
     if (!memcmp(buffer, "A2I1", 4)) {
-        return ValidateA2i1Bytes(buffer, length) ? ESP_OK : ESP_FAIL;
+        if (!ValidateA2i1Bytes(buffer, length)) {
+            ESP_LOGW(TAG, "invalid A2I1 payload bytes=%d", length);
+            return ESP_FAIL;
+        }
+        // 仅将百问的黑白调色板转为 ARGB，避免黑色被解码为透明色。
+        static constexpr uint8_t kBaiwenPalette[] = {0, 0, 0, 255, 255, 255, 255, 255};
+        uint8_t* palette = buffer + 12;
+        if (memcmp(palette, kBaiwenPalette, sizeof(kBaiwenPalette)) == 0) {
+            std::swap(palette[0], palette[3]);
+        }
+        return ESP_OK;
     }
     RasterImage raster;
     std::vector<uint8_t> encoded;
@@ -815,45 +820,6 @@ esp_err_t a2ui_image_load_async(lv_obj_t* img_obj, const char* url, int max_w, i
     return ESP_OK;
 }
 
-esp_err_t a2ui_image_put_local(const char* url, const uint8_t* a2i1, size_t len) {
-    if (!url || !url[0] || !a2i1 || len == 0 || len > A2UI_IMG_MAX_LOCAL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    uint8_t* copy = static_cast<uint8_t*>(FirmwareAllocatePsram(len));
-    if (!copy) {
-        return ESP_ERR_NO_MEM;
-    }
-    memcpy(copy, a2i1, len);
-
-    uint8_t* old = NULL;
-    int slot = -1;
-    {
-        std::lock_guard<std::mutex> lock(s_local_mu);
-        for (int i = 0; i < A2UI_IMG_LOCAL_SLOTS; ++i) {
-            if (s_local[i].url[0] && strcmp(s_local[i].url, url) == 0) {
-                slot = i;
-                break;
-            }
-            if (slot < 0 && s_local[i].data == NULL) {
-                slot = i;
-            }
-        }
-        if (slot < 0) {
-            slot = s_local_rr % A2UI_IMG_LOCAL_SLOTS;
-            s_local_rr = (s_local_rr + 1) % A2UI_IMG_LOCAL_SLOTS;
-        }
-        old = s_local[slot].data;
-        s_local[slot].data = copy;
-        s_local[slot].len = len;
-        strncpy(s_local[slot].url, url, sizeof(s_local[slot].url) - 1);
-        s_local[slot].url[sizeof(s_local[slot].url) - 1] = '\0';
-    }
-    if (old) {
-        heap_caps_free(old);
-    }
-    return ESP_OK;
-}
-
 esp_err_t a2ui_image_put_local_l8(const char* url, uint16_t w, uint16_t h, const uint8_t* pixels, size_t pixels_len) {
     if (!url || !url[0] || !pixels || w == 0 || h == 0) {
         return ESP_ERR_INVALID_ARG;
@@ -878,7 +844,6 @@ esp_err_t a2ui_image_put_local_l8(const char* url, uint16_t w, uint16_t h, const
     hdr->height = h;
     memcpy(blob + sizeof(a2ui_l8_hdr_t), pixels, need_px);
 
-    /* Reuse put_local slot logic via temporary steal — store blob directly. */
     uint8_t* old = NULL;
     int slot = -1;
     {

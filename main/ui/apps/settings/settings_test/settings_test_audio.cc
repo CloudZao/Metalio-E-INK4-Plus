@@ -6,6 +6,8 @@
 #include "sysmgmt/audio/audio_runtime.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/apps/settings/settings_test/settings_test_audio.h"
+#include "assets/factory_test_icons.h"
+#include "ui/common/drawing/rendering/home_icon_source.h"
 #include "assets/lang_config.h"
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "infra/audio/audio_service.h"
@@ -22,8 +24,6 @@
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 
 static constexpr const char* kTag = "SettingsTestAudio";
-static constexpr const char* kIconPass = "A:ic_app_test_pass.spng";
-static constexpr const char* kIconFail = "A:ic_app_test_fail.spng";
 static constexpr uint32_t kMaxRecordMs = 5000;
 static constexpr uint32_t kPlaybackMarginMs = 500;
 static constexpr uint32_t kConfirmDelayMs = 1000;
@@ -84,7 +84,8 @@ static void SetPassFail(bool pass) {
     if (!IsLive() || s_icon == nullptr) {
         return;
     }
-    lv_image_set_src(s_icon, pass ? kIconPass : kIconFail);
+    lv_obj_set_style_image_recolor(s_icon, UiColorForeground(), 0);
+    lv_image_set_src(s_icon, HomeIconSource(pass ? kFactoryTestPassIcon : kFactoryTestFailIcon));
     lv_obj_clear_flag(s_icon, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -435,11 +436,7 @@ void SettingsTestAudio_BuildRow(lv_obj_t* parent, lv_obj_t* root_scr) {
     s_record_btn = lv_obj_create(row);
     lv_obj_remove_style_all(s_record_btn);
     lv_obj_set_size(s_record_btn, UiSx(152), UiSy(40));  // 容纳英文 Hold to talk
-    lv_obj_set_style_bg_color(s_record_btn, UiColorBackground(), 0);
-    lv_obj_set_style_bg_opa(s_record_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(s_record_btn, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(s_record_btn, kScreenBorderW, 0);
-    lv_obj_set_style_radius(s_record_btn, kScreenOptionRadius, 0);
+    ScreenStyleOutlineButton(s_record_btn);
     lv_obj_clear_flag(s_record_btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(s_record_btn, LV_OBJ_FLAG_CLICKABLE);
 

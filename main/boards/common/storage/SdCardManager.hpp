@@ -70,12 +70,6 @@ public:
         return io_error_.load(std::memory_order_relaxed);
     }
 
-    /** @brief 获取借用的卡对象，仅在持有 sd_access::Transition 时使用 */
-    sdmmc_card_t* GetCard() const;
-
-    /** @brief 返回当前板型配置使用的固定挂载点，不转移字符串所有权 */
-    const char* GetMountPoint() const;
-
 private:
     SdCardManager() = default;
 

@@ -2,7 +2,7 @@
 
 **中文** | [English](README.md)
 
-ESP32 友好的 `.ebook` **转换 + Web 阅读**工具集。
+ESP32 友好的 `.ebook` **转换工具集**。
 
 ## 目录
 
@@ -10,12 +10,11 @@ ESP32 友好的 `.ebook` **转换 + Web 阅读**工具集。
 |------|------|
 | `epdbook/` | 格式库（writer / reader / extractors） |
 | `convert_ebook.py` | CLI 转换 |
-| `web/` | Web：上传转换 + 在线阅读（亮/暗主题） |
+| `web/` | Web：上传转换、封面处理、书库管理与下载 |
 | `SPEC.md` | 二进制规范 |
 | `test-book/` | 测试样书 |
 | `book/` | 额外样书（可选） |
 | `data/library/` | Web 转换产物 |
-| `emulator/` | LVGL 墨水屏 WASM/SDL 模拟器（改阅读布局后在此 `./build_wasm.sh`） |
 
 ## Web（推荐）
 
@@ -29,7 +28,7 @@ python3 -m venv .venv
 # 强制结束旧实例: ./run_web.sh --kill
 ```
 
-功能：上传 PDF/EPUB/MOBI/TXT → `.ebook`；书库（可直接打开已有 `.ebook` 阅读）；在线阅读（封面/目录/图文）；下载。
+功能：上传 PDF/EPUB/MOBI/TXT → `.ebook`；导入已有 `.ebook` 到书库；处理封面、管理书库及下载。
 
 ### Windows 单文件 exe（双击即用）
 
@@ -48,9 +47,7 @@ chmod +x build_exe.sh
 ./build_exe.sh
 ```
 
-产物：`dist/ebook-web.exe`（包含构建时收集的 MiSans-Light `.ef` 字体）。双击后会启动本地服务并自动打开浏览器；**关闭黑色控制台窗口即停止服务**。书库写在 exe 同目录的 `data/` 下。
-
-打包前会自动把 `tools/epdfont/MiSans-Light/*.ef` 复制到 `web/static/fonts/ef/` 一并打进 exe。
+产物：`dist/ebook-web.exe`。双击后会启动本地服务并自动打开浏览器；**关闭黑色控制台窗口即停止服务**。书库写在 exe 同目录的 `data/` 下。
 
 WSL 打包使用 Windows 临时工作目录，完成后将产物拷回本目录 `dist/`；实际路径和环境要求以脚本为准。
 
@@ -98,7 +95,7 @@ Web 勾选「整页转图片」，或 CLI：
 | 方法 | CLI | 适用 |
 |------|-----|------|
 | Otsu | `--binarize otsu` | 漫画线稿、多数彩插（默认） |
-| Bayer | `--binarize bayer` | **与设备原生 EPUB 同款**（4×4 有序抖动） |
+| Bayer | `--binarize bayer` | 4×4 有序抖动 |
 | 抖动 | `--binarize dither` | 照片、水彩、渐变（Floyd–Steinberg） |
 | Sauvola | `--binarize sauvola` | 底色不匀的扫描件 |
 | 固定阈值 | `--binarize fixed --threshold 128` | 手动微调 |
@@ -114,7 +111,7 @@ Web 勾选「整页转图片」，或 CLI：
 ```
 
 - 插图/封面以 **JPEG** 写入（非 A2I1），体积较大，仍受 chunk / 封面预算约束
-- **设备阅读**时按原生 EPUB 同款路径：`DecodeImageToL8` → RGB 加权灰度 + Bayer 4×4 抖动
+- 设备将 JPEG 解码为 L8 灰度。470 以灰阶显示封面，397 使用抖点显示。若原书封面有灰度细节，转换时选择「保留彩色」可避免二值化造成的细节损失。
 - 与 `--binarize` 互斥；需要转换侧控制二值化效果时请用默认 A2I1 流程
 
 ## CLI
@@ -127,4 +124,4 @@ Web 勾选「整页转图片」，或 CLI：
 
 设备端按流解码 TXT、按物理块解压 `.ebook`、按 ZIP 流解析 EPUB；首屏直接按正文锚点恢复，目录结构与当前章节分页在后台补齐，结构缓存独立于字号。章节页码、正文锚点续读、旧记录兼容及资源生命周期见[阅读调度说明](../../docs/ui-scheduling_zn.md)。首次结构扫描及超长单章仍可能需要等待，格式、物理压缩块、ZIP 元数据和平台文件偏移的安全边界保持有效；损坏或加密书籍不保证可读。
 
-章节分页工作文件由设备端统一写入阅读临时目录，桌面模拟器写在书籍旁，采用 `.rpages-N.tmp` 及其索引。正常退出或失败时回收，浅睡卸卡前关闭句柄；存储介质需可写并有足够空间。旧 `.idx` 只为旧 TXT 续读转换按需读取，不再生成全书 `.idx` 或 `.cpg`；已有旧缓存不自动删除。`.rsi` 是可重建的结构缓存；`.pos` 和书签属于用户阅读数据，应保留。
+章节分页工作文件及其索引由设备端统一写入阅读临时目录。正常退出或失败时回收，浅睡卸卡前关闭句柄；存储介质需可写并有足够空间。旧 `.idx` 只为旧 TXT 续读转换按需读取，不再生成全书 `.idx` 或 `.cpg`；已有旧缓存不自动删除。`.rsi` 是可重建的结构缓存；`.pos` 和书签属于用户阅读数据，应保留。

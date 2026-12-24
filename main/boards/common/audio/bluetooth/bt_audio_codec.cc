@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
 #include "bt_audio_codec.h"
 #include "bluetooth_audio.h"
 #include "infra/storage/settings.h"
@@ -38,9 +41,11 @@ void BTAudioCodec::ReleaseChannelsLocked() {
 }
 
 void BTAudioCodec::ReleaseHardware() {
+    output_enabled_.store(false);
     std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
     std::scoped_lock io(read_mutex_, data_if_mutex_);
     ReleaseChannelsLocked();
+    std::vector<int32_t>().swap(write_scratch_);
     BluetoothAudio_SetPa(false);
 }
 
@@ -154,30 +159,43 @@ void BTAudioCodecDuplex::Start() {
 
 int BTAudioCodec::Write(const int16_t* data, int samples) {
     std::lock_guard<std::mutex> lock(data_if_mutex_);
-    if (!hardware_ready_.load() || !tx_handle_) {
+    if (!hardware_ready_.load() || !tx_handle_ || samples <= 0 || data == nullptr) {
         return 0;
     }
     // 双声道：每个采样点输出左右两个声道（与 397 一致）
-    std::vector<int32_t> buffer(static_cast<size_t>(samples) * 2);
+    write_scratch_.resize(static_cast<size_t>(samples) * 2);
     int32_t volume_factor = static_cast<int32_t>(pow(static_cast<double>(output_volume_.load()) / 100.0, 2) * 65536);
 
     for (int i = 0; i < samples; i++) {
         int64_t temp = int64_t(data[i]) * volume_factor;
         int32_t processed = temp > INT32_MAX ? INT32_MAX : temp < INT32_MIN ? INT32_MIN : static_cast<int32_t>(temp);
-        buffer[static_cast<size_t>(i) * 2] = processed;
-        buffer[static_cast<size_t>(i) * 2 + 1] = processed;
+        write_scratch_[static_cast<size_t>(i) * 2] = processed;
+        write_scratch_[static_cast<size_t>(i) * 2 + 1] = processed;
     }
 
     // 播放路径不经 BluetoothAudio_WriteSpk，这里补拉 PA（PowerPolicy 亦会按状态开）
     BluetoothAudio_SetPa(true);
 
-    size_t bytes_written = 0;
-    const auto err = i2s_channel_write(tx_handle_, buffer.data(), static_cast<size_t>(samples) * 2 * sizeof(int32_t),
-                                       &bytes_written, 250);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "I2S write interrupted/timeout: %s", esp_err_to_name(err));
+    // 短写后从未发送的位置续写；外部时钟停摆或停止请求不应永久占有通道锁。
+    const auto* bytes_data = reinterpret_cast<const uint8_t*>(write_scratch_.data());
+    size_t total_written = 0;
+    const size_t bytes = static_cast<size_t>(samples) * 2 * sizeof(int32_t);
+    int64_t progress_at = esp_timer_get_time();
+    while (total_written < bytes && output_enabled_.load()) {
+        size_t written = 0;
+        const size_t chunk = std::min(bytes - total_written, size_t{240 * 2 * sizeof(int32_t)});
+        const auto err = i2s_channel_write(tx_handle_, bytes_data + total_written, chunk, &written, 50);
+        total_written += written;
+        if (written > 0) {
+            progress_at = esp_timer_get_time();
+        }
+        if ((err != ESP_OK && err != ESP_ERR_TIMEOUT) || esp_timer_get_time() - progress_at >= 250000) {
+            ESP_LOGE(TAG, "operation=i2s_write result=failed code=%d written=%u expected=%u", err,
+                     static_cast<unsigned>(total_written), static_cast<unsigned>(bytes));
+            break;
+        }
     }
-    return static_cast<int>(bytes_written / (2 * sizeof(int32_t)));
+    return static_cast<int>(total_written / (2 * sizeof(int32_t)));
 }
 
 int BTAudioCodec::Read(int16_t* dest, int samples) {

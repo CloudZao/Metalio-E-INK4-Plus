@@ -59,14 +59,6 @@ public:
     void SetDriveMode(FrontlightDriveMode mode);
 
     /**
-     * @brief 当前驱动方式
-     */
-    FrontlightDriveMode drive_mode() const {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        return drive_mode_;
-    }
-
-    /**
      * @brief 从 NVS 恢复亮度（默认 40，范围 0–100）；瞬时到位，不走渐变
      */
     void RestoreBrightness();
@@ -120,11 +112,6 @@ public:
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         return warmth_;
     }
-
-    /**
-     * @brief 暖 → 冷 → 同开 → 关 → 暖
-     */
-    void ToggleCct();
 
     /**
      * @brief 当前色温组合

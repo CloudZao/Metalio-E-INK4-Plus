@@ -53,5 +53,8 @@ void DrawPowerTipIcon(lv_obj_t* parent);
 /** @brief 待机壁纸的角标：月牙。 */
 void DrawMoonTipIcon(lv_obj_t* parent);
 
+/** @brief 阅读背景的角标：展开的书本。 */
+void DrawBookTipIcon(lv_obj_t* parent);
+
 /** @brief 壁纸页居中提示 */
 void Wallpaper_ShowMessage(lv_obj_t* host, const char* text);

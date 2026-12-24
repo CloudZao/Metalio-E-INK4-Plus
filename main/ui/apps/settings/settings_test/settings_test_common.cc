@@ -1,4 +1,6 @@
 #include <atomic>
+#include "assets/factory_test_icons.h"
+#include "ui/common/drawing/rendering/home_icon_source.h"
 #include "ui/apps/settings/settings_test/settings_test_common.h"
 #include "boards/common/board/board.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -36,7 +38,8 @@ void SettingsTest_SetRowStatus(SettingsTestRow& row, bool pass) {
     if (!SettingsTest_IsLive() || row.icon == nullptr) {
         return;
     }
-    lv_image_set_src(row.icon, pass ? kSettingsTestIconPass : kSettingsTestIconFail);
+    lv_obj_set_style_image_recolor(row.icon, UiColorForeground(), 0);
+    lv_image_set_src(row.icon, HomeIconSource(pass ? kFactoryTestPassIcon : kFactoryTestFailIcon));
     lv_obj_clear_flag(row.icon, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -106,14 +109,6 @@ SettingsTestRow SettingsTest_CreateRow(lv_obj_t* parent, const char* title, lv_e
 
 DualNetworkBoard* SettingsTest_GetDualBoard() {
     return dynamic_cast<DualNetworkBoard*>(&Board::GetInstance());
-}
-
-Nt26Board* SettingsTest_GetNt26Board() {
-    auto& board = Board::GetInstance();
-    if (auto* dual = dynamic_cast<DualNetworkBoard*>(&board)) {
-        return dynamic_cast<Nt26Board*>(&dual->GetCurrentBoard());
-    }
-    return dynamic_cast<Nt26Board*>(&board);
 }
 
 bool SettingsTest_IsCellNetwork() {

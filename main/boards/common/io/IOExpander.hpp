@@ -1,20 +1,23 @@
 #ifndef IO_EXPANDER_HPP
 #define IO_EXPANDER_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <esp_err.h>
+#include <esp_log.h>
+#include "config.h"
+#if !defined(IO_EXPANDER_UART_ADDR)
 #include <driver/i2c_master.h>
 #include <esp_io_expander.h>
-#include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include "boards/common/bus/i2c/i2c_device_adapters.h"
 #include "boards/common/bus/i2c/peripheral_i2c_bus.h"
+#endif
 
-// IOExpander：TCA9555 的薄封装单例。
-// io_index: 0..7 对应 P0.0..P0.7，8..15 对应 P1.0..P1.7。
-// 输入读取做短时缓存：按键 5ms 轮询且音量 +/- 各读一次，避免同一 I2C 总线过载。
+// 板级初始化登记逻辑引脚，输入采样和缓存由对应驱动维护。
 class IOExpander {
 public:
     enum class Pin : uint8_t {
@@ -28,6 +31,7 @@ public:
         PWR_KEY_PULSE,          // 关机脉冲
         ACCEL_INT,              // 加速度计中断
         USB_MUX_SEL,            // USB路由
+        CELL_RESET,             // 蜂窝复位
         kPinCount,              // 逻辑角色数量
     };
 
@@ -74,14 +78,11 @@ public:
                 return "ACCEL_INT";
             case Pin::USB_MUX_SEL:
                 return "USB_MUX_SEL";
+            case Pin::CELL_RESET:
+                return "CELL_RESET";
             default:
                 return "?";
         }
-    }
-
-    /** @brief 获取引脚方向的固定诊断名称 */
-    static const char* DirectionName(Direction d) {
-        return d == Direction::kInput ? "IN" : "OUT";
     }
 
     /** @brief 初始化前登记角色映射，拒绝越界、重复和运行期修改。 */
@@ -96,7 +97,7 @@ public:
         uint32_t roles = 0, ports = 0;
         for (const auto& entry : map) {
             const auto role = static_cast<size_t>(entry.pin);
-            if (role >= kPinCountValue || entry.io_index >= 16 ||
+            if (role >= kPinCountValue || entry.io_index >= kPortCount ||
                 (entry.direction != Direction::kInput && entry.direction != Direction::kOutput)) {
                 ESP_LOGE(TAG, "operation=map result=invalid_entry");
                 return ESP_ERR_INVALID_ARG;
@@ -112,11 +113,15 @@ public:
         }
         clearPinMap();
         for (const auto& entry : map) {
-            assignPin(entry);
+            pin_to_slot_[static_cast<size_t>(entry.pin)] = PinSlot{entry.io_index, entry.direction};
         }
         return ESP_OK;
     }
 
+    #if defined(IO_EXPANDER_UART_ADDR)
+    /** @brief 探测串口扩展器，执行板级唤醒和模式准备后启动后台采样。 */
+    esp_err_t begin(uint8_t address, esp_err_t (*prepare)(esp_err_t probe));
+    #else
     /** @brief 使用指定总线和7位地址初始化器件。 */
     esp_err_t begin(i2c_master_bus_handle_t i2c_bus, uint32_t dev_addr) {
         if (!hasAnyPin()) {
@@ -126,9 +131,15 @@ public:
         return beginImpl(i2c_bus, dev_addr);
     }
 
+    /** @brief 借用扩展器驱动句柄，不转移释放责任 */
+    esp_io_expander_handle_t handle() const {
+        return handle_;
+    }
+    #endif
+
     /** @brief 设置已登记输出角色的电平。 */
     esp_err_t setLevel(Pin pin, uint8_t level) {
-        if (!initialized_ || handle_ == nullptr) {
+        if (!initialized_) {
             ESP_LOGE(TAG, "Not initialized");
             return ESP_ERR_INVALID_STATE;
         }
@@ -141,8 +152,7 @@ public:
             ESP_LOGW(TAG, "setLevel(%s) ignored: pin is input", PinName(pin));
             return ESP_ERR_INVALID_STATE;
         }
-        const uint32_t mask = 1U << static_cast<uint32_t>(slot->io_index);
-        return esp_io_expander_set_level(handle_, mask, level ? 1 : 0);
+        return writeOutput(slot->io_index, level != 0);
     }
 
     /** @brief 按布尔值设置已登记输出角色的电平 */
@@ -152,7 +162,7 @@ public:
 
     /** @brief 读取已登记角色的输入电平。 */
     esp_err_t getLevel(Pin pin, uint8_t* level) {
-        if (!initialized_ || handle_ == nullptr) {
+        if (!initialized_) {
             ESP_LOGE(TAG, "Not initialized");
             return ESP_ERR_INVALID_STATE;
         }
@@ -164,13 +174,7 @@ public:
             logUnknownPin(pin);
             return ESP_ERR_NOT_FOUND;
         }
-        const uint32_t mask = 1U << static_cast<uint32_t>(slot->io_index);
-        uint32_t value = 0;
-        const esp_err_t ret = readInputCached(&value);
-        if (ret == ESP_OK) {
-            *level = (value & mask) ? 1 : 0;
-        }
-        return ret;
+        return readInput(slot->io_index, level);
     }
 
     /** @brief 查询角色映射与器件初始化是否已完成 */
@@ -178,43 +182,19 @@ public:
         return initialized_;
     }
 
-    /** @brief 借用扩展器驱动句柄，不转移释放责任 */
-    esp_io_expander_handle_t handle() const {
-        return handle_;
-    }
-
 private:
     static constexpr const char* TAG = "IOExpander";
     static constexpr uint8_t kUnmapped = 0xFF;
     static constexpr size_t kPinCountValue = static_cast<size_t>(Pin::kPinCount);
-    // 音量键 5ms 轮询：缓存 20ms，两键共享一次 I2C 读
-    static constexpr TickType_t kInputCacheTtlTicks = pdMS_TO_TICKS(20);
-    // 失败后冷却，避免驱动层连续 ESP_LOGE 刷屏
-    static constexpr TickType_t kInputFailBackoffTicks = pdMS_TO_TICKS(200);
-
     struct PinSlot {
         uint8_t io_index = kUnmapped;
         Direction direction = Direction::kOutput;  // 方向
     };
 
-    IOExpander() {
-        clearPinMap();
-        input_mutex_ = xSemaphoreCreateMutex();
-    }
-
     void clearPinMap() {
         for (auto& slot : pin_to_slot_) {
             slot = PinSlot{};
         }
-    }
-
-    void assignPin(const PinMapEntry& entry) {
-        const size_t idx = static_cast<size_t>(entry.pin);
-        if (idx >= kPinCountValue || entry.io_index >= 16) {
-            ESP_LOGE(TAG, "Invalid pin map entry");
-            return;
-        }
-        pin_to_slot_[idx] = PinSlot{entry.io_index, entry.direction};
     }
 
     bool hasAnyPin() const {
@@ -256,6 +236,37 @@ private:
         }
         *output_mask = out;
         *input_mask = in;
+    }
+
+    PinSlot pin_to_slot_[kPinCountValue]{};
+    bool initialized_ = false;
+
+    #if defined(IO_EXPANDER_UART_ADDR)
+    static constexpr uint8_t kPortCount = 32;
+    IOExpander() = default;
+    esp_err_t writeOutput(uint8_t pin, bool high);
+    esp_err_t readInput(uint8_t pin, uint8_t* level);
+    #else
+    static constexpr uint8_t kPortCount = 16;
+    IOExpander() : input_mutex_(xSemaphoreCreateMutex()) {}
+
+    // 音量键 5ms 轮询：缓存 20ms，两键共享一次 I2C 读
+    static constexpr TickType_t kInputCacheTtlTicks = pdMS_TO_TICKS(20);
+    // 失败后冷却，避免驱动层连续 ESP_LOGE 刷屏
+    static constexpr TickType_t kInputFailBackoffTicks = pdMS_TO_TICKS(200);
+
+    esp_err_t writeOutput(uint8_t pin, bool high) {
+        return esp_io_expander_set_level(handle_, 1U << pin, high ? 1 : 0);
+    }
+
+    esp_err_t readInput(uint8_t pin, uint8_t* level) {
+        const uint32_t mask = 1U << pin;
+        uint32_t value = 0;
+        const esp_err_t ret = readInputCached(&value);
+        if (ret == ESP_OK) {
+            *level = (value & mask) ? 1 : 0;
+        }
+        return ret;
     }
 
     esp_err_t readInputCached(uint32_t* value) {
@@ -394,9 +405,7 @@ private:
         return ESP_OK;
     }
 
-    PinSlot pin_to_slot_[kPinCountValue];
     esp_io_expander_handle_t handle_ = nullptr;
-    bool initialized_ = false;
 
     SemaphoreHandle_t input_mutex_ = nullptr;
     uint32_t input_cache_value_ = 0xFFFFu;  // 默认高=未按下（低有效）
@@ -405,6 +414,7 @@ private:
     bool input_failed_ = false;       // 失败冷却状态
     TickType_t input_fail_log_tick_ = 0;
     bool input_cache_valid_ = false;
+    #endif
 };
 
 #endif  // IO_EXPANDER_HPP

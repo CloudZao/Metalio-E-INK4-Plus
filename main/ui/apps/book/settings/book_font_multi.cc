@@ -42,13 +42,6 @@
 #include "ui/apps/book/settings/book_ttf_panel.h"
 #include "ui/common/widgets/screen_common.h"
 
-bool ReadFontEntryLess(const ReadFontEntry& a, const ReadFontEntry& b) {
-    if (a.size_px != b.size_px) {
-        return a.size_px < b.size_px;
-    }
-    return a.file < b.file;
-}
-
 static SdDirectoryPage s_font_directory;
 static lv_timer_t* s_font_scan_timer = nullptr;
 

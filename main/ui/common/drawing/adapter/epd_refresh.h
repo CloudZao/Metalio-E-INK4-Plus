@@ -115,8 +115,11 @@ struct EpdFrameBuffer {
 /** @brief 获取当前后端的绘制缓冲与布局，仅在UI上下文或持显示锁时使用 */
 EpdFrameBuffer EpdGetFrameBuffer();
 
-/** @brief 提交当前画面，返回供等待物理完成使用的序号。 */
-uint32_t EpdSubmit(bool full, bool stream = false, bool restore_light = false);
+/**
+ * @brief 提交当前画面，返回供等待物理完成使用的序号。
+ * @param details 提交补充内容，普通补充帧可在开始驱动前让路于导航
+ */
+uint32_t EpdSubmit(bool full, bool stream = false, bool restore_light = false, bool details = false);
 
 /** @brief 等待指定提交物理完成，失败或超时返回false。 */
 bool EpdWait(uint32_t sequence, uint32_t timeout_ms = 10000);
@@ -129,6 +132,9 @@ bool EpdTryBeginUiRender();
 
 /** @brief 通知后端有页面切换请求；EPDiy 暂缓旧页刷新，目标页提交或取消请求后恢复。 */
 void EpdSetNavigationPending(bool pending);
+
+/** @brief 同屏内容即将切换时，让未起波的旧帧等待新内容覆盖。 */
+void EpdRequestContentChange();
 
 /** @brief 结束本任务的一层构建/绘制；全部退出后才可等待物理刷新。 */
 void EpdEndUiRender();
@@ -160,9 +166,6 @@ void EpdRequestScreenChange(bool full_gc = false);
 
 /** @brief 请求下一次提交时统一整页纯黑像素的推黑驱动，不执行整页擦白。 */
 void EpdRequestBlackEqualization();
-
-/** @brief 下一次 EpdSubmit 完成投递后调用一次。用于等进页帧提交后再启动解码。 */
-void EpdAfterNextSubmit(void (*fn)());
 
 /** @brief 启用或停止显示测试状态。 */
 void EpdSetTestActive(bool active);

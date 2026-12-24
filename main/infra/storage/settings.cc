@@ -21,14 +21,16 @@ void SettingsNotifyCommitted(const char* ns, const char* key) {
     }
 }
 
-static void LogReadFailure(const char* type, esp_err_t result) {
+void Settings::RecordReadFailure(const char* type, esp_err_t result) {
     if (result != ESP_ERR_NVS_NOT_FOUND) {
+        read_failed_ = true;
         ESP_LOGE(TAG, "preference read failed type=%s code=0x%x", type, static_cast<unsigned>(result));
     }
 }
 
 Settings::Settings(const std::string& ns, bool read_write) : namespace_(ns), read_write_(read_write) {
     const esp_err_t result = nvs_open(ns.c_str(), read_write_ ? NVS_READWRITE : NVS_READONLY, &nvs_handle_);
+    read_failed_ = result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND;
     if (result != ESP_OK && (read_write_ || result != ESP_ERR_NVS_NOT_FOUND)) {
         ESP_LOGE(TAG, "preference open failed writable=%d code=0x%x", read_write_, static_cast<unsigned>(result));
     }
@@ -53,14 +55,14 @@ std::string Settings::GetString(const std::string& key, const std::string& defau
     size_t length = 0;
     const esp_err_t length_result = nvs_get_str(nvs_handle_, key.c_str(), nullptr, &length);
     if (length_result != ESP_OK) {
-        LogReadFailure("string_length", length_result);
+        RecordReadFailure("string_length", length_result);
         return default_value;
     }
     std::string value;
     value.resize(length);
     const esp_err_t result = nvs_get_str(nvs_handle_, key.c_str(), value.data(), &length);
     if (result != ESP_OK) {
-        LogReadFailure("string", result);
+        RecordReadFailure("string", result);
         return default_value;
     }
     while (!value.empty() && value.back() == '\0') {
@@ -97,7 +99,7 @@ int32_t Settings::GetInt(const std::string& key, int32_t default_value) {
     int32_t value;
     const esp_err_t result = nvs_get_i32(nvs_handle_, key.c_str(), &value);
     if (result != ESP_OK) {
-        LogReadFailure("integer", result);
+        RecordReadFailure("integer", result);
         return default_value;
     }
     return value;
@@ -131,7 +133,7 @@ bool Settings::GetBool(const std::string& key, bool default_value) {
     uint8_t value;
     const esp_err_t result = nvs_get_u8(nvs_handle_, key.c_str(), &value);
     if (result != ESP_OK) {
-        LogReadFailure("boolean", result);
+        RecordReadFailure("boolean", result);
         return default_value;
     }
     return value != 0;

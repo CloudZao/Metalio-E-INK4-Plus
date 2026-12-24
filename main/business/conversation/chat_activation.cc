@@ -80,9 +80,6 @@ bool ChatActivation::Refresh() try {
     if (YunxinBinding::Enabled()) {
         bool active = false;
         const esp_err_t err = YunxinBinding::Check(active);
-        if (err == ESP_OK && !active) {
-            YunxinBindingNotifyUnlinked();
-        }
         binding_required_ = !active;
         if (err != ESP_OK || !active) {
             return false;

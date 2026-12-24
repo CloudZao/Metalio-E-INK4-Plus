@@ -21,9 +21,9 @@
 #include "boards/common/board/board.h"
 #include "infra/network/endpoints/api_endpoints.h"
 #include "infra/network/http/api_http.h"
-#include "infra/network/time/ntp_server.h"
 #include "infra/platform/system_info.h"
 #include "infra/storage/settings.h"
+#include "infra/time/time_service.h"
 
 static constexpr const char* TAG = "DeviceConfig";
 static std::string FirmwareConfigurationUrl() {
@@ -131,6 +131,7 @@ esp_err_t DeviceConfigClient::CheckResponse(bool chat_only) try {
 }
 
 esp_err_t DeviceConfigClient::CheckResponseOnce(bool chat_only, int64_t deadline_us) {
+    const uint64_t clock_revision = TimeServiceClockRevision();
     chat_only_ = chat_only;
     firmware_version_.clear();
     firmware_url_.clear();
@@ -280,30 +281,17 @@ esp_err_t DeviceConfigClient::CheckResponseOnce(bool chat_only, int64_t deadline
         cJSON* server_time = cJSON_GetObjectItem(root, "server_time");
         if (cJSON_IsObject(server_time)) {
             cJSON* timestamp = cJSON_GetObjectItem(server_time, "timestamp");
-            cJSON* timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
 
-            if (cJSON_IsNumber(timestamp) && std::isfinite(timestamp->valuedouble) && timestamp->valuedouble >= 0 &&
-                timestamp->valuedouble <= 253402300799999.0) {
-                // 设置系统时间
+            // 云端时间戳保持 UTC。关闭自动校准时间后不再覆盖。
+            if (TimeServiceAutoTimeEnabled() && cJSON_IsNumber(timestamp) && std::isfinite(timestamp->valuedouble) &&
+                timestamp->valuedouble >= 0 && timestamp->valuedouble <= 253402300799999.0) {
                 struct timeval tv{};
                 const double ts = timestamp->valuedouble;
-
-                // 云端时间戳保持 UTC，时区偏移单独用于当地时间显示。
-                if (cJSON_IsNumber(timezone_offset)) {
-                    const double minutes = timezone_offset->valuedouble;
-                    if (std::isfinite(minutes) && minutes >= -840 && minutes <= 840 && std::trunc(minutes) == minutes) {
-                        NtpServer::GetInstance().SetTimezone(static_cast<int>(minutes) * 60);
-                    } else {
-                        ESP_LOGW(TAG, "Server timezone offset invalid; retaining cached timezone");
-                    }
-                }
-
                 tv.tv_sec = static_cast<time_t>(ts / 1000);
                 tv.tv_usec = static_cast<decltype(tv.tv_usec)>(static_cast<long long>(ts) % 1000) * 1000;
-                has_server_time_ = settimeofday(&tv, NULL) == 0;
-                if (!has_server_time_) {
-                    ESP_LOGE(TAG, "Server time apply failed: errno=%d", errno);
-                }
+                has_server_time_ = TimeServiceApplyNetworkTime(tv, clock_revision);
+            } else if (!TimeServiceAutoTimeEnabled() && cJSON_IsNumber(timestamp)) {
+                ESP_LOGI(TAG, "Server time skipped: automatic time disabled");
             }
         } else {
             ESP_LOGW(TAG, "No server_time section found!");

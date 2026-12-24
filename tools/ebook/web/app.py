@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ebook Web：转换 + 在线阅读。
+"""ebook Web：转换。
 
 用法:
   cd tools/ebook
@@ -33,7 +33,6 @@ from flask import (
     render_template,
     request,
     send_file,
-    send_from_directory,
 )
 from werkzeug.exceptions import RequestEntityTooLarge
 
@@ -86,7 +85,6 @@ from epdbook.preview import (  # noqa: E402
 )
 from epdbook.reader import (  # noqa: E402
     decode_image_to_pil,
-    load_chapter,
     load_cover_payload,
     open_ebook,
     pieces_have_content,
@@ -101,37 +99,6 @@ LIBRARY.mkdir(parents=True, exist_ok=True)
 STAGING.mkdir(parents=True, exist_ok=True)
 
 _WEB_DIR = BUNDLE if _is_frozen() else Path(__file__).resolve().parent
-
-# 墨水屏模拟器 .ef 字体：打包在 web/static/fonts/ef；开发模式回退 tools/epdfont/MiSans-Light
-_EF_BUNDLED = _WEB_DIR / "static" / "fonts" / "ef"
-_EF_DEV = ROOT.parent / "epdfont" / "MiSans-Light"
-
-
-def _resolve_fonts_ef_dir() -> Path:
-    if _EF_BUNDLED.is_dir() and any(_EF_BUNDLED.glob("*.ef")):
-        return _EF_BUNDLED
-    return _EF_DEV
-
-
-FONTS_EF_DIR = _resolve_fonts_ef_dir()
-# 优先打包在 static/fonts；开发模式回退 tools/fontpack
-_FONTPACK_CANDIDATES = (
-    _WEB_DIR / "static" / "fonts" / "fonts_misans_25_30.fontpack",
-    ROOT.parent / "fontpack" / "fonts" / "MiSans-Mixed" / "fonts_misans_25_30.fontpack",
-    ROOT.parent / "fontpack" / "fonts_misans_25_30.fontpack",
-    ROOT.parent / "fontpack" / "fonts.fontpack",
-)
-
-
-def _resolve_fontpack() -> Path:
-    for p in _FONTPACK_CANDIDATES:
-        if p.is_file():
-            return p
-    return _FONTPACK_CANDIDATES[0]
-
-
-FONTPACK_FILE = _resolve_fontpack()
-WASM_DIR = _WEB_DIR / "static" / "wasm"
 
 app = Flask(
     __name__,
@@ -380,45 +347,7 @@ def index():
 def api_config():
     return jsonify({
         "max_upload_mb": MAX_UPLOAD_MB,
-        "epd_width": 480,
-        "epd_height": 800,
-        "wasm_ready": (WASM_DIR / "ebook_emulator.js").is_file(),
     })
-
-
-@app.get("/api/fonts/ef")
-def api_fonts_ef():
-    """列出可用 .ef 正文字体（MiSans-Light 等）。"""
-    items = []
-    if FONTS_EF_DIR.is_dir():
-        for p in sorted(FONTS_EF_DIR.glob("*.ef")):
-            items.append({"id": p.name, "name": p.stem, "size": p.stat().st_size})
-    default = "misans_25_2.ef" if any(x["id"] == "misans_25_2.ef" for x in items) else (
-        items[0]["id"] if items else ""
-    )
-    return jsonify({"ok": True, "fonts": items, "default": default})
-
-
-@app.get("/api/fonts/ef/<path:name>")
-def api_font_ef_file(name: str):
-    path = (FONTS_EF_DIR / Path(name).name).resolve()
-    if not str(path).startswith(str(FONTS_EF_DIR.resolve())) or not path.is_file():
-        return jsonify({"error": "not found"}), 404
-    return send_file(path, mimetype="application/octet-stream", max_age=0)
-
-
-@app.get("/api/fonts/fontpack")
-def api_font_fontpack():
-    if not FONTPACK_FILE.is_file():
-        return jsonify({"ok": False, "error": "fontpack 未找到"}), 404
-    return send_file(FONTPACK_FILE, mimetype="application/octet-stream", max_age=3600)
-
-
-@app.get("/wasm/<path:filename>")
-def wasm_static(filename: str):
-    if not WASM_DIR.is_dir():
-        return jsonify({"error": "wasm not built"}), 404
-    return send_from_directory(WASM_DIR, filename)
 
 
 @app.get("/api/library")
@@ -428,7 +357,7 @@ def api_library():
 
 @app.post("/api/library/open")
 def api_library_open():
-    """上传已有 .ebook 到书库，校验后可直接进入阅读页。"""
+    """上传已有 .ebook 到书库并校验。"""
     f = request.files.get("file")
     if f is None or not f.filename:
         return jsonify({"ok": False, "error": "请选择 .ebook 文件"}), 400
@@ -698,33 +627,6 @@ def api_convert_status(job_id: str):
         return jsonify(_job_snapshot(job))
 
 
-@app.get("/api/book/<book_id>")
-def api_book(book_id: str):
-    path = LIBRARY / f"{book_id}.ebook"
-    if not path.is_file():
-        return jsonify({"ok": False, "error": "not found"}), 404
-    book = open_ebook(path)
-    chapters = []
-    for c in book.chapters:
-        pieces = load_chapter(book, c.index)
-        if pieces_have_content(pieces):
-            chapters.append({"index": c.index, "title": c.title, "flags": c.flags})
-    return jsonify(
-        {
-            "ok": True,
-            "id": book_id,
-            "title": book.meta.title,
-            "author": book.meta.author,
-            "book_id": book_id_from_extra(book.meta.extra),
-            "has_toc": book.has_toc,
-            "has_cover": book.has_cover,
-            "page_images": book.page_images,
-            "chunk_max": book.chunk_max,
-            "chapters": chapters,
-        }
-    )
-
-
 @app.get("/api/book/<book_id>/cover")
 def api_cover(book_id: str):
     path = LIBRARY / f"{book_id}.ebook"
@@ -811,47 +713,6 @@ def api_clear_cover(book_id: str):
             "mtime": int(path.stat().st_mtime),
         }
     )
-
-
-@app.get("/api/book/<book_id>/chapter/<int:index>")
-def api_chapter(book_id: str, index: int):
-    path = LIBRARY / f"{book_id}.ebook"
-    if not path.is_file():
-        return jsonify({"ok": False, "error": "not found"}), 404
-    book = open_ebook(path)
-    if index < 0 or index >= len(book.chapters):
-        return jsonify({"ok": False, "error": "chapter out of range"}), 400
-    pieces = load_chapter(book, index)
-    out = []
-    for i, p in enumerate(pieces):
-        if p.kind == "text":
-            out.append({"kind": "text", "index": i, "text": p.text})
-        else:
-            out.append(
-                {
-                    "kind": "image",
-                    "index": i,
-                    "fmt": p.image_fmt,
-                    "width": p.width,
-                    "height": p.height,
-                    "url": f"/api/book/{book_id}/chapter/{index}/image/{i}",
-                }
-            )
-    ch = book.chapters[index]
-    return jsonify({"ok": True, "index": index, "title": ch.title, "pieces": out})
-
-
-@app.get("/api/book/<book_id>/chapter/<int:index>/image/<int:piece>")
-def api_chapter_image(book_id: str, index: int, piece: int):
-    path = LIBRARY / f"{book_id}.ebook"
-    if not path.is_file():
-        return Response("not found", 404)
-    book = open_ebook(path)
-    pieces = load_chapter(book, index)
-    if piece < 0 or piece >= len(pieces) or pieces[piece].kind != "image":
-        return Response("not found", 404)
-    im = decode_image_to_pil(pieces[piece])
-    return _pil_png_response(im)
 
 
 @app.get("/api/book/<book_id>/download")

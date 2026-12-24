@@ -224,10 +224,6 @@ void AudioRuntime::StopIfUnused() {
     }
 }
 
-bool AudioRuntime::HasNetworkWork() const {
-    return (clients_.load(std::memory_order_acquire) & kNetworkClients) != 0;
-}
-
 bool AudioRuntime::HasWork() const {
     return clients_.load(std::memory_order_acquire) != 0 || running_.load(std::memory_order_acquire) ||
            release_pending_.load(std::memory_order_acquire) != 0 || release_queued_.load(std::memory_order_acquire);

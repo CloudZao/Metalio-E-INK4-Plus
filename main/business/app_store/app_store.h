@@ -100,7 +100,11 @@ bool AppStoreNormalizeServer(std::string& server);
 /** @brief 按当前语言返回应用名称 */
 const char* AppStoreName(const AppStoreItem& item);
 
-enum class AppStoreOperation { Scan, Refresh, PageFetch, Detail, CheckUpdate, Install, Update, Remove };
+enum class AppStoreOperation { Scan, Refresh, PageFetch, Detail, CheckUpdate, Install, Update, Remove, Feedback };
+
+/** @brief 提交已安装应用的问题反馈，携带当前版本 ID 与反馈正文 */
+bool AppStoreSendFeedback(const AppStoreItem& item, const std::string& message,
+                          std::string& error, const std::atomic<bool>& cancelled);
 
 struct AppStoreResult {
     std::atomic<bool> done{false};        // 工作结果发布屏障
@@ -119,7 +123,8 @@ struct AppStoreResult {
 
 /** @brief 提交商店请求；作业持有请求、取消、进度和扫描收尾，不借用页面。 */
 std::shared_ptr<AppStoreResult> AppStoreSubmit(AppStoreOperation operation, const std::string& server,
-                                            const AppStoreItem& item, AppStoreCatalogPage pagination);
+                                            const AppStoreItem& item, AppStoreCatalogPage pagination,
+                                            const std::string& message = {});
 
 /** @brief 查询商店是否有尚未释放资源的后台作业。 */
 bool AppStoreBusy();

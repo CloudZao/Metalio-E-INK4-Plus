@@ -13,12 +13,10 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/widgets/screen_common.h"
 
-static constexpr lv_coord_t kPad = UiSx(14);
 static constexpr lv_coord_t kFieldH = UiSy(40);
 static constexpr lv_coord_t kSaveH = UiSy(46);
 static constexpr lv_coord_t kRadius = UiSx(10);
 static constexpr lv_coord_t kBorder = 2;
-static constexpr lv_coord_t kActiveBorder = 4;
 
 struct PhoneContactFormUi {
     lv_obj_t* name_box = nullptr;        // 姓名输入边框
@@ -33,20 +31,6 @@ struct PhoneContactFormUi {
 
 static PhoneContactFormUi s_ui;
 
-// 激活字段加粗边框、隐藏占位提示并显示光标，便于分辨当前输入的是姓名还是号码
-static void SetFieldActive(lv_obj_t* input, bool active) {
-    lv_obj_set_style_border_width(lv_obj_get_parent(input), active ? kActiveBorder : kBorder, 0);
-    lv_obj_set_style_opa(input, active ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_CURSOR);
-    if (active) {
-        lv_textarea_set_placeholder_text(input, "");
-        lv_obj_add_state(input, LV_STATE_FOCUSED);
-    } else {
-        lv_textarea_set_placeholder_text(
-            input, input == s_ui.name_input ? LangString_PHONE_NAME_HINT : LangString_PHONE_NUMBER_HINT);
-        lv_obj_remove_state(input, LV_STATE_FOCUSED);
-    }
-}
-
 static void OpenKeyboard(lv_obj_t* input, lv_obj_t* box) {
     if (s_ui.keyboard_panel != nullptr) {
         if (s_ui.active_input == input) {
@@ -60,7 +44,6 @@ static void OpenKeyboard(lv_obj_t* input, lv_obj_t* box) {
         return;
     }
     s_ui.active_input = input;
-    SetFieldActive(input, true);
 }
 
 static std::string Trim(const char* text) {
@@ -117,16 +100,17 @@ static void OnFieldClicked(lv_event_t* e) {
 
 static lv_coord_t CreateField(lv_obj_t* root, lv_coord_t y, const char* label_text, const char* hint,
                               lv_obj_t** box_out, lv_obj_t** input_out, lv_coord_t width) {
+    const auto inset = ScreenPageInset(kPhoneListPad);
     lv_obj_t* label = lv_label_create(root);
     lv_label_set_text(label, label_text);
     lv_obj_set_style_text_font(label, UiFont(UiFontRole::Emphasis), 0);
-    lv_obj_set_pos(label, kPad, y);
+    lv_obj_set_pos(label, inset, y);
     y += UiFont(UiFontRole::Emphasis)->line_height + UiSy(8);
 
     lv_obj_t* box = lv_obj_create(root);
     lv_obj_remove_style_all(box);
-    lv_obj_set_size(box, width - 2 * kPad, kFieldH);
-    lv_obj_set_pos(box, kPad, y);
+    lv_obj_set_size(box, width - 2 * inset, kFieldH);
+    lv_obj_set_pos(box, inset, y);
     lv_obj_set_style_border_color(box, UiColorForeground(), 0);
     lv_obj_set_style_border_width(box, kBorder, 0);
     lv_obj_set_style_radius(box, kRadius, 0);
@@ -136,7 +120,7 @@ static lv_coord_t CreateField(lv_obj_t* root, lv_coord_t y, const char* label_te
     HapticAttachClick(box);
     lv_obj_add_event_cb(box, OnFieldClicked, LV_EVENT_CLICKED, box);
 
-    lv_obj_t* input = PhoneCreateSingleLineInput(box, hint, lv_pct(100), kFieldH - UiSy(8), 3);
+    lv_obj_t* input = PhoneCreateSingleLineInput(box, hint, lv_pct(100), kFieldH - UiSy(8));
     lv_obj_align(input, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_add_event_cb(input, OnFieldClicked, LV_EVENT_CLICKED, box);
     *box_out = box;
@@ -149,12 +133,10 @@ void AddContactViewCreate(const PhoneViewArea& area, lv_coord_t footer_height, c
     s_ui.editing = editing != nullptr;
     PhoneContactsRequestLoad();
 
-    lv_coord_t y = UiSy(14);
-    y = CreateField(area.root, y, LangString_PHONE_NAME, LangString_PHONE_NAME_HINT, &s_ui.name_box, &s_ui.name_input,
-                    area.width);
-    y += UiSy(18);
-    CreateField(area.root, y, LangString_PHONE_NUMBER, LangString_PHONE_NUMBER_HINT, &s_ui.number_box,
-                &s_ui.number_input, area.width);
+    const auto name_bottom = CreateField(area.root, 0, LangString_PHONE_NAME, LangString_PHONE_NAME_HINT,
+                                         &s_ui.name_box, &s_ui.name_input, area.width);
+    CreateField(area.root, name_bottom + UiSy(18), LangString_PHONE_NUMBER, LangString_PHONE_NUMBER_HINT,
+                &s_ui.number_box, &s_ui.number_input, area.width);
     // 先预填再设置输入长度上限，避免截断已有联系人信息。
     if (editing != nullptr) {
         s_ui.original_number = editing->number;
@@ -170,8 +152,9 @@ void AddContactViewCreate(const PhoneViewArea& area, lv_coord_t footer_height, c
 
     lv_obj_t* save = lv_obj_create(area.root);
     lv_obj_remove_style_all(save);
-    lv_obj_set_size(save, area.width - 2 * kPad, kSaveH);
-    lv_obj_set_pos(save, kPad, footer_top + (footer_height - kSaveH) / 2);
+    const auto inset = ScreenPageInset(kPhoneListPad);
+    lv_obj_set_size(save, area.width - 2 * inset, kSaveH);
+    lv_obj_set_pos(save, inset, footer_top + (footer_height - kSaveH) / 2);
     lv_obj_set_style_bg_color(save, UiColorForeground(), 0);
     lv_obj_set_style_bg_opa(save, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(save, kRadius * 2, 0);
@@ -190,9 +173,6 @@ void AddContactViewCreate(const PhoneViewArea& area, lv_coord_t footer_height, c
 void AddContactViewCloseOverlay() {
     if (s_ui.keyboard_panel == nullptr) {
         return;
-    }
-    if (s_ui.active_input != nullptr) {
-        SetFieldActive(s_ui.active_input, false);
     }
     lv_obj_delete(s_ui.keyboard_panel);
     s_ui.keyboard_panel = nullptr;

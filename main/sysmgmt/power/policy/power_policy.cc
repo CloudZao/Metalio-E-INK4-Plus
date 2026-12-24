@@ -710,14 +710,17 @@ void PowerPolicy::Release(PowerNeed need) {
     }
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
     const bool hard_before = NeedsHardNetActiveLocked();
+    const bool full_before = AnyFullNeed();
     const bool usb_before = NeedHeld(PowerNeed::UsbVirtualDisk);
     const bool inhibit_before = NeedHeld(PowerNeed::StandbyInhibit);
     uint8_t& ref = power_policy_need_ref[static_cast<int>(need)];
     if (ref > 0) {
         --ref;
     }
-    // 硬占网 / 虚拟 U 盘 / 禁待机解除后刷新无操作计时，避免立刻进待机
-    if ((hard_before && !NeedsHardNetActiveLocked()) || (usb_before && !NeedHeld(PowerNeed::UsbVirtualDisk)) ||
+    // 硬占网 / Full（电话、BT 音频）/ 虚拟 U 盘 / 禁待机解除后刷新无操作计时：
+    // 占用期间不计空闲；归还后从现在起重新计 5 分钟，避免长通话挂断立刻进待机
+    if ((hard_before && !NeedsHardNetActiveLocked()) || (full_before && !AnyFullNeed()) ||
+        (usb_before && !NeedHeld(PowerNeed::UsbVirtualDisk)) ||
         (inhibit_before && !NeedHeld(PowerNeed::StandbyInhibit))) {
         power_policy_last_user_activity_us = esp_timer_get_time();
     }

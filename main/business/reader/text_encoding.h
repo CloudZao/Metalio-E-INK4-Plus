@@ -2,13 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
 
 /** @brief 检查样本是否为合法 UTF-8；允许末尾字符被采样边界截断 */
 bool LooksLikeUtf8(const uint8_t* data, size_t len);
-
-/** @brief 将 UTF-8 或 GB18030 字节转为 UTF-8，去除文件头 BOM 和回车 */
-bool BytesToUtf8(const uint8_t* data, size_t len, bool as_gb18030, std::string& out);
 
 /** @brief 从 UTF-8 取下一个码点；非法序列返回一个字节并输出问号 */
 size_t Utf8Next(const uint8_t* s, size_t len, uint32_t* cp);

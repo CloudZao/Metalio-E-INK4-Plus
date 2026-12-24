@@ -73,6 +73,9 @@ void SetReadSettingsSheetVisible(bool visible) {
         lv_obj_clear_flag(st.settings.settings_sheet, LV_OBJ_FLAG_HIDDEN);
     } else {
         const bool was_visible = lv_obj_is_visible(st.settings.settings_sheet);
+        if (was_visible && !st.reader.standby_paused && st.reader.read_scr == lv_screen_active()) {
+            EpdRequestContentChange();
+        }
         lv_obj_add_flag(st.settings.settings_sheet, LV_OBJ_FLAG_HIDDEN);
         if (was_visible && !ReaderPageImagesHint()) {
             EpdRequestBlackEqualization();
@@ -85,8 +88,6 @@ void HideReadChrome() {
     CloseBookmarkMessage();
     ResetBookmarkSelection();
     auto& st = Book_State();
-    st.settings.reader_sheet_scrolling = false;
-    EpdSetUiScrolling(false);
     ScreenPaintCoalesceReset(&s_settings_sheet_paint);
     TtfPanelClose();
     st.settings.font_multi = false;
@@ -99,20 +100,19 @@ void HideReadChrome() {
     SetReadSettingsSheetVisible(false);
     const bool was_overlay = IsReadOverlayChrome(st.reader.read_chrome);
     const bool was_settings = (st.reader.read_chrome == BookUiState::ReadChrome::kSettings);
+    CancelBookDetails();
     st.reader.settings_resume_after_open = false;
     st.reader.read_chrome = BookUiState::ReadChrome::kReading;
     // 设置卡片盖在正文上：关掉即可，不必重绘；目录整页需恢复正文
     SyncReaderAaForImmersion(true);
     if (was_overlay && !was_settings && st.reader.session && st.reader.session->IsOpen() &&
         st.reader.content != nullptr) {
-        CancelListCoverFill();  // 目录封面槽将随 content 重建销毁
         ApplyReaderPageGeometry(ReaderGeomMode::kImmersive);
         RenderReaderPage();
     } else if (was_settings) {
         // 仅提交尚未应用的排版；未改设置时保留当前正文。
         FlushLayoutDebounce();
         // 目录与字体列表可持有大量控件，关闭后释放卡片内容。
-        CancelListCoverFill();
         ClearSettingsSheetWidgetRefs();
         if (st.settings.settings_sheet && lv_obj_is_valid(st.settings.settings_sheet))
             lv_obj_clean(st.settings.settings_sheet);
@@ -129,6 +129,10 @@ void HideReadChrome() {
 void ClearSettingsSheetWidgetRefs() {
     ResetReadingSheetLiveRefs();
     auto& st = Book_State();
+    if (st.settings.reader_sheet_scrolling) {
+        st.settings.reader_sheet_scrolling = false;
+        EpdSetUiScrolling(false);
+    }
     st.settings.reader_sheet_body = nullptr;
     st.settings.reader_sheet_scroll = nullptr;
     st.settings.sheet_font_title = nullptr;
@@ -199,7 +203,9 @@ void ShowReadSettingsSheet(bool default_duration) {
         // A fresh reader tap starts at duration, never resurrecting an import subpanel.
         TtfPanelClose();
         ResetBookmarkSelection();
-        st.settings.reader_tab = 4;
+        st.settings.reader_tab = 5;
+        st.settings.audiobook_voice_picker = false;
+        st.settings.audiobook_custom_timer_picker = false;
     }
     if (st.settings.reader_tab == 1) {
         StartReadFontScan(true);
@@ -221,23 +227,31 @@ void ShowReadSettingsSheet(bool default_duration) {
 void OpenReadToc() {
     ResetBookmarkSelection();
     Book_State().settings.reader_tab = 0;
+    Book_State().settings.audiobook_voice_picker = false;
+    Book_State().settings.audiobook_custom_timer_picker = false;
     ShowReadSettingsSheet(false);
 }
 
 void OpenReadBookmarks() {
-    Book_State().settings.reader_tab = 2;
+    Book_State().settings.reader_tab = 3;
+    Book_State().settings.audiobook_voice_picker = false;
+    Book_State().settings.audiobook_custom_timer_picker = false;
     ShowReadSettingsSheet(false);
 }
 
 void OpenReadFontSettings() {
     ResetBookmarkSelection();
     Book_State().settings.reader_tab = 1;
+    Book_State().settings.audiobook_voice_picker = false;
+    Book_State().settings.audiobook_custom_timer_picker = false;
     ShowReadSettingsSheet(false);
 }
 
 void OpenReadSettings() {
     ResetBookmarkSelection();
-    Book_State().settings.reader_tab = 3;
+    Book_State().settings.reader_tab = 4;
     Book_State().settings.reader_settings_page = 0;
+    Book_State().settings.audiobook_voice_picker = false;
+    Book_State().settings.audiobook_custom_timer_picker = false;
     ShowReadSettingsSheet(false);
 }

@@ -120,21 +120,6 @@ extern "C" bool VkPageRepeatTryStart(const char* key, VkPageRepeatStepFn step) {
     return true;
 }
 
-extern "C" bool VkPageRepeatOnPressUp(const char* key) {
-    if (key == nullptr) {
-        return false;
-    }
-    if (std::strcmp(key, "vk_prev") != 0 && std::strcmp(key, "vk_next") != 0) {
-        return false;
-    }
-    if (!VkPageRepeatIsActive()) {
-        return false;
-    }
-    ESP_LOGD(TAG, "%s press-up -> stop repeat", key);
-    StopRepeat();
-    return true;
-}
-
 extern "C" bool VkPageRepeatIsActive(void) {
     return s_dir.load(std::memory_order_acquire) != 0;
 }

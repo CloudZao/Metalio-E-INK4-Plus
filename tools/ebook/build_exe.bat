@@ -5,19 +5,6 @@ cd /d "%~dp0"
 echo === ebook-web build (Windows exe) ===
 echo Workdir: %CD%
 
-echo Syncing fonts into web\static\fonts ...
-if not exist "web\static\fonts\ef" mkdir "web\static\fonts\ef"
-if exist "..\epdfont\MiSans-Light\*.ef" (
-  copy /Y "..\epdfont\MiSans-Light\*.ef" "web\static\fonts\ef\" >nul
-) else (
-  echo WARN: ..\epdfont\MiSans-Light\*.ef not found
-)
-if exist "..\fontpack\fonts\MiSans-Mixed\fonts_misans_25_30.fontpack" (
-  copy /Y "..\fontpack\fonts\MiSans-Mixed\fonts_misans_25_30.fontpack" "web\static\fonts\" >nul
-) else (
-  echo WARN: fontpack not found
-)
-
 where py >nul 2>&1
 if errorlevel 1 (
   echo ERROR: py.exe not found. Install Python 3.10+ first.

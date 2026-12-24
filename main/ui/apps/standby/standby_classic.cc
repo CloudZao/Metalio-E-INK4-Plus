@@ -131,105 +131,17 @@ void StandbyClassic_BuildUi(lv_obj_t* root) {
     lv_obj_clear_flag(spacer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(spacer, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t* meta_row = lv_obj_create(center);
-    lv_obj_remove_style_all(meta_row);
-    lv_obj_set_width(meta_row, lv_pct(100));
-    lv_obj_set_height(meta_row, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(meta_row, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(meta_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(meta_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(meta_row, kMetaGap, 0);
-    lv_obj_set_style_margin_bottom(meta_row, kSectionGap, 0);
-    lv_obj_clear_flag(meta_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(meta_row, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* date_row = lv_obj_create(meta_row);
-    lv_obj_remove_style_all(date_row);
-    lv_obj_set_size(date_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(date_row, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(date_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(date_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(date_row, kCalendarGap, 0);
-    lv_obj_clear_flag(date_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(date_row, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* cal_icon = lv_image_create(date_row);
-    lv_image_set_src(cal_icon, HomeIconSource("A:ic_s_standby_calendar.spng"));
-    lv_obj_set_size(cal_icon, kCalendarIconW, kCalendarIconH);
-    lv_image_set_inner_align(cal_icon, LV_IMAGE_ALIGN_CONTAIN);
-    lv_obj_clear_flag(cal_icon, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* date_col = lv_obj_create(date_row);
-    lv_obj_remove_style_all(date_col);
-    lv_obj_set_size(date_col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(date_col, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(date_col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(date_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_row(date_col, 4, 0);
-    lv_obj_clear_flag(date_col, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(date_col, LV_OBJ_FLAG_CLICKABLE);
-
-    const lv_font_t* wfont = StandbyClassic_WeatherFont();
-    StandbyClassic_State().date_lbl = lv_label_create(date_col);
-    lv_label_set_text(StandbyClassic_State().date_lbl, LangString_STANDBY_DATE_PLACEHOLDER);
-    lv_obj_set_style_text_font(StandbyClassic_State().date_lbl, wfont, 0);
-    lv_obj_set_style_text_color(StandbyClassic_State().date_lbl, UiColorForeground(), 0);
-    lv_obj_set_style_text_align(StandbyClassic_State().date_lbl, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_clear_flag(StandbyClassic_State().date_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    StandbyClassic_State().lunar_lbl = lv_label_create(date_col);
-    lv_label_set_text(StandbyClassic_State().lunar_lbl, "");
-    lv_obj_set_style_text_font(StandbyClassic_State().lunar_lbl, wfont, 0);
-    lv_obj_set_style_text_color(StandbyClassic_State().lunar_lbl, UiColorForeground(), 0);
-    lv_obj_set_style_text_align(StandbyClassic_State().lunar_lbl, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_clear_flag(StandbyClassic_State().lunar_lbl, LV_OBJ_FLAG_CLICKABLE);
-
-    StandbyClassic_State().meta_split = lv_obj_create(meta_row);
-    lv_obj_remove_style_all(StandbyClassic_State().meta_split);
-    lv_obj_set_size(StandbyClassic_State().meta_split, kMetaSplitW, kWeatherIcon);
-    lv_obj_set_style_bg_color(StandbyClassic_State().meta_split, UiColorForeground(), 0);
-    lv_obj_set_style_bg_opa(StandbyClassic_State().meta_split, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(StandbyClassic_State().meta_split, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(StandbyClassic_State().meta_split, LV_OBJ_FLAG_HIDDEN);
-
-    StandbyClassic_State().weather_row = lv_obj_create(meta_row);
-    lv_obj_remove_style_all(StandbyClassic_State().weather_row);
-    lv_obj_set_size(StandbyClassic_State().weather_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(StandbyClassic_State().weather_row, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(StandbyClassic_State().weather_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(StandbyClassic_State().weather_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(StandbyClassic_State().weather_row, kWeatherGap, 0);
-    lv_obj_clear_flag(StandbyClassic_State().weather_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(StandbyClassic_State().weather_row, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(StandbyClassic_State().weather_row, LV_OBJ_FLAG_HIDDEN);
-
-    StandbyClassic_State().weather_icon = lv_image_create(StandbyClassic_State().weather_row);
-    lv_obj_set_size(StandbyClassic_State().weather_icon, kWeatherIcon, kWeatherIcon);
-    lv_image_set_inner_align(StandbyClassic_State().weather_icon, LV_IMAGE_ALIGN_CONTAIN);
-    lv_obj_clear_flag(StandbyClassic_State().weather_icon, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* meta = lv_obj_create(StandbyClassic_State().weather_row);
-    lv_obj_remove_style_all(meta);
-    lv_obj_set_size(meta, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(meta, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_row(meta, 4, 0);
-    lv_obj_clear_flag(meta, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(meta, LV_OBJ_FLAG_CLICKABLE);
-
-    StandbyClassic_State().weather_text = lv_label_create(meta);
-    lv_label_set_text(StandbyClassic_State().weather_text, "");
-    lv_obj_set_style_text_font(StandbyClassic_State().weather_text, wfont, 0);
-    lv_obj_set_style_text_color(StandbyClassic_State().weather_text, UiColorForeground(), 0);
-    lv_obj_clear_flag(StandbyClassic_State().weather_text, LV_OBJ_FLAG_CLICKABLE);
-
-    StandbyClassic_State().weather_temp = lv_label_create(meta);
-    lv_label_set_text(StandbyClassic_State().weather_temp, "");
-    lv_obj_set_style_text_font(StandbyClassic_State().weather_temp, wfont, 0);
-    lv_obj_set_style_text_color(StandbyClassic_State().weather_temp, UiColorForeground(), 0);
-    lv_obj_clear_flag(StandbyClassic_State().weather_temp, LV_OBJ_FLAG_CLICKABLE);
+    const auto widgets = WeatherView_CreateDateRow(center, StandbyClassic_WeatherFont(), LangString_STANDBY_DATE_PLACEHOLDER);
+    lv_obj_set_width(widgets.row, lv_pct(100));
+    lv_obj_set_flex_align(widgets.row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_margin_bottom(widgets.row, kSectionGap, 0);
+    StandbyClassic_State().date_lbl = widgets.date_lbl;
+    StandbyClassic_State().lunar_lbl = widgets.lunar_lbl;
+    StandbyClassic_State().meta_split = widgets.meta_split;
+    StandbyClassic_State().weather_row = widgets.weather_row;
+    StandbyClassic_State().weather_icon = widgets.weather_icon;
+    StandbyClassic_State().weather_text = widgets.weather_text;
+    StandbyClassic_State().weather_temp = widgets.weather_temp;
 
     StandbyClassic_State().todo_host = lv_obj_create(center);
     lv_obj_remove_style_all(StandbyClassic_State().todo_host);

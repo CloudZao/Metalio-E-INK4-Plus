@@ -4,18 +4,16 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <utility>
+#include <esp_log.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef _WIN32
 #include <io.h>
 #endif
-#ifndef EBOOK_EMULATOR
 #include "assets/lang_config.h"
-#else
-#include "lang_literals.h"
-#endif
 #include "book_bookmarks.h"
-#include "book_storage_paths.h"
+#include "infra/storage/sd_data_layout.h"
 
 using BookBookmarksBytes = std::vector<uint8_t>;
 
@@ -152,8 +150,9 @@ static bool Read(const std::string& path, uint64_t size, int64_t mtime, uint32_t
     return true;
 }
 
-void BookBookmarkStore::Load(const std::string& book_path, uint64_t size, int64_t mtime, uint32_t format) {
-    path_ = BookStoragePath(book_path.c_str(), ".bmk");
+void BookBookmarkStore::Load(const std::string& book_path, uint64_t size, int64_t mtime, uint32_t format,
+                             bool matched_fingerprint) {
+    path_ = SdDataBookPath(book_path.c_str(), ".bmk");
     file_size_ = size;
     mtime_ = mtime;
     format_ = format;
@@ -161,19 +160,27 @@ void BookBookmarkStore::Load(const std::string& book_path, uint64_t size, int64_
     error_.clear();
     try {
         bool missing = false;
-        if (Read(path_, size, mtime, format, entries_, error_, missing)) {
+        const auto expected_mtime = matched_fingerprint ? 0 : mtime;
+        if (Read(path_, size, expected_mtime, format, entries_, error_, missing)) {
             error_.clear();
             return;
         }
-        const std::string primary_error = error_;
-        bool temp_missing = false;
-        if (Read(path_ + ".tmp", size, mtime, format, entries_, error_, temp_missing)) {
-            // A completed temporary survives interruption during FAT's rename.
-            std::rename((path_ + ".tmp").c_str(), path_.c_str());
-            error_.clear();
-            return;
+        std::string read_error = missing ? std::string{} : error_;
+        for (const auto* suffix : {".tmp", ".backup", ".previous"}) {
+            bool absent = false;
+            const auto backup = path_ + suffix;
+            if (Read(backup, size, expected_mtime, format, entries_, error_, absent)) {
+                if (missing && std::rename(backup.c_str(), path_.c_str()) != 0) {
+                    ESP_LOGW("BookBookmarks", "operation=restore stage=promote errno=%d", errno);
+                }
+                error_.clear();
+                return;
+            }
+            if (!absent && read_error.empty()) {
+                read_error = error_;
+            }
         }
-        error_ = missing && temp_missing ? "" : missing ? error_ : primary_error;
+        error_ = std::move(read_error);
     } catch (const std::bad_alloc&) {
         entries_.clear();
         error_ = LangString_BOOK_BOOKMARK_NOT_ENOUGH_MEMORY_TO_READ_BOOKMARKS;

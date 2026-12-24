@@ -1,8 +1,9 @@
 #pragma once
 
-#include "lvgl.h"
+#include <string>
+#include <lvgl.h>
 
-// 阅读应用：首页（继续阅读 / 时长 / 已看完 / 我的书架 / 最近阅读两本）→ 书架网格 → 详情 → 正文。
+// 阅读主题从系统首页直达书架或正文，其他主题保留阅读首页。
 // 封面：同步读取 .a2l8/旧 .a2i1；无旁路则占位，后台抽内嵌并回写 .a2l8 后刷槽（列表串行，避免卡顿）。
 // 正文「正在打开」统一承担 BookSession::Open；成功后回写书名/作者，并可补写 EPUB/.ebook 旁路。
 // 正文：默认无顶栏；点九宫格「菜单」分区唤出底部悬浮排版卡片（盖正文，不挤开内容）；
@@ -11,10 +12,10 @@
 // 横屏点击底部任一项自动收起前光；竖屏目录/书签、方向切换、TTF 导入和触摸分区配置也自动收起。
 // 目录：卡片「目录」进整页（封面+书名顶下移 12px 最多三行省略+作者贴底上移 12px 单行省略，未知显示「未知」+章节列表）；
 // 改排版：先准备当前正文锚点的预览，再后台重排当前阅读章节；无目录 TXT 仅逐页读取。
-// 正文打开成功后累计阅读秒（墙钟），退出与约 45s checkpoint 写入 settings/books 中的 .pos（POS4：正文锚点、终身及当日时长）；
+// 正文打开成功后累计阅读秒，退出及定期检查点将正文锚点、时长和结算时间写入 .pos。
 // 进待机停钟，退出待机若仍在正文则恢复。
-// 书籍推送同步在「传输」应用；本应用仅本地书库阅读。
-// 导航约定：阅读首页为应用根；短按 vk_home：正文→详情→（书架或首页）→系统首页；
+// 书籍推送由「传输」处理，阅读进度可在阅读首页或阅读主题书架同步。
+// 短按 vk_home 从正文回到打开书籍的书架或首页。
 // 长按 vk_home：交默认策略一键回系统首页（不进百问）；vk_prev 子系统内退一级；
 // 首页 fallthrough 回系统首页；书架长按 prev/next 翻网格页；
 // 目录/正文长按 prev/next 自按下起每 1s ±10 页；正文音量+=上一页、音量-=下一页（含长按连翻）。
@@ -24,8 +25,11 @@ public:
     /** @brief 创建阅读应用根页 */
     static lv_obj_t* Create();
 
-    /** @brief 直接续读最近书籍，无有效记录时返回阅读首页 */
+    /** @brief 直接续读最近书籍，无记录时返回阅读应用根页 */
     static lv_obj_t* CreateLatest();
+
+    /** @brief 打开首页所展示的最近阅读书籍，避免进度保存改变最近阅读的排列顺序。 */
+    static lv_obj_t* CreateRecent(const std::string& path);
 
     /** @brief 在内部 RAM 栈的启动线程读取并消费关机续读记录 */
     static bool LoadBootResume();
@@ -59,9 +63,6 @@ public:
 
     /** @brief 虚拟键长按；返回 true 表示已消费 */
     static bool OnVkKeyLongPress(const char* key_name);
-
-    /** @brief 虚拟键抬起；返回 true 表示已消费 */
-    static bool OnVkKeyPressUp(const char* key_name);
 
     /** @brief 进入待机：停钟并取消后台工作，完成后异步关闭资源。 */
     static void OnEnterStandby();

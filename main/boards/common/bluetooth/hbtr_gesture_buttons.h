@@ -7,7 +7,7 @@
 constexpr uint8_t kHbtrGestureButtonsStandbyKey = 3;  // 固定待机键，不参与翻页学习
 constexpr uint8_t kHbtrGestureButtonsInvalid = 0xff;  // 无完整按键事件
 
-/** @brief 判断 HBTR002-X 和 HBTR003-X 的待机和轨迹输入报告 */
+/** @brief 判断 HBTR002-X、HBTR002-XT 和 HBTR003-X 的待机和轨迹输入报告 */
 inline bool HbtrGestureButtonsIsButtonReport(uint8_t id, uint8_t type) {
     return type == 1 && (id == 1 || id == 2);
 }

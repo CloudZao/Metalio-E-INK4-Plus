@@ -33,6 +33,11 @@ bool YunxinBinding::NeedsBinding() {
     return Enabled() && !linked.load(std::memory_order_acquire);
 }
 
+bool YunxinBinding::HasBindingQr() {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    return !request_failed && !qr_content.empty();
+}
+
 bool YunxinBinding::IsDue() {
     return esp_timer_get_time() >= next_poll_us;
 }
@@ -148,16 +153,26 @@ esp_err_t YunxinBinding::Check(bool& active) {
         if (active) {
             std::string{}.swap(qr_content);
         }
+        revision.fetch_add(1, std::memory_order_release);
     }
     if (active) {
         linked.store(true, std::memory_order_release);
         ESP_LOGI(TAG, "device binding confirmed");
     }
-    revision.fetch_add(1, std::memory_order_release);
     return result;
 }
 
-YunxinBinding::Snapshot YunxinBinding::GetSnapshot() {
+bool YunxinBinding::ReadChanges(Snapshot& snapshot) {
+    if (snapshot.revision == revision.load(std::memory_order_acquire)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(state_mutex);
-    return {qr_content, request_failed, revision.load(std::memory_order_acquire)};
+    const bool changed = snapshot.revision == UINT32_MAX || snapshot.request_failed != request_failed ||
+                         snapshot.qr_content != qr_content;
+    if (changed) {
+        snapshot.qr_content = qr_content;
+        snapshot.request_failed = request_failed;
+    }
+    snapshot.revision = revision.load(std::memory_order_relaxed);
+    return changed;
 }

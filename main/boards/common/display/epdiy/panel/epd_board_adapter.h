@@ -14,9 +14,9 @@ extern "C" {
 extern const EpdBoardDefinition epd_board_adapter;
 
 /**
- * @brief 最近一次 TPS65185 poweron 是否成功
+ * @brief 最近一次屏幕电源上电是否成功
  */
-bool epd_board_adapter_tps_ok(void);
+bool epd_board_adapter_pmic_ok(void);
 
 /**
  * @brief TCA9555 是否已探测并配置成功
@@ -79,13 +79,6 @@ esp_err_t epd_board_adapter_sleep_cut_rails(void);
 esp_err_t epd_board_adapter_sleep_restore_rails(void);
 
 /**
- * @brief 读 TCA 扩展脚输入电平（0..15；高口=io>>3，位=io&7）
- * @param io 扩展脚号（如 EPD_IO_VOL_UP）
- * @return true 高电平；TCA 未就绪或读失败时保持上次成功值（默认高）
- */
-bool epd_board_adapter_ioexp_get_level(int io);
-
-/**
  * @brief 读 TCA 一整口输入（失败返回 false，*out 不变）
  */
 bool epd_board_adapter_ioexp_read_port(int port, uint8_t* out);
@@ -107,11 +100,11 @@ bool epd_board_adapter_ioexp_irq_wait(uint32_t timeout_ms);
 void epd_board_adapter_gpio2_irq_subscribe(TaskHandle_t task);
 
 /**
- * @brief 按手册将 TPS65185 置入 SLEEP：PWRUP/VCOM↓ → WAKEUP↓ → 等待 ≥100ms
- * @note 深睡前调用；SLEEP 后 I2C 无效、寄存器复位
+ * @brief 按已识别的屏幕电源型号完成关轨、放电并进入休眠
+ * @note 入睡前调用；休眠后 I²C 无效，下次上电恢复寄存器配置
  * @return 成功返回 ESP_OK，失败时不继续推进后续休眠步骤
  */
-esp_err_t epd_board_adapter_tps_enter_sleep(void);
+esp_err_t epd_board_adapter_pmic_enter_sleep(void);
 
 /**
  * @brief 入睡前：释放 LCD 外设，屏幕并行通信脚全部输出低

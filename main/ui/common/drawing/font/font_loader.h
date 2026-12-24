@@ -102,6 +102,7 @@ typedef enum {
     FONT_LOADER_ERR_TOO_LARGE = -4, /* 单字超过 FONT_GLYPH_BMP_MAX（仅 SD） */
     FONT_LOADER_ERR_IO = -5,        /* fseek/fread / mmap 失败 */
     FONT_LOADER_ERR_STATE = -6,     /* 未初始化 / 重复 init */
+    FONT_LOADER_ERR_FILE_MISSING = -7, // SD 字库文件不存在
 } font_loader_err_t;
 
 /** @brief 关闭当前字体后端，释放文件或 Flash 映射。 */

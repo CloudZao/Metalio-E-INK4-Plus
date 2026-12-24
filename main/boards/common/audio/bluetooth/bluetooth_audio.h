@@ -5,6 +5,7 @@
 #include <vector>
 #include <driver/uart.h>
 #include <esp_err.h>
+#include "sdkconfig.h"
 
 struct BluetoothAudioConfig {
     uart_port_t uart_port;                                        // 板级 UART 端口
@@ -12,6 +13,7 @@ struct BluetoothAudioConfig {
     esp_err_t (*set_pa)(bool);                                    // 直接执行功放硬件控制，禁止回调本模块
     void (*on_uart_data)(const std::vector<uint8_t>&) = nullptr;  // 共享串口的附加接收处理
     const char* device_name = nullptr;                            // 新版模块使用的设备名称
+    bool shared_gpio_uart = false;                                // 与 GPIO 扩展器共用串口，由板级探测后启动音频
 };
 
 class AudioCodec;
@@ -79,22 +81,22 @@ esp_err_t BluetoothAudio_QueryVersion();
 /** @brief 复制最近收到的有效蓝牙版本；新查询会清除旧值，尚未收到或缓冲区不足时返回 false。 */
 bool BluetoothAudio_GetVersion(char* version, size_t capacity);
 
+/** @brief 判断已确认的固件版本是否支持模式二断开与清除配对命令。 */
+bool BluetoothAudio_SupportsLinkCommands();
+
+#if CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE
+/**
+ * @brief 由电量任务异步查询电量，获取最近两秒内的百分比和毫伏值，无有效应答时电压为零。
+ * @return 最近一次有效应答的到期时间，单位为微秒。
+ */
+int64_t BluetoothAudio_PollBattery(uint16_t& percent, uint16_t& voltage_mv);
+#endif
+
 /**
  * @brief 设置板级功放使能状态
  * @return 成功返回 ESP_OK，失败返回板级驱动错误
  */
 esp_err_t BluetoothAudio_SetPa(bool on);
-
-/**
- * @brief 输入采样率 Hz
- */
-int BluetoothAudio_InputRate();
-
-/**
- * @brief 读取音频输入 PCM，声道布局由板级 codec 决定
- * @return 实际采样点数；超时/失败 ≤0
- */
-int BluetoothAudio_ReadMic(int16_t* dest, int samples);
 
 /**
  * @brief 写喇叭 PCM（单声道 int16）；内部开 PA

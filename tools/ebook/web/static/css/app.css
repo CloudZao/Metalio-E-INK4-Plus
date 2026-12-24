@@ -20,7 +20,6 @@
   --shadow: 0 1px 0 rgba(15, 20, 25, 0.04), 0 8px 32px rgba(15, 20, 25, 0.06);
   --grid: rgba(0, 143, 122, 0.06);
   --header-bg: rgba(250, 251, 252, 0.82);
-  --bezel: linear-gradient(155deg, #3a3f44, #121416);
 }
 
 [data-theme="dark"] {
@@ -39,7 +38,6 @@
   --shadow: 0 1px 0 rgba(0, 0, 0, 0.4), 0 12px 40px rgba(0, 0, 0, 0.45);
   --grid: rgba(0, 212, 170, 0.04);
   --header-bg: rgba(10, 12, 15, 0.88);
-  --bezel: linear-gradient(155deg, #1e242c, #080a0d);
 }
 
 * { box-sizing: border-box; }
@@ -103,7 +101,7 @@ code { font-family: var(--mono); font-size: 0.85em; color: var(--accent-bright);
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(240px, 280px) minmax(420px, 1fr) minmax(300px, 340px);
+  grid-template-columns: minmax(240px, 1fr) minmax(320px, 2fr);
   gap: 0;
   min-height: 0;
   height: calc(100dvh - 57px);
@@ -145,7 +143,6 @@ code { font-family: var(--mono); font-size: 0.85em; color: var(--accent-bright);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .book-card:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); box-shadow: 0 0 0 1px var(--accent-glow); }
-.book-card.active { border-color: var(--accent-bright); box-shadow: 0 0 16px var(--accent-glow); }
 .book-card .thumb {
   width: 48px; height: 64px; flex: 0 0 48px;
   border-radius: 6px; background: var(--bg-deep);
@@ -198,66 +195,6 @@ code { font-family: var(--mono); font-size: 0.85em; color: var(--accent-bright);
 .book-id-hint { margin: 0 0 8px; font-size: 10px; }
 
 .empty { color: var(--muted); padding: 32px 16px; text-align: center; font-size: 13px; }
-
-.zone-reader { background: color-mix(in srgb, var(--bg-deep) 40%, var(--surface)); overflow: auto; min-width: 0; }
-.reader-controls { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
-.inline-field {
-  display: flex; flex-direction: column; gap: 3px;
-  font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em;
-}
-.inline-field select {
-  font: 500 12px var(--font); padding: 6px 8px; border-radius: 8px;
-  border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink); min-width: 130px;
-}
-.epd-nav { display: flex; gap: 4px; }
-
-.reader-stage {
-  flex: 1; display: flex; flex-direction: row; align-items: flex-start;
-  justify-content: center; gap: 16px; padding: 16px; min-height: 0; overflow: auto;
-}
-.epd-main { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
-.epd-bezel {
-  position: relative; padding: 12px; border-radius: 18px;
-  background: var(--bezel); box-shadow: var(--shadow), 0 0 48px var(--accent-glow);
-  flex-shrink: 0;
-}
-.epd-scanline {
-  pointer-events: none; position: absolute; inset: 12px; border-radius: 4px;
-  background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.03) 4px);
-}
-/* 固定 GDEM0397 逻辑分辨率 480×800，不随视口缩放 */
-#epd-canvas {
-  display: block;
-  width: 480px;
-  height: 800px;
-  max-width: none;
-  max-height: none;
-  flex-shrink: 0;
-  image-rendering: pixelated;
-  background: #efebe0;
-  touch-action: none;
-}
-.epd-status-line { margin: 10px 0 0; font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: center; }
-
-.epd-toc-panel {
-  flex: 0 0 200px; width: 200px; display: flex; flex-direction: column; min-height: 0;
-  height: 824px;
-  max-height: 824px;
-  flex-shrink: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm); background: var(--surface-solid); padding: 12px;
-}
-.epd-toc-head { flex-shrink: 0; margin-bottom: 8px; }
-.epd-toc-title { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-bright); }
-.epd-toc-list { flex: 1; min-height: 0; max-height: none; }
-
-.toc-list { overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 2px; scrollbar-gutter: stable; }
-.toc-item {
-  border: 0; background: transparent; text-align: left; color: var(--ink);
-  padding: 7px 10px; border-radius: 8px; font: 500 12px var(--font); cursor: pointer; line-height: 1.35;
-}
-.toc-item:hover { background: var(--accent-glow); }
-.toc-item.active { background: var(--accent); color: var(--accent-ink); }
 
 .convert-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 20px; min-height: 0; }
 
@@ -330,17 +267,9 @@ input[type="text"], input[type="number"], select {
 .progress-log { margin: 0; white-space: pre-wrap; font-size: 12px; line-height: 1.5; font-family: var(--mono); }
 .convert-actions { display: flex; gap: 8px; margin-top: 10px; }
 
-@media (max-width: 1200px) {
-  .workspace { grid-template-columns: 240px 1fr; grid-template-rows: 1fr auto; height: auto; min-height: calc(100dvh - 57px); }
-  .zone-convert { grid-column: 1 / -1; border-right: 0; border-top: 1px solid var(--line); max-height: 50vh; }
-  .zone-library { max-height: calc(100dvh - 57px); }
-}
-
 @media (max-width: 768px) {
-  .workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; }
-  .zone-library, .zone-reader, .zone-convert { max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
-  .reader-stage { flex-direction: column; align-items: flex-start; overflow-x: auto; overflow-y: auto; }
-  .epd-toc-panel { width: 200px; flex: none; height: 824px; max-height: 824px; }
+  .workspace { grid-template-columns: 1fr; grid-template-rows: auto auto; height: auto; }
+  .zone-library, .zone-convert { max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
   .fields.cols-2 { grid-template-columns: 1fr; }
   .preview-grid { grid-template-columns: 1fr; }
   .header-meta { display: none; }

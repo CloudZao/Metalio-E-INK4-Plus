@@ -14,6 +14,7 @@ enum class ReaderPageStage : uint8_t {
 struct ReaderPageResult {
     std::unique_ptr<BookSession> cursor;      // 独立导航与页面所有权
     std::shared_ptr<RasterImage> background;  // 背景几何变化时生成，其余页面共享
+    int background_mode = 0;                  // 页面排版时使用的背景模式
     RasterImage raster;                       // 后台完成的正文像素
     std::vector<int> image_tops;              // 与页内插图顺序一致的顶部坐标
     lv_coord_t column_width = 0;              // 正文实际列宽
@@ -39,7 +40,7 @@ struct ReaderPageJob {
     std::unique_ptr<ReaderPageResult> result;               // 完成后转交 UI 的结果
     const lv_font_t* font = nullptr;                        // 工作期间保持存活的正文字体
     int width = 0, height = 0, underline = 0;               // 分页视口和下划线模式
-    int background = 0, text_left = 0, text_top = 0;        // 背景模式与正文屏幕坐标
+    int text_left = 0, text_top = 0;                        // 正文屏幕坐标
     int screen_width = 0, screen_height = 0;                // 整页背景尺寸
     TextStyle style;                                        // 布局快照及本次绘制的装饰参数
     std::shared_ptr<RasterImage> background_image;          // 页面准备期间保持背景存活

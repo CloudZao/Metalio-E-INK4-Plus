@@ -1,6 +1,7 @@
 #include <cstring>
 #include <lvgl.h>
 #include "src/misc/cache/instance/lv_image_cache.h"
+#include "sysmgmt/storage/user_config.h"
 #include "ui/home/home_screen_priv.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
@@ -28,7 +29,7 @@ const lv_image_dsc_t* Home_GrayDitherImg() {
 }
 
 void Home_ApplyCardStyle(lv_obj_t* cell, int style) {
-    if (style == HomeScreen::kCardStyleGray) {
+    if (style == kHomeStyleGray) {
         lv_obj_set_style_bg_opa(cell, LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_image_src(cell, Home_GrayDitherImg(), 0);
         lv_obj_set_style_bg_image_tiled(cell, true, 0);
@@ -40,7 +41,7 @@ void Home_ApplyCardStyle(lv_obj_t* cell, int style) {
     lv_obj_set_style_bg_color(cell, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_image_src(cell, nullptr, 0);
-    if (style == HomeScreen::kCardStyleBorder) {
+    if (style == kHomeStyleBorder) {
         lv_obj_set_style_border_width(cell, HOME_APP_CARD_BORDER_W, 0);
         lv_obj_set_style_border_color(cell, UiColorForeground(), 0);
         lv_obj_set_style_border_opa(cell, LV_OPA_COVER, 0);

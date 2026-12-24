@@ -54,11 +54,20 @@ void AudioCodec::Start() {
 }
 
 void AudioCodec::SetOutputVolume(int volume) {
-    output_volume_.store(volume);
+    const int previous = output_volume_.exchange(volume);
     ESP_LOGI(TAG, "Set output volume to %d", volume);
 
     Settings settings("audio", true);
     settings.SetInt("output_volume", volume);
+    if (previous != volume) {
+        if (auto listener = output_volume_listener_.load()) {
+            listener(volume);
+        }
+    }
+}
+
+void AudioCodec::SetOutputVolumeListener(void (*listener)(int)) {
+    output_volume_listener_.store(listener);
 }
 
 void AudioCodec::EnableInput(bool enable) {

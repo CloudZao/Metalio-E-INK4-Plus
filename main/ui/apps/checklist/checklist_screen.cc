@@ -18,7 +18,10 @@
 #include "ui/apps/checklist/checklist_screen_priv.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/widgets/binding_panel.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/screen_layout.h"
+#include "ui/common/widgets/screen_options.h"
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
@@ -40,8 +43,8 @@ struct ChecklistScreenUiState {
     lv_obj_t* status_lbl = nullptr;  // 与标题同行，稍后显示完成中/已删除等
     lv_obj_t* list_host = nullptr;
     lv_obj_t* list_empty = nullptr;
-    lv_obj_t* list_frame = nullptr;  // 列表+操作外框（页码在框外）
-    lv_obj_t* footer = nullptr;      // 框内同步/批量操作区
+    lv_obj_t* list_frame = nullptr;  // 列表+页码+操作外框
+    lv_obj_t* footer = nullptr;      // 框内：页码 + 刷新/批量
     lv_obj_t* page_lbl = nullptr;
     lv_obj_t* sync_btn = nullptr;
     lv_obj_t* multi_bar = nullptr;           // 多选底栏（框内）
@@ -55,11 +58,8 @@ struct ChecklistScreenUiState {
 static ChecklistScreenUiState s_ui;
 static bool s_screen_alive = false;
 static std::vector<ChecklistScreenItem> s_items;
-static std::vector<uint8_t> s_selected;  // 与 s_items 等长；1=多选选中
+static std::vector<uint8_t> s_selected;  // 多选时与 s_items 等长，非零表示选中
 static bool s_multi = false;
-static int64_t s_suppress_row_click_until_us = 0;  // 仅吞长按进多选同一行的松手假 CLICKED
-static int s_suppress_row_click_idx = -1;
-static constexpr int64_t kSuppressRowClickUs = 400000;  // 400ms：只挡该行松手，不挡其它行连点
 static int s_tab = 0;                                   // 0=待办 1=已完成
 static int s_list_page = 0;
 static int s_list_per_page = 5;
@@ -68,6 +68,8 @@ static ChecklistRequest s_request; // 当前页面提交的请求，离页仅解
 static uint32_t s_cache_revision = 0; // 当前显示快照的版本
 static bool s_dialog_open = false;
 static UiPageLifecycle s_page;
+static ScreenPaintCoalesce s_task_paint{};
+static ScreenPaintCoalesce s_task_check_paint{};
 static uint32_t s_page_generation = 0;
 static int64_t s_cache_retry_at = 0; // 快照分配失败后限频重试
 static int64_t s_status_clear_at = 0; // 提示自动收起时刻，0表示不自动收起
@@ -81,21 +83,11 @@ static const lv_font_t* ChecklistFont() {
     return UiFont();
 }
 
-// 清单标题复用公共标题角色。
-static const lv_font_t* ChecklistTitleFont() {
-    return UiFont(UiFontRole::TitleEmphasis);
-}
-
 static UiModal s_window_modal;
 
 static lv_coord_t ChecklistFontLineH() {
     const lv_font_t* font = ChecklistFont();
     return (font != nullptr && font->line_height > 0) ? font->line_height : 30;
-}
-
-static int ChecklistSyncRowHeight() {
-    return std::max<int>(
-        kSyncBtnH, ScreenTextHeight(ChecklistFont()) + kSyncUnderlinePadBottom + kSyncUnderlineH + kSyncDividerW + UiSy(8));
 }
 
 // 标题 + 计划时间两行时的行高估算，用于翻页每页条数
@@ -150,22 +142,8 @@ static void FormatPlanMeta(char* out, size_t out_sz, const ChecklistScreenItem& 
     }
 }
 
-static void RefreshPageLbl();
-static void RefreshStatusLbl();
 static void RebuildListPage();
-static lv_obj_t* FindListRow(int index);
-static lv_obj_t* FindRowChildBySize(lv_obj_t* row, lv_coord_t w, lv_coord_t h);
-static void PatchRowCheckMark(int index);
-static void PatchVisibleRowCheckMarks();
-static void RequestRebuildListPage();
 static void RequestCheckMarksPaint();
-static void RefreshFooterMode();
-static void ExitMultiMode(bool rebuild);
-static void ExitMultiModeEx(bool rebuild, bool clear_status);
-static void SyncSelectedSize();
-static int SelectedCount();
-static bool ItemSelected(int idx);
-static void ToggleItemSelected(int idx);
 
 static void StopChecklistUi() {
     s_page.Unbind();
@@ -220,6 +198,12 @@ static bool AnyWorkerBusy() {
     return s_request != nullptr || ChecklistIsBusy();
 }
 
+static void ResetMultiSelection() {
+    ScreenPaintCoalesceReset(&s_task_check_paint);
+    s_multi = false;
+    s_selected.clear();
+}
+
 static bool LoadChecklistItems(bool reset_view) {
     if (esp_timer_get_time() < s_cache_retry_at) {
         return false;
@@ -233,10 +217,7 @@ static bool LoadChecklistItems(bool reset_view) {
         // 新快照的条目顺序可能变化，关闭仍绑定旧行号的操作弹框。
         HideActionDialog();
         s_list_page = 0;
-        s_multi = false;
-        s_suppress_row_click_until_us = 0;
-        s_suppress_row_click_idx = -1;
-        s_selected.clear();
+        ResetMultiSelection();
     }
     SetEmptyOverride(nullptr);
     return true;
@@ -343,9 +324,11 @@ static void RefreshFooterMode() {
                 }
             }
         }
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), LangString_TASK_SELECTED_FMT, SelectedCount());
-        SetStatusText(buf);
+        if (!s_request) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), LangString_TASK_SELECTED_FMT, SelectedCount());
+            SetStatusText(buf);
+        }
     } else {
         if (s_ui.multi_bar != nullptr) {
             lv_obj_add_flag(s_ui.multi_bar, LV_OBJ_FLAG_HIDDEN);
@@ -356,46 +339,42 @@ static void RefreshFooterMode() {
     }
 }
 
-static void ExitMultiModeEx(bool rebuild, bool clear_status) {
-    if (!s_multi && s_selected.empty()) {
-        if (rebuild) {
-            RequestRebuildListPage();
-        }
+static void PatchVisibleRowCheckMarks() {
+    if (!s_screen_alive || !s_ui.list_host || s_ui.list_empty) {
         return;
     }
-    s_multi = false;
-    s_suppress_row_click_until_us = 0;
-    s_suppress_row_click_idx = -1;
-    s_selected.assign(s_items.size(), 0);
-    if (clear_status) {
-        SetStatusText("");
+    // 行号受页码和选项卡筛选影响，选中状态按行绑定的原始下标读取。
+    const auto rows = lv_obj_get_child_count(s_ui.list_host);
+    for (uint32_t i = 0; i < rows; ++i) {
+        auto* row = lv_obj_get_child(s_ui.list_host, i);
+        auto* check = lv_obj_get_child(row, 1);
+        const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)));
+        lv_obj_set_flag(check, LV_OBJ_FLAG_HIDDEN, !s_multi);
+        ScreenSetSelectionCheckMark(check, ChecklistFont(), s_multi && ItemSelected(index));
     }
     RefreshFooterMode();
-    if (rebuild) {
-        RequestRebuildListPage();
-    }
-}
-
-static void ExitMultiMode(bool rebuild) {
-    ExitMultiModeEx(rebuild, true);
 }
 
 static void EnterMultiModeSelect(int idx) {
     HideActionDialog();
-    s_multi = true;
-    SyncSelectedSize();
-    s_selected.assign(s_items.size(), 0);
-    // 长按进入即勾选当前项
-    if (idx >= 0 && idx < static_cast<int>(s_selected.size())) {
-        s_selected[static_cast<size_t>(idx)] = 1;
+    try {
+        s_selected.assign(s_items.size(), 0);
+    } catch (const std::bad_alloc&) {
+        ESP_LOGW(TAG, "operation=enter_selection stage=allocate result=no_memory items=%zu", s_items.size());
+        SetStatusText(LangString_COMMON_MEMORY_RETRY, true);
+        return;
     }
-    RefreshFooterMode();
-    RequestRebuildListPage();
+    s_selected[static_cast<size_t>(idx)] = 1;
+    s_multi = true;
+    PatchVisibleRowCheckMarks();
 }
 
 static void RebuildListPage() {
     if (!s_screen_alive || s_ui.list_host == nullptr) {
         return;
+    }
+    if (s_multi) {
+        ScreenPaintCoalesceReset(&s_task_check_paint);
     }
     lv_obj_clean(s_ui.list_host);
     s_ui.list_empty = nullptr;
@@ -413,6 +392,7 @@ static void RebuildListPage() {
         lv_obj_center(s_ui.list_empty);
         lv_obj_clear_flag(s_ui.list_empty, LV_OBJ_FLAG_CLICKABLE);
         RefreshPageLbl();
+        RefreshFooterMode();
         return;
     }
 
@@ -429,9 +409,6 @@ static void RebuildListPage() {
     }
     const int start = s_list_page * s_list_per_page;
     const int end = start + s_list_per_page;
-    const lv_coord_t row_inner_w =
-        LV_HOR_RES - kPad * 2 - kListFramePad * 2 - kListFrameBorderW * 2 - kRowPad * 2 - kBorderW * 2;
-    const lv_coord_t text_w = s_multi ? (row_inner_w - kCheckSize - kCheckGap) : row_inner_w;
 
     int match_i = 0;
     for (int i = 0; i < static_cast<int>(s_items.size()); ++i) {
@@ -464,7 +441,7 @@ static void RebuildListPage() {
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(row, idx_ud);
         HapticAttachClick(row);
-        lv_obj_add_event_cb(row, OnRowClicked, LV_EVENT_CLICKED, idx_ud);
+        lv_obj_add_event_cb(row, OnRowClicked, LV_EVENT_SHORT_CLICKED, idx_ud);
         lv_obj_add_event_cb(row, OnRowLongPressed, LV_EVENT_LONG_PRESSED, idx_ud);
 
         lv_obj_t* text_col = lv_obj_create(row);
@@ -481,7 +458,7 @@ static void RebuildListPage() {
         lv_obj_t* name = lv_label_create(text_col);
         lv_label_set_text(name, item.title);
         lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(name, text_w);
+        lv_obj_set_width(name, lv_pct(100));
         lv_obj_set_style_text_font(name, ChecklistFont(), 0);
         lv_obj_set_style_text_color(name, UiColorForeground(), 0);
         lv_obj_clear_flag(name, LV_OBJ_FLAG_CLICKABLE);
@@ -492,34 +469,15 @@ static void RebuildListPage() {
             lv_obj_t* hint = lv_label_create(text_col);
             lv_label_set_text(hint, meta);
             lv_label_set_long_mode(hint, LV_LABEL_LONG_DOT);
-            lv_obj_set_width(hint, text_w);
+            lv_obj_set_width(hint, lv_pct(100));
             lv_obj_set_style_text_font(hint, ChecklistFont(), 0);
             lv_obj_set_style_text_color(hint, UiColorForeground(), 0);
             lv_obj_clear_flag(hint, LV_OBJ_FLAG_CLICKABLE);
         }
 
-        if (s_multi) {
-            // 行尾勾选：白底黑框；选中只画 √，勿实心填充
-            lv_obj_t* check = lv_obj_create(row);
-            lv_obj_remove_style_all(check);
-            lv_obj_set_size(check, kCheckSize, kCheckSize);
-            lv_obj_set_style_bg_color(check, UiColorBackground(), 0);
-            lv_obj_set_style_bg_opa(check, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_color(check, UiColorForeground(), 0);
-            lv_obj_set_style_border_width(check, kBorderW, 0);
-            lv_obj_set_style_radius(check, kCheckRadius, 0);
-            DisableScroll(check);
-            // 点框与点行相同：都走 row CLICKED 切换选中
-            lv_obj_clear_flag(check, LV_OBJ_FLAG_CLICKABLE);
-            if (selected) {
-                lv_obj_t* mark = lv_label_create(check);
-                lv_label_set_text(mark, "√");
-                lv_obj_set_style_text_font(mark, ChecklistFont(), 0);
-                lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
-                lv_obj_center(mark);
-                lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
-            }
-        }
+        auto* check = ScreenCreateSelectionCheckbox(row, kCheckSize, ChecklistFont(), selected);
+        lv_obj_set_style_radius(check, kCheckRadius, 0);
+        lv_obj_set_flag(check, LV_OBJ_FLAG_HIDDEN, !s_multi);
     }
 
     RefreshPageLbl();
@@ -563,8 +521,6 @@ static void OnRowLongPressed(lv_event_t* e) {
         return;
     }
     if (!s_multi) {
-        s_suppress_row_click_idx = idx;
-        s_suppress_row_click_until_us = esp_timer_get_time() + kSuppressRowClickUs;
         EnterMultiModeSelect(idx);
         return;
     }
@@ -574,9 +530,6 @@ static void OnRowLongPressed(lv_event_t* e) {
 
 static void OnRowClicked(lv_event_t* e) {
     const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (idx == s_suppress_row_click_idx && esp_timer_get_time() < s_suppress_row_click_until_us) {
-        return;
-    }
     if (AnyWorkerBusy()) {
         return;
     }
@@ -591,7 +544,7 @@ static void OnRowClicked(lv_event_t* e) {
 static void OnDialogDelete(lv_event_t* /*e*/) {
     const int idx = s_pending_action_idx;
     HideActionDialog();
-    if (idx < 0 || idx >= static_cast<int>(s_items.size())) {
+    if (idx < 0 || idx >= static_cast<int>(s_items.size()) || BindingPromptIfNeeded()) {
         return;
     }
     const std::string id = s_items[static_cast<size_t>(idx)].id;
@@ -607,7 +560,7 @@ static void OnDialogDelete(lv_event_t* /*e*/) {
 static void OnDialogComplete(lv_event_t* /*e*/) {
     const int idx = s_pending_action_idx;
     HideActionDialog();
-    if (idx < 0 || idx >= static_cast<int>(s_items.size())) {
+    if (idx < 0 || idx >= static_cast<int>(s_items.size()) || BindingPromptIfNeeded()) {
         return;
     }
     if (ItemIsDone(s_items[static_cast<size_t>(idx)])) {
@@ -633,7 +586,6 @@ static void RefreshChecklistUi() {
         if (displayed) {
             if (refresh) {
                 if (result->failed == 0) {
-                    ExitMultiModeEx(false, false);
                     SetStatusText(LangString_TASK_REFRESHED, true);
                 } else if (s_items.empty()) {
                     SetStatusText("");
@@ -654,16 +606,15 @@ static void RefreshChecklistUi() {
                 } else {
                     SetStatusText(result->error[0] ? result->error : LangString_TASK_BATCH_FAIL, true);
                 }
-                ExitMultiModeEx(false, false);
             } else if (result->failed != 0) {
                 const char* fallback = remove ? LangString_TASK_DELETE_FAIL : LangString_TASK_COMPLETE_FAIL;
                 SetStatusText(result->error[0] ? result->error : fallback, true);
             } else {
-                SetStatusText(remove ? LangString_TASK_DELETED : LangString_TASK_COMPLETED, true);
+                SetStatusText(remove ? LangString_TASK_DELETED : LangString_COMMON_COMPLETED, true);
             }
         }
-        if (result->batch && !displayed) {
-            ExitMultiModeEx(false, false);
+        if (result->batch) {
+            ResetMultiSelection();
         }
         RebuildListPage();
     } else if (!ChecklistIsBusy() && s_request == nullptr &&
@@ -737,10 +688,12 @@ static void ScheduleBatch(ChecklistOperation operation) {
 }
 
 static void OnMultiCancel(lv_event_t* /*e*/) {
-    if (AnyWorkerBusy()) {
+    if (!s_multi || AnyWorkerBusy()) {
         return;
     }
-    ExitMultiMode(true);
+    ResetMultiSelection();
+    SetStatusText("");
+    PatchVisibleRowCheckMarks();
 }
 
 static void OnMultiSelectAll(lv_event_t* /*e*/) {
@@ -768,7 +721,7 @@ static void OnMultiSelectAll(lv_event_t* /*e*/) {
 }
 
 static void OnMultiDelete(lv_event_t* /*e*/) {
-    if (AnyWorkerBusy() || !s_multi) {
+    if (AnyWorkerBusy() || !s_multi || BindingPromptIfNeeded()) {
         return;
     }
     std::vector<std::string> ids;
@@ -792,17 +745,14 @@ static void OnMultiDelete(lv_event_t* /*e*/) {
 }
 
 static void OnMultiComplete(lv_event_t* /*e*/) {
-    if (s_tab == 1) {
+    if (s_tab == 1 || BindingPromptIfNeeded()) {
         return;
     }
     ScheduleBatch(ChecklistOperation::Complete);
 }
 
 static void OnSyncClicked(lv_event_t* e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
-        return;
-    }
-    if (s_dialog_open) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || s_dialog_open || BindingPromptIfNeeded()) {
         return;
     }
     if (AnyWorkerBusy()) {
@@ -933,7 +883,10 @@ static void OnTabClicked(lv_event_t* e) {
         return;
     }
     HideActionDialog();
-    ExitMultiMode(false);
+    if (s_multi) {
+        ResetMultiSelection();
+        SetStatusText("");
+    }
     s_tab = tab;
     s_list_page = 0;
     SetEmptyOverride(nullptr);
@@ -963,76 +916,6 @@ static lv_obj_t* MakeTabBtn(lv_obj_t* parent, const char* text, int tab) {
 }
 
 static bool OnVkKey(const char* key);  // 前置
-
-static ScreenPaintCoalesce s_task_paint{};
-static ScreenPaintCoalesce s_task_check_paint{};
-
-static lv_obj_t* FindListRow(int index) {
-    if (s_ui.list_host == nullptr || !lv_obj_is_valid(s_ui.list_host)) {
-        return nullptr;
-    }
-    const uint32_t n = lv_obj_get_child_count(s_ui.list_host);
-    for (uint32_t i = 0; i < n; ++i) {
-        lv_obj_t* row = lv_obj_get_child(s_ui.list_host, i);
-        if (row != nullptr && static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(row))) == index) {
-            return row;
-        }
-    }
-    return nullptr;
-}
-
-static lv_obj_t* FindRowChildBySize(lv_obj_t* row, lv_coord_t w, lv_coord_t h) {
-    if (row == nullptr) {
-        return nullptr;
-    }
-    const uint32_t n = lv_obj_get_child_count(row);
-    for (uint32_t i = 0; i < n; ++i) {
-        lv_obj_t* c = lv_obj_get_child(row, i);
-        if (c != nullptr && lv_obj_get_width(c) == w && lv_obj_get_height(c) == h) {
-            return c;
-        }
-    }
-    return nullptr;
-}
-
-static void PatchRowCheckMark(int index) {
-    if (!s_multi) {
-        return;
-    }
-    lv_obj_t* row = FindListRow(index);
-    lv_obj_t* check = FindRowChildBySize(row, kCheckSize, kCheckSize);
-    if (check == nullptr) {
-        RequestRebuildListPage();  // 勾选列尚未建好（进多选 coalesce 未落地）
-        return;
-    }
-    lv_obj_clean(check);
-    if (!ItemSelected(index)) {
-        return;
-    }
-    lv_obj_t* mark = lv_label_create(check);
-    lv_label_set_text(mark, "√");
-    lv_obj_set_style_text_font(mark, ChecklistFont(), 0);
-    lv_obj_set_style_text_color(mark, UiColorForeground(), 0);
-    lv_obj_center(mark);
-    lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE);
-}
-
-static void PatchVisibleRowCheckMarks() {
-    if (!s_multi || s_ui.list_host == nullptr || !lv_obj_is_valid(s_ui.list_host)) {
-        return;
-    }
-    const uint32_t n = lv_obj_get_child_count(s_ui.list_host);
-    for (uint32_t i = 0; i < n; ++i) {
-        lv_obj_t* row = lv_obj_get_child(s_ui.list_host, i);
-        if (row == nullptr) {
-            continue;
-        }
-        PatchRowCheckMark(static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(row))));
-    }
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), LangString_TASK_SELECTED_FMT, SelectedCount());
-    SetStatusText(buf);
-}
 
 static void RequestRebuildListPage() {
     if (s_task_paint.paint == nullptr) {
@@ -1081,10 +964,6 @@ static bool OnVkKeyLongPress(const char* key) {
     return VkPageRepeatTryStart(key, TaskPageRepeatStep);
 }
 
-static bool OnVkKeyPressUp(const char* key) {
-    return VkPageRepeatOnPressUp(key);
-}
-
 static bool OnVkKey(const char* key) {
     if (key == nullptr) {
         return false;
@@ -1102,7 +981,7 @@ static bool OnVkKey(const char* key) {
             }
             ScreenLvAsync([](void*) {
                 if (s_screen_alive) {
-                    ExitMultiMode(true);
+                    OnMultiCancel(nullptr);
                 }
             });
             return true;
@@ -1127,13 +1006,9 @@ static void OnScreenUnloaded(lv_event_t* e) {
     StopChecklistUi();
     s_screen_alive = false;
     ScreenPaintCoalesceReset(&s_task_paint);
-    ScreenPaintCoalesceReset(&s_task_check_paint);
+    ResetMultiSelection();
     s_ui = {};
     s_items.clear();
-    s_selected.clear();
-    s_multi = false;
-    s_suppress_row_click_until_us = 0;
-    s_suppress_row_click_idx = -1;
     s_tab = 0;
     s_list_page = 0;
     s_pending_action_idx = -1;
@@ -1156,10 +1031,7 @@ lv_obj_t* ChecklistScreen::Create() {
     s_ui = {};
     s_screen_alive = true;
     s_items.clear();
-    s_selected.clear();
-    s_multi = false;
-    s_suppress_row_click_until_us = 0;
-    s_suppress_row_click_idx = -1;
+    ResetMultiSelection();
     s_tab = 0;
     s_list_page = 0;
     s_pending_action_idx = -1;
@@ -1181,6 +1053,7 @@ lv_obj_t* ChecklistScreen::Create() {
     lv_obj_add_event_cb(scr, OnScreenUnloaded, LV_EVENT_SCREEN_UNLOADED, nullptr);
 
     EpdStatusBar status = ScreenCreateStatusBar(scr);
+    const bool reading = UiThemeIsReading();
     const lv_coord_t body_h = LV_VER_RES - status.height;
 
     lv_obj_t* body = lv_obj_create(scr);
@@ -1188,7 +1061,8 @@ lv_obj_t* ChecklistScreen::Create() {
     lv_obj_set_size(body, LV_HOR_RES, body_h);
     lv_obj_align(body, LV_ALIGN_TOP_MID, 0, status.height);
     lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_pad_all(body, kPad, 0);
+    lv_obj_set_style_pad_hor(body, ScreenPageInset(kPad), 0);
+    lv_obj_set_style_pad_ver(body, kPad, 0);
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(body, kRowGap, 0);
@@ -1219,7 +1093,7 @@ lv_obj_t* ChecklistScreen::Create() {
     lv_obj_t* header_row = lv_obj_create(body);
     lv_obj_remove_style_all(header_row);
     lv_obj_set_width(header_row, lv_pct(100));
-    lv_obj_set_height(header_row, std::max<int>(kHeaderH, ChecklistTitleFont()->line_height));
+    lv_obj_set_height(header_row, std::max<int>(kHeaderH, ScreenListTitleFont()->line_height));
     lv_obj_set_style_bg_opa(header_row, LV_OPA_TRANSP, 0);
     lv_obj_set_flex_flow(header_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(header_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1246,23 +1120,23 @@ lv_obj_t* ChecklistScreen::Create() {
 
     s_ui.section_title = lv_label_create(header_row);
     lv_label_set_text(s_ui.section_title, LangString_TASK_TITLE_TODO);
-    lv_obj_set_style_text_font(s_ui.section_title, ChecklistTitleFont(), 0);
+    lv_obj_set_style_text_font(s_ui.section_title, ScreenListTitleFont(), 0);
     lv_obj_set_style_text_color(s_ui.section_title, UiColorForeground(), 0);
     lv_obj_clear_flag(s_ui.section_title, LV_OBJ_FLAG_CLICKABLE);
 
     // 与「日程待办 / 已完成」同行稍后：完成中、已删除等
     s_ui.status_lbl = lv_label_create(header_row);
     lv_label_set_text(s_ui.status_lbl, "");
-    lv_obj_set_style_pad_left(s_ui.status_lbl, kStatusGap, 0);
+    lv_obj_set_style_pad_left(s_ui.status_lbl, reading ? 0 : kStatusGap, 0);
     lv_obj_set_style_text_font(s_ui.status_lbl, ChecklistFont(), 0);
     lv_obj_set_style_text_color(s_ui.status_lbl, UiColorForeground(), 0);
     lv_obj_clear_flag(s_ui.status_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_ui.status_lbl, LV_OBJ_FLAG_HIDDEN);
 
-    // 外框：包住待办列表 + 同步/批量操作；页码在框外（同传输页）
+    // 外框：包住待办列表 + 页码 + 刷新/批量（对齐传输页）
     s_ui.list_frame = lv_obj_create(body);
     lv_obj_remove_style_all(s_ui.list_frame);
-    lv_obj_set_width(s_ui.list_frame, LV_HOR_RES - kPad * 2);
+    lv_obj_set_width(s_ui.list_frame, lv_pct(100));
     lv_obj_set_flex_grow(s_ui.list_frame, 1);
     lv_obj_set_style_bg_color(s_ui.list_frame, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(s_ui.list_frame, LV_OPA_COVER, 0);
@@ -1270,6 +1144,7 @@ lv_obj_t* ChecklistScreen::Create() {
     lv_obj_set_style_border_color(s_ui.list_frame, UiColorForeground(), 0);
     lv_obj_set_style_radius(s_ui.list_frame, kListFrameRadius, 0);
     lv_obj_set_style_pad_all(s_ui.list_frame, kListFramePad, 0);
+    lv_obj_set_style_pad_bottom(s_ui.list_frame, kListFramePadBottom, 0);
     lv_obj_set_flex_flow(s_ui.list_frame, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(s_ui.list_frame, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(s_ui.list_frame, 0, 0);
@@ -1285,63 +1160,27 @@ lv_obj_t* ChecklistScreen::Create() {
     lv_obj_set_style_pad_row(s_ui.list_host, kRowGap, 0);
     DisableScroll(s_ui.list_host);
 
-    s_ui.footer = lv_obj_create(s_ui.list_frame);
-    lv_obj_remove_style_all(s_ui.footer);
-    lv_obj_set_width(s_ui.footer, lv_pct(100));
-    lv_obj_set_height(s_ui.footer, ChecklistSyncRowHeight());
-    lv_obj_set_style_bg_opa(s_ui.footer, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_side(s_ui.footer, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(s_ui.footer, kSyncDividerW, 0);
-    lv_obj_set_style_border_color(s_ui.footer, UiColorForeground(), 0);
-    lv_obj_set_flex_flow(s_ui.footer, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_ui.footer, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    DisableScroll(s_ui.footer);
-    lv_obj_clear_flag(s_ui.footer, LV_OBJ_FLAG_CLICKABLE);
-
-    // 分割线 + 居中「刷新」下划线（多选时隐藏，换 multi_bar）
-    s_ui.sync_btn = lv_obj_create(s_ui.footer);
-    lv_obj_remove_style_all(s_ui.sync_btn);
-    lv_obj_set_width(s_ui.sync_btn, lv_pct(100));
-    lv_obj_set_height(s_ui.sync_btn, lv_pct(100));
-    lv_obj_set_style_bg_opa(s_ui.sync_btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(s_ui.sync_btn, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_ui.sync_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    DisableScroll(s_ui.sync_btn);
-    lv_obj_add_flag(s_ui.sync_btn, LV_OBJ_FLAG_CLICKABLE);
-    HapticAttachClick(s_ui.sync_btn);
-    lv_obj_add_event_cb(s_ui.sync_btn, OnSyncClicked, LV_EVENT_CLICKED, nullptr);
-
-    lv_obj_t* sync_text = lv_obj_create(s_ui.sync_btn);
-    lv_obj_remove_style_all(sync_text);
-    lv_obj_set_size(sync_text, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_border_side(sync_text, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(sync_text, kSyncUnderlineH, 0);
-    lv_obj_set_style_border_color(sync_text, UiColorForeground(), 0);
-    lv_obj_set_style_pad_bottom(sync_text, kSyncUnderlinePadBottom, 0);
-    lv_obj_set_style_pad_hor(sync_text, kSyncUnderlinePadHor, 0);
-    lv_obj_set_style_bg_opa(sync_text, LV_OPA_TRANSP, 0);
-    DisableScroll(sync_text);
-    lv_obj_clear_flag(sync_text, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* sync_lbl = lv_label_create(sync_text);
-    lv_label_set_text(sync_lbl, LangString_TASK_REFRESH);
-    lv_obj_set_style_text_font(sync_lbl, ChecklistFont(), 0);
-    lv_obj_set_style_text_color(sync_lbl, UiColorForeground(), 0);
-    lv_obj_clear_flag(sync_lbl, LV_OBJ_FLAG_CLICKABLE);
+    const auto footer = ScreenCreateSyncFooter(s_ui.list_frame, LangString_TASK_REFRESH, OnSyncClicked);
+    s_ui.footer = footer.container;
+    s_ui.page_lbl = footer.page_label;
+    s_ui.sync_btn = footer.refresh_button;
+    lv_label_set_text(s_ui.page_lbl, "0 / 0");
 
     s_ui.multi_bar = lv_obj_create(s_ui.footer);
     lv_obj_remove_style_all(s_ui.multi_bar);
     lv_obj_set_width(s_ui.multi_bar, lv_pct(100));
-    lv_obj_set_height(s_ui.multi_bar, lv_pct(100));
+    lv_obj_set_height(s_ui.multi_bar, kScreenSyncButtonHeight);
     lv_obj_set_style_bg_opa(s_ui.multi_bar, LV_OPA_TRANSP, 0);
     lv_obj_set_flex_flow(s_ui.multi_bar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_ui.multi_bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_ui.multi_bar, kMultiBarGap, 0);
+    // 阅读主题下按剩余空间分配间距，避免英文操作栏超出列表内框。
+    lv_obj_set_flex_align(s_ui.multi_bar, reading ? LV_FLEX_ALIGN_SPACE_EVENLY : LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_ui.multi_bar, reading ? 0 : kMultiBarGap, 0);
     DisableScroll(s_ui.multi_bar);
     lv_obj_clear_flag(s_ui.multi_bar, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_ui.multi_bar, LV_OBJ_FLAG_HIDDEN);
 
-    // 与「刷新」同款：下划线文字；多项间居中「·」
+    // 多选动作仍用下划线文字；多项间居中「·」
     auto make_multi_action = [](lv_obj_t* parent, const char* text, lv_event_cb_t cb) {
         lv_obj_t* btn = lv_obj_create(parent);
         lv_obj_remove_style_all(btn);
@@ -1370,7 +1209,7 @@ lv_obj_t* ChecklistScreen::Create() {
 
         lv_obj_t* lbl = lv_label_create(text_wrap);
         lv_label_set_text(lbl, text);
-        lv_obj_set_style_text_font(lbl, ChecklistFont(), 0);
+        lv_obj_set_style_text_font(lbl, UiFont(UiFontRole::Caption), 0);
         lv_obj_set_style_text_color(lbl, UiColorForeground(), 0);
         lv_obj_clear_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
         return btn;
@@ -1394,26 +1233,19 @@ lv_obj_t* ChecklistScreen::Create() {
     s_ui.multi_complete_sep = make_multi_dot(s_ui.multi_bar);
     s_ui.multi_complete_btn = make_multi_action(s_ui.multi_bar, LangString_TASK_COMPLETE, OnMultiComplete);
 
-    s_ui.page_lbl = lv_label_create(body);
-    lv_label_set_text(s_ui.page_lbl, "0 / 0");
-    lv_obj_set_width(s_ui.page_lbl, LV_HOR_RES - kPad * 2);
-    lv_obj_set_height(s_ui.page_lbl, kFooterH);
-    lv_obj_set_style_text_align(s_ui.page_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_ui.page_lbl, ChecklistFont(), 0);
-    lv_obj_clear_flag(s_ui.page_lbl, LV_OBJ_FLAG_CLICKABLE);
-
     lv_obj_update_layout(scr);
     s_list_per_page =
         std::max<int>(1, (lv_obj_get_content_height(s_ui.list_host) + kRowGap) / (EstimatedTwoLineRowH() + kRowGap));
     VkKey_AttachScreen(scr, kScreenId,
                        VkKeyScreenDesc{ChecklistScreen::Create, OnVkKey, nullptr, nullptr, nullptr, nullptr,
-                                       OnVkKeyLongPress, OnVkKeyPressUp, nullptr, nullptr, OnPageKey});
+                                       OnVkKeyLongPress, nullptr, OnPageKey});
     s_page.Bind(scr, {RefreshChecklistUi, [](UiPagePowerEvent event) {
         if (event == UiPagePowerEvent::PauseViews || event == UiPagePowerEvent::ResumeViews) {
             ChecklistScreen::SetStandby(event == UiPagePowerEvent::PauseViews);
         }
     }, StopChecklistUi, 100});
     s_page_generation = s_page.Generation();
+    lv_obj_add_event_cb(scr, [](lv_event_t*) { BindingPromptIfNeeded(); }, LV_EVENT_SCREEN_LOADED, nullptr);
     return scr;
 }
 

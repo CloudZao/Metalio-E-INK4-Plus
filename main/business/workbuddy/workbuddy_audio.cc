@@ -4,6 +4,7 @@
 #include "assets/lang_screen.h"
 #include "assets/lang_workbuddy.h"
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
+#include "business/bluetooth/bluetooth_control.h"
 
 bool WorkBuddyAudioCapture::Start(std::function<bool(const uint8_t*, size_t, size_t)> receiver,
                                   std::function<bool()> still_needed, std::string& error) {
@@ -24,6 +25,9 @@ bool WorkBuddyAudioCapture::Start(std::function<bool(const uint8_t*, size_t, siz
     power_ = std::make_unique<PowerNeedHold>(PowerNeed::LocalMic);
     acquired_ = AudioRuntime::GetInstance().Acquire(AudioClient::WorkBuddy, still_needed);
     if (acquired_ && still_needed()) {
+        BluetoothRequestVoicePath(AudioClient::WorkBuddy, true);
+    }
+    if (acquired_ && still_needed()) {
         capturing_ = AudioRuntime::GetInstance().Service().StartOpusCapture(std::move(receiver), &error);
     }
     if (!capturing_) {
@@ -41,6 +45,7 @@ void WorkBuddyAudioCapture::Stop() {
         capturing_ = false;
     }
     if (acquired_) {
+        BluetoothRequestVoicePath(AudioClient::WorkBuddy, false);
         acquired_ = false;
         AudioRuntime::GetInstance().Release(AudioClient::WorkBuddy);
     }

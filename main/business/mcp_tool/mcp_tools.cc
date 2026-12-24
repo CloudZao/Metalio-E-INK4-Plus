@@ -37,7 +37,8 @@ void InitializeDeviceMcpTools(Board& board, const McpToolActions& actions,
                        if (codec == nullptr) {
                            return false;
                        }
-                       codec->SetOutputVolume(properties["volume"].value<int>());
+                       const int volume = properties["volume"].value<int>();
+                       codec->SetOutputVolume(volume);
                        return true;
                    });
 

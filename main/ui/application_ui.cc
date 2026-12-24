@@ -8,7 +8,9 @@
 #include "ui/apps/app_store/app_store_screen.h"
 #include "ui/apps/assistant/assistant_screen.h"
 #include "ui/apps/cloud/cloud_screen.h"
+#include "ui/apps/settings/settings_onboarding.h"
 #include "ui/apps/settings/settings_screen.h"
+#include "ui/common/widgets/binding_panel.h"
 #include "ui/apps/workbuddy/workbuddy_screen.h"
 #include "ui/application_ui.h"
 #include "ui/common/runtime/display_ui.h"
@@ -28,17 +30,23 @@
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/book/book_nav.h"
+#include "ui/apps/book/reader/book_reader_body.h"
 #include "ui/apps/book/book_screen.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/checklist/checklist_screen.h"
+#include "ui/apps/files/files_screen.h"
 #include "ui/apps/telephony/phone_screen.h"
+#include "ui/apps/sms/sms_incoming_notify.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
+#include "business/sms/sms_modem.h"
 #include "ui/home/home_screen.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/input_dispatch.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "sysmgmt/power/standby_presentation.h"
+#include "sysmgmt/power/policy/power_policy.h"
+#include "business/telephony/phone_call.h"
 
 static constexpr const char* TAG = "ApplicationUi";
 
@@ -63,8 +71,10 @@ static const UiApplicationEntry kApplications[] = {
     {UiAppId::WorkBuddy, "A:ic_app_home_workbuddy.spng", &kWorkBuddyName, WorkBuddyScreen::Create},
     #endif
     {UiAppId::Store, "A:ic_app_home_cloud.spng", &LangString_STORE_TITLE, AppStoreScreen::Create},
+    {UiAppId::Files, "A:ic_app_home_files.spng", &LangString_HOME_APP_FILES, FilesScreen::Create},
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
+    {UiAppId::Sms, "A:ic_app_home_sms.spng", &LangString_HOME_APP_SMS, PhoneScreen::CreateSms},
     #endif
 };
 static bool s_cellular_hardware = false; // 首次建屏传入的硬件能力，运行期不变
@@ -72,7 +82,7 @@ static lv_obj_t* s_pending_origin = nullptr; // 请求来源，仅用于比较�
 static UiAppId s_pending_app = UiAppId::None; // 等待待机硬件及唤醒首帧完成的应用请求
 
 static const UiApplicationEntry* FindApplication(UiAppId id) {
-    if (id == UiAppId::Phone && !s_cellular_hardware) {
+    if ((id == UiAppId::Phone || id == UiAppId::Sms) && !s_cellular_hardware) {
         return nullptr;
     }
     for (const auto& entry : kApplications) {
@@ -131,6 +141,10 @@ static void PollApplicationNavigation() {
     }
 }
 
+static lv_obj_t* CreateHomeOrGuide() {
+    return OnboardingRequired() ? OnboardingScreen::CreateFromBoot() : HomeScreen::Create();
+}
+
 static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, bool cellular_hardware,
                                    DisplayUiScreenFactory& pending) {
     s_cellular_hardware = cellular_hardware;
@@ -145,11 +159,11 @@ static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, bool ce
         }
         return SettingsTestAgingScreen::CreateBootResume();
     }
-    if (defer_restore && BookScreen::LoadBootResume()) {
+    if (OnboardingIsDone() && defer_restore && BookScreen::LoadBootResume()) {
         pending = BookScreen::CreateBootResume;
         return lv_obj_create(nullptr);
     }
-    return HomeScreen::Create();
+    return CreateHomeOrGuide();
 }
 
 static bool IsPageWaveVisible() {
@@ -161,16 +175,43 @@ static void PrepareApplicationNavigation() {
     ReleaseReaderForSystemHome();
 }
 
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+// 在通话工作任务中调用：重置无操作计时并投递到 UI 线程打开电话页，电话页自行切到来电视图
+static void OnIncomingCall() {
+    PowerPolicy::GetInstance().NotifyUserActivity();
+    const uint32_t call_id = PhoneCallGetSnapshot().call_id;
+    if (!ScreenLvAsyncUrgent([](void* context) {
+            const auto call = PhoneCallGetSnapshot();
+            if (call.call_id != static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context)) ||
+                !call.incoming || call.phase != PhoneCallPhase::Incoming) {
+                return;
+            }
+            if (!PhoneScreen::IsActive() && !UiOpenApp(UiAppId::Phone)) {
+                ESP_LOGW(TAG, "operation=incoming_call stage=open_app result=blocked");
+            }
+        }, reinterpret_cast<void*>(static_cast<uintptr_t>(call_id)))) {
+        ESP_LOGW(TAG, "operation=incoming_call stage=schedule result=unavailable");
+    }
+}
+#endif
+
 void UiInitializeApplications() {
+    BookInstallMissingFontHint();
+    BindingSetPageFactory(SettingsScreen::CreateBinding);
     DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, IsPageWaveVisible});
-    ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation,
-                               StandbyPresentation::IsActive, OpenNetworkSettings, PollApplicationNavigation});
+    ScreenConfigureNavigation({CreateHomeOrGuide, PrepareApplicationNavigation, StandbyPresentation::IsActive,
+                               OpenNetworkSettings, PollApplicationNavigation});
+#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
+    PhoneCallSetIncomingListener(OnIncomingCall);
+    SmsSetIncomingUiNotify([](const char* number, const char* text) { SmsIncomingNotifyShow(number, text); });
+#endif
 }
 
 
 void UiLoadApplicationPreferences() {
     // 板级挂载与 JSON 导入已完成；须在显示和触摸线程创建前预读 Flash。
     HomeScreen::LoadCardStyle();
+    OnboardingLoadFromNvs();
     UiFontRestore();
     BookReaderPrefsEnsureLoaded();
     BookTapZonesEnsureLoaded();
@@ -187,7 +228,7 @@ void UiRollbackPowerOff() {
     if (auto* display = LVAdapterDisplay::Instance()) {
         display->CancelPowerOff();
     }
-    ScreenLoadReplace(HomeScreen::Create());
+    ScreenLoadReplace(CreateHomeOrGuide());
 }
 
 void UiPrepareStandbyOverlay() {

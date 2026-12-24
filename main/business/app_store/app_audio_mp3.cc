@@ -87,7 +87,9 @@ int AppAudioMp3Reader::OpenStream(int (*read)(void*, void*, size_t), void* conte
 
 int AppAudioMp3Reader::StreamFrame(mp3d_sample_t* frame, mp3dec_frame_info_t& info) {
     for (;;) {
-        while (!stream_eof_ && stream_used_ < stream_.size()) {
+        // 已同步的 MP3 帧至多约 3KiB；保留下一帧所需数据即可解码，避免每帧等待网络填满窗口。
+        const size_t minimum = decoder_.info.hz ? 4096 : stream_.size();
+        while (!stream_eof_ && stream_used_ < minimum) {
             const size_t bytes = stream_.size() - stream_used_;
             const int count = stream_read_(context_, stream_.data() + stream_used_, bytes);
             if (count < 0 || size_t(count) > bytes) return XZ_APP_ERR_IO;
@@ -138,21 +140,39 @@ void AppAudioMp3Reader::ConfigureFilter() {
 
 void AppAudioMp3Reader::Resample(std::vector<int16_t>& pcm) {
     // 跨帧保留历史与整数相位；仅在文件结束时以零补齐滤波器尾部。
-    while (next_sample_ / 16000 < input_samples_) {
-        const uint64_t center = next_sample_ / 16000;
-        if (!ended_ && center + kTaps / 2 >= input_samples_) break;
-        const size_t phase = (next_sample_ % 16000) * kPhases / 16000;
+    uint64_t center = next_sample_ / 16000;
+    uint32_t fraction = next_sample_ % 16000;
+    const uint32_t step = decoder_.info.hz / 16000;
+    const uint32_t remainder = decoder_.info.hz % 16000;
+    const uint64_t limit = ended_ ? input_samples_ :
+        (input_samples_ > kTaps / 2 ? input_samples_ - kTaps / 2 : 0);
+    if (center < limit) {
+        const uint64_t distance = (limit - center) * 16000 - fraction;
+        pcm.reserve((distance + decoder_.info.hz - 1) / decoder_.info.hz);
+    }
+    while (center < limit) {
+        const size_t phase = fraction * kPhases / 16000;
+        const float* coefficients = filter_.data() + phase * kTaps;
+        const int64_t first = static_cast<int64_t>(center) - (kTaps / 2 - 1);
+        // 每个输出采样只裁剪一次有效区间，内层保留原有浮点累加顺序。
+        const int begin = static_cast<int>(std::max<int64_t>(0, static_cast<int64_t>(buffer_base_) - first));
+        const int end = static_cast<int>(std::min<int64_t>(kTaps, static_cast<int64_t>(input_samples_) - first));
         float value = 0;
-        for (int tap = 0; tap < kTaps; ++tap) {
-            const int64_t index = static_cast<int64_t>(center) + tap - (kTaps / 2 - 1);
-            if (index >= static_cast<int64_t>(buffer_base_) && static_cast<uint64_t>(index) < input_samples_) {
-                value += mono_[static_cast<size_t>(index - buffer_base_)] * filter_[phase * kTaps + tap];
+        if (begin < end) {
+            const int16_t* input = mono_.data() + static_cast<size_t>(first + begin - buffer_base_);
+            for (int tap = begin; tap < end; ++tap) {
+                value += *input++ * coefficients[tap];
             }
         }
         pcm.push_back(static_cast<int16_t>(std::clamp(std::lround(value), -32768L, 32767L)));
-        next_sample_ += decoder_.info.hz;
+        center += step;
+        fraction += remainder;
+        if (fraction >= 16000) {
+            fraction -= 16000;
+            ++center;
+        }
     }
-    const uint64_t center = next_sample_ / 16000;
+    next_sample_ = center * 16000 + fraction;
     const uint64_t discard_until = std::min(input_samples_, center > kTaps / 2 ? center - kTaps / 2 : 0);
     if (discard_until > buffer_base_) {
         mono_.erase(mono_.begin(), mono_.begin() + static_cast<size_t>(discard_until - buffer_base_));
@@ -191,9 +211,16 @@ int AppAudioMp3Reader::Next(std::vector<int16_t>& pcm) {
     } else {
         if (info.layer != 3 || info.hz != decoder_.info.hz || info.channels != decoder_.info.channels ||
             samples % info.channels) return XZ_APP_ERR_UNSUPPORTED;
-        for (size_t i = 0; i < samples; i += info.channels) {
-            const int32_t value = info.channels == 1 ? frame[i] : (int32_t(frame[i]) + frame[i + 1]) / 2;
-            mono_.push_back(static_cast<int16_t>(value));
+        const size_t previous = mono_.size();
+        const size_t count = samples / info.channels;
+        mono_.resize(previous + count);
+        int16_t* destination = mono_.data() + previous;
+        if (info.channels == 1) {
+            std::memcpy(destination, frame, count * sizeof(int16_t));
+        } else {
+            for (size_t i = 0; i < count; ++i) {
+                destination[i] = static_cast<int16_t>((int32_t(frame[2 * i]) + frame[2 * i + 1]) / 2);
+            }
         }
         input_samples_ += samples / info.channels;
     }

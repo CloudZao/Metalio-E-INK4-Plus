@@ -48,11 +48,6 @@ public:
      */
     void SetIdleStatusMode(IdleStatusMode mode, const char* fixed_text = nullptr);
 
-    /** @brief 获取当前空闲状态栏策略。 */
-    IdleStatusMode GetIdleStatusMode() const {
-        return idle_status_mode_;
-    }
-
     /** @brief 获取已缓存的固定状态文案，返回指针由显示对象持有。 */
     const char* GetIdleStatusFixedText() const {
         return idle_status_fixed_text_;

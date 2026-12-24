@@ -19,7 +19,7 @@ static constexpr const char* TAG = "VkKey";
 static constexpr const char* kNoneScreen = "none";
 static constexpr const char* kHomeScreen = "home";
 static constexpr int kMaxStack = 8;
-static constexpr int kMaxRegistry = 24;
+static constexpr int kMaxRegistry = 28;
 
 static const char* s_stack[kMaxStack] = {};
 static int s_depth = 0;
@@ -54,8 +54,6 @@ struct VkKeyRegistryEntry {
     BootKeyAction on_boot_press_down = nullptr;
     BootKeyAction on_boot_press_up = nullptr;
     VkKeyHandler on_key_long_press = nullptr;
-    VkKeyHandler on_key_press_up = nullptr;
-    BootKeyAction on_boot_double_click = nullptr;
     bool (*volume_keys_turn_pages)() = nullptr;
     bool (*on_page_key)(const char*, bool) = nullptr;
 };
@@ -119,8 +117,6 @@ static void UpsertRegistry(const char* name, const VkKeyScreenDesc& desc) {
         e->on_boot_press_down = desc.on_boot_press_down;
         e->on_boot_press_up = desc.on_boot_press_up;
         e->on_key_long_press = desc.on_key_long_press;
-        e->on_key_press_up = desc.on_key_press_up;
-        e->on_boot_double_click = desc.on_boot_double_click;
         e->volume_keys_turn_pages = desc.volume_keys_turn_pages;
         e->on_page_key = desc.on_page_key;
         return;
@@ -137,8 +133,6 @@ static void UpsertRegistry(const char* name, const VkKeyScreenDesc& desc) {
                                                         desc.on_boot_press_down,
                                                         desc.on_boot_press_up,
                                                         desc.on_key_long_press,
-                                                        desc.on_key_press_up,
-                                                        desc.on_boot_double_click,
                                                         desc.volume_keys_turn_pages,
                                                         desc.on_page_key};
 }
@@ -248,13 +242,6 @@ BootKeyAction VkKey_GetBootPressUp(const char* name) {
     return nullptr;
 }
 
-BootKeyAction VkKey_GetBootDoubleClick(const char* name) {
-    if (auto* e = FindRegistry(name)) {
-        return e->on_boot_double_click;
-    }
-    return nullptr;
-}
-
 void VkKey_AttachScreen(lv_obj_t* scr, const char* name) {
     VkKey_AttachScreen(scr, name, VkKeyScreenDesc{});
 }
@@ -323,10 +310,11 @@ bool VkKey_OnLongPress(const char* key_name) {
         ESP_LOGD(TAG, "%s long-press blocked (standby overlay active)", key_name);
         return false;
     }
-    if (std::strcmp(key_name, "vk_home") == 0) {
+    const bool home = std::strcmp(key_name, "vk_home") == 0;
+    if (home) {
         ScreenCommon_CancelPendingNavigation();
     }
-    if (UiModal::HandleInput(UiModalInput::Other)) {
+    if (UiModal::HandleInput(home ? UiModalInput::Home : UiModalInput::Other)) {
         return true;
     }
     const char* screen = StackTop();
@@ -338,7 +326,7 @@ bool VkKey_OnLongPress(const char* key_name) {
         }
     }
     // 默认：长按 vk_home 一键回系统首页（页未消费时；OTA 已拦截）
-    if (std::strcmp(key_name, "vk_home") == 0) {
+    if (home) {
         if (std::strcmp(screen, kHomeScreen) == 0) {
             ESP_LOGD(TAG, "vk_home long-press no-op (already home)");
             return true;  // 吞松手 Click
@@ -348,30 +336,6 @@ bool VkKey_OnLongPress(const char* key_name) {
         return true;
     }
     ESP_LOGD(TAG, "%s long-press no-op (screen=%s)", key_name, screen);
-    return false;
-}
-
-bool VkKey_OnPressUp(const char* key_name) {
-    if (key_name == nullptr) {
-        return false;
-    }
-    if (OtaUpgradeScreen::IsActive()) {
-        return true;
-    }
-    if (StandbyPresentation::IsActive()) {
-        return false;
-    }
-    if (UiModal::HandleInput(UiModalInput::Other)) {
-        return true;
-    }
-    const char* screen = StackTop();
-    ESP_LOGD(TAG, "%s press-up on screen=%s", key_name, screen);
-    if (auto* e = FindRegistry(screen)) {
-        if (e->on_key_press_up != nullptr && e->on_key_press_up(key_name)) {
-            ESP_LOGD(TAG, "%s press-up handled by screen=%s", key_name, screen);
-            return true;
-        }
-    }
     return false;
 }
 

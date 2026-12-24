@@ -18,6 +18,7 @@
 #include "boards/common/display/frontlight.h"
 #include "boards/common/haptics/vibration.h"
 #include "boards/common/input/buttons/io_expander/expander_button_input.h"
+#include "boards/common/input/input.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/power/s31_sleep/s31_sleep.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
@@ -42,8 +43,6 @@ static std::atomic<int> s_main_rail_state{-1};  // -1=未知，0=关闭，1=开�
 static bool s_sd_parked = false;
 static bool s_standby_rails_prepared = false;  // 首次断电尝试后登记，退出待机或关机绘图前恢复
 static std::atomic<uint32_t> s_key_wake_latch{0};
-static bool s_gpio_wake_boot_low = false;
-static bool s_gpio_wake_power_low = false;
 
 // Keep board-facing entry points stable; SDK details live in s31_sleep.
 void power_hw_boot_prepare(void) {
@@ -93,12 +92,12 @@ static bool EnableGpio2Wake(void) {
 // 浅睡硬件停用范围；SD/CNNT 恢复后确认副控制台时钟与 PHY。
 enum : unsigned {
     kLsSd = 1u << 0,     // HoldPinsLow + Latch；退出待机或关机绘图前 Sd_Init
-    kLsTps = 1u << 1,    // tps_enter_sleep
+    kLsPmic = 1u << 1,    // pmic_enter_sleep
     kLsBus = 1u << 2,    // bus_hold_low + latch；退出待机或关机绘图前 bus_restore
     kLsRails = 1u << 3,  // sleep_cut_rails；退出待机或关机绘图前 restore_rails
 };
 
-constexpr unsigned kLightSleepHw = kLsSd | kLsTps | kLsBus | kLsRails;
+constexpr unsigned kLightSleepHw = kLsSd | kLsPmic | kLsBus | kLsRails;
 
 /**
  * @brief SD/CNNT 恢复后恢复副控制台时钟与 PHY
@@ -194,7 +193,7 @@ static esp_err_t RestoreStandbyRails(void) {
 esp_err_t power_hw_standby_rails_park(void) {
     ResetAudioRouteToBluetooth();
     if (!s_standby_rails_prepared) {
-        const esp_err_t err = epd_board_adapter_tps_enter_sleep();
+        const esp_err_t err = epd_board_adapter_pmic_enter_sleep();
         if (err != ESP_OK) {
             return err;
         }
@@ -242,7 +241,7 @@ esp_err_t power_hw_bt_power_reset(void) {
     power_hw_network_prepare_off();
     esp_err_t err;
     {
-        // 等当前波形结束，并阻止 P14 断电期间探测/启动 TPS。
+        // 等当前波形结束，并阻止 P14 断电期间探测/启动屏幕电源。
         // 4G 清理与恢复可能更新 UI，必须放在此锁之外。
         FlashCacheGuard panel_guard;
         Vibration_Set(false);
@@ -306,12 +305,12 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
     if (!transition) {
         return ESP_ERR_TIMEOUT;
     }
-    unsigned applied = s_standby_rails_prepared ? kLsTps | kLsBus | kLsRails : 0;
+    unsigned applied = s_standby_rails_prepared ? kLsPmic | kLsBus | kLsRails : 0;
     S31SleepBeginCycle();
     S31SleepCheckpoint(S31SleepPhase::Admission, applied);  // admission passed
-    ESP_LOGI(TAG, "light sleep once max_us=%llu hw=0x%x (sd=%d tps=%d bus=%d rails=%d)",
+    ESP_LOGI(TAG, "light sleep once max_us=%llu hw=0x%x (sd=%d pmic=%d bus=%d rails=%d)",
              (unsigned long long)max_sleep_us, kLightSleepHw, (kLightSleepHw & kLsSd) ? 1 : 0,
-             (kLightSleepHw & kLsTps) ? 1 : 0, (kLightSleepHw & kLsBus) ? 1 : 0, (kLightSleepHw & kLsRails) ? 1 : 0);
+             (kLightSleepHw & kLsPmic) ? 1 : 0, (kLightSleepHw & kLsBus) ? 1 : 0, (kLightSleepHw & kLsRails) ? 1 : 0);
 
     if ((kLightSleepHw & kLsSd) != 0) {
         if (power_hw_sd_park() != ESP_OK) {
@@ -319,13 +318,13 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
         }
         applied |= kLsSd;
     }
-    if ((kLightSleepHw & kLsTps) != 0 && !s_standby_rails_prepared) {
-        const esp_err_t err = epd_board_adapter_tps_enter_sleep();
+    if ((kLightSleepHw & kLsPmic) != 0 && !s_standby_rails_prepared) {
+        const esp_err_t err = epd_board_adapter_pmic_enter_sleep();
         if (err != ESP_OK) {
-            SleepAbort("abort light sleep: TPS sleep failed", applied);
+            SleepAbort("abort light sleep: PMIC sleep failed", applied);
             return err;
         }
-        applied |= kLsTps;
+        applied |= kLsPmic;
     }
     if ((kLightSleepHw & kLsBus) != 0 && !s_standby_rails_prepared) {
         epd_board_adapter_bus_hold_low();
@@ -333,14 +332,14 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
     }
 
     Accelerometer_ReleaseIntLine();
-    S31SleepCheckpoint(S31SleepPhase::HardwareParked, applied);  // SD/TPS/bus parked
+    S31SleepCheckpoint(S31SleepPhase::HardwareParked, applied);  // SD/PMIC/bus parked
     const esp_err_t mask_err = ExpanderButtonInput_MaskForSleep();
     if (mask_err != ESP_OK) {
         SleepAbort("abort light sleep: key mask failed", applied);
         return mask_err;
     }
-    if (ExpanderButtonInput_HasPowerClick() || power_hw_sleep_cancelled()) {
-        SleepAbort("abort light sleep: pending POWER exit", applied);
+    if (InputHasStandbyKey() || power_hw_sleep_cancelled()) {
+        SleepAbort("abort light sleep: pending key", applied);
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -362,13 +361,21 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
         SleepAbort("abort light sleep: wake cfg fail", applied);
         return ESP_ERR_INVALID_STATE;
     }
-    if (KeyBindingsNeedsWake(BindingKey::Boot)) {
+    const bool boot_armed = KeyBindingsNeedsWake(BindingKey::Boot);
+    if (boot_armed) {
         esp_err_t boot_error = gpio_wakeup_enable(BOOT_BUTTON_GPIO, GPIO_INTR_LOW_LEVEL);
-        if (boot_error == ESP_OK) boot_error = esp_sleep_enable_gpio_wakeup();
-        if (boot_error != ESP_OK || gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+        if (boot_error == ESP_OK) {
+            boot_error = esp_sleep_enable_gpio_wakeup();
+        }
+        if (boot_error != ESP_OK) {
+            ESP_LOGE(TAG, "operation=arm_keys stage=boot code=%d", int(boot_error));
             SleepAbort("abort light sleep: BOOT wake", applied);
-            gpio_wakeup_disable(BOOT_BUTTON_GPIO);
-            return boot_error == ESP_OK ? ESP_ERR_INVALID_STATE : boot_error;
+            return boot_error;
+        }
+        if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+            s_key_wake_latch.store(1u << InputKeyBoot);
+            SleepAbort("abort light sleep: BOOT pressed", applied);
+            return ESP_ERR_INVALID_STATE;
         }
     }
     if (max_sleep_us > 0) {
@@ -399,22 +406,24 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
     esp_err_t err = S31SleepLightSleep(applied);
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
 
-    // 醒瞬间锁存 P17；此时 USJ 可能仍哑，用 ROM 打一行便于对照
-    s_gpio_wake_boot_low = gpio_get_level(BOOT_BUTTON_GPIO) == 0;
-    s_gpio_wake_power_low = false;
-    uint32_t key_latch = s_gpio_wake_boot_low ? 1u : 0u;
+    // 蜂窝已停放，只有 BOOT 使用普通 GPIO 唤醒；扩展器走 EXT1。
+    const bool boot_woke = boot_armed && err == ESP_OK &&
+                           (esp_sleep_get_wakeup_causes() & (1u << ESP_SLEEP_WAKEUP_GPIO));
+    const bool boot_low = gpio_get_level(BOOT_BUTTON_GPIO) == 0;
+    bool power_low = false;
+    uint32_t key_latch = (boot_low || boot_woke) ? (1u << InputKeyBoot) : 0u;
     uint8_t wake_port = 0xFF;
     if (epd_board_adapter_ioexp_read_port(1, &wake_port)) {
-        s_gpio_wake_power_low = !(wake_port & (1u << (EPD_IO_POWER & 7)));
-        if (s_gpio_wake_power_low) key_latch |= 1u << 1;
+        power_low = !(wake_port & (1u << (EPD_IO_POWER & 7)));
+        if (power_low) key_latch |= 1u << 1;
         if (!(wake_port & (1u << (EPD_IO_VOL_UP & 7)))) key_latch |= 1u << 2;
         if (!(wake_port & (1u << (EPD_IO_VOL_DOWN & 7)))) key_latch |= 1u << 3;
     }
     s_key_wake_latch.store(key_latch);
-    gpio_wakeup_disable(BOOT_BUTTON_GPIO);
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
-    esp_rom_printf("PowerHw: light_sleep wake err=%s cause=%d power_low=%d\n", esp_err_to_name(err), (int)cause,
-                   s_gpio_wake_power_low ? 1 : 0);
+    if (boot_armed) {
+        gpio_wakeup_disable(BOOT_BUTTON_GPIO);
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    }
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
     if (max_sleep_us > 0) {
@@ -449,18 +458,9 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
         epd_board_adapter_bus_restore();
     }
     ESP_LOGI(TAG, "light_sleep wake err=%s cause=%d power_low=%d restore result applied=0x%x", esp_err_to_name(err),
-             (int)cause, s_gpio_wake_power_low ? 1 : 0, applied);
+             (int)cause, power_low ? 1 : 0, applied);
     S31SleepCheckpoint(S31SleepPhase::Restored, applied);
     return err;
-}
-
-void power_hw_gpio_wake_latch_get(bool* boot_low, bool* power_low) {
-    if (boot_low != nullptr) {
-        *boot_low = s_gpio_wake_boot_low;
-    }
-    if (power_low != nullptr) {
-        *power_low = s_gpio_wake_power_low;
-    }
 }
 
 uint32_t power_hw_take_key_wake_latch(void) {

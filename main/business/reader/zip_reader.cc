@@ -117,11 +117,6 @@ bool ZipReader::ReadEntry(const char* name, std::vector<uint8_t>& out, size_t ma
     return InflateEntry(e, out, max_bytes);
 }
 
-bool ZipReader::EntryExists(const char* name) {
-    Entry e;
-    return FindEntry(name, &e);
-}
-
 bool ZipReader::GetUncompressedSize(const char* name, size_t* size) {
     Entry e;
     if (!FindEntry(name, &e) || size == nullptr) {
@@ -129,14 +124,6 @@ bool ZipReader::GetUncompressedSize(const char* name, size_t* size) {
     }
     *size = e.uncomp_size;
     return true;
-}
-
-void ZipReader::ListEntries(std::vector<std::string>& names) {
-    names.clear();
-    names.reserve(entries_.size());
-    for (const auto& kv : entries_) {
-        names.push_back(kv.first);
-    }
 }
 
 bool ZipReader::OpenEntryStream(const char* name) {

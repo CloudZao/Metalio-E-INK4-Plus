@@ -9,7 +9,7 @@ enum class UiFontRole {
     TitleEmphasis,    // 导航卡片等标题的同字号强调文字
     Large,            // 大号内容、数值和需要较大字形的控件
     LargeEmphasis,    // 与大号内容同字号的强调文字
-    CaptionEmphasis,  // 紧凑区域强调文字，缩小时保留字重
+    CaptionEmphasis,  // 紧凑区域强调文字
     Caption,          // 辅助说明及紧凑区域文字
 };
 

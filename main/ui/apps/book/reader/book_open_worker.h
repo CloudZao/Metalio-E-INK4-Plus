@@ -12,6 +12,12 @@ void StartOpenWorker(int book_index);
 /** @brief 异步进入正文（LVGL 任务入口） */
 void StartReadAsync(void* user_data);
 
+/** @brief 打开书架所选书籍并记录返回入口。 */
+void OpenShelfBookAsync(void* user_data);
+
+/** @brief 结束阅读会话并返回书架或阅读首页。 */
+void LeaveReaderToLibraryAsync(void* user_data);
+
 /** @brief 执行触摸分区动作 */
 void DispatchTapZoneAction(BookTapZoneAction action);
 

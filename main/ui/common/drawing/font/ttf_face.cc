@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <esp_heap_caps.h>
 #include <sys/stat.h>
@@ -48,10 +50,23 @@ struct TtfFaceFontSource {
     }
 };
 
+struct TtfFaceTransientRead {
+    std::optional<SdAccessTransaction> transaction; // 首次读卡时申请，关闭文件后归还
+    FILE* file = nullptr;
+    size_t position = SIZE_MAX; // 当前文件句柄的已知位置
+
+    ~TtfFaceTransientRead() {
+        if (file) {
+            std::fclose(file);
+        }
+    }
+};
+
 struct TtfFaceFontStream {
     FT_StreamRec stream{};                      // FreeType 文件流，descriptor 指回本包装对象
     std::shared_ptr<TtfFaceFontSource> source;  // 随最后一个字号关闭释放文件和缓存
     std::atomic<bool>* io_failed = nullptr;     // 当前字体实例的读取错误标记
+    std::optional<TtfFaceTransientRead> glyph_read; // 字形请求的惰性文件读取会话
 };
 
 static std::mutex source_mutex;
@@ -75,10 +90,28 @@ static void ReclaimReadCache(void* context) {
     }
 }
 
-static size_t ReadFile(TtfFaceFontSource& source, size_t offset, uint8_t* buffer, size_t count) {
-    if (source.transient) {
-        SdAccessTransaction transaction;
-        if (!transaction || source.generation != SdAccessMountGeneration()) {
+static size_t ReadFileAt(FILE* file, size_t& position, size_t offset, uint8_t* buffer, size_t count) {
+    if (position != offset) {
+        if (std::fseek(file, static_cast<long>(offset), SEEK_SET) != 0) {
+            position = SIZE_MAX;
+            return 0;
+        }
+    }
+    const size_t got = std::fread(buffer, 1, count, file);
+    position = std::ferror(file) ? SIZE_MAX : offset + got;
+    return got;
+}
+
+static size_t ReadFile(TtfFaceFontStream& stream, size_t offset, uint8_t* buffer, size_t count) {
+    auto& source = *stream.source;
+    if (!source.transient) {
+        return ReadFileAt(source.file, source.position, offset, buffer, count);
+    }
+    TtfFaceTransientRead single_read;
+    auto& read = stream.glyph_read ? *stream.glyph_read : single_read;
+    if (!read.transaction) {
+        read.transaction.emplace();
+        if (!*read.transaction || source.generation != SdAccessMountGeneration()) {
             return 0;
         }
         FILE* file = std::fopen(source.path.c_str(), "rb");
@@ -92,20 +125,9 @@ static size_t ReadFile(TtfFaceFontSource& source, size_t offset, uint8_t* buffer
             std::fclose(file);
             return 0;
         }
-        const size_t got = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0
-                               ? std::fread(buffer, 1, count, file) : 0;
-        std::fclose(file);
-        return got;
+        read.file = file;
     }
-    if (source.position != offset) {
-        if (std::fseek(source.file, static_cast<long>(offset), SEEK_SET) != 0) {
-            source.position = SIZE_MAX;
-            return 0;
-        }
-    }
-    const size_t got = std::fread(buffer, 1, count, source.file);
-    source.position = offset + got;
-    return got;
+    return read.file ? ReadFileAt(read.file, read.position, offset, buffer, count) : 0;
 }
 
 static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char* buffer, unsigned long count) {
@@ -131,7 +153,7 @@ static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char*
     const size_t wanted = std::min<unsigned long>(count, stream->size - offset);
     size_t got = 0;
     if (!source.bytes) {
-        got = ReadFile(source, offset, buffer, wanted);
+        got = ReadFile(*owner, offset, buffer, wanted);
     } else {
         while (got < wanted) {
             const size_t position = offset + got;
@@ -154,11 +176,12 @@ static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char*
                 source.blocks[slot].offset = SIZE_MAX;
                 source.blocks[slot].used = 0;
                 const size_t size = std::min(kReadBlock, source.size - base);
-                if (ReadFile(source, base, source.bytes + slot * kReadBlock, size) != size) {
-                    if (source.file) {
-                        std::clearerr(source.file);
+                if (ReadFile(*owner, base, source.bytes + slot * kReadBlock, size) != size) {
+                    FILE* file = owner->glyph_read ? owner->glyph_read->file : source.file;
+                    if (file) {
+                        std::clearerr(file);
                     }
-                    got += ReadFile(source, position, buffer + got, wanted - got);
+                    got += ReadFile(*owner, position, buffer + got, wanted - got);
                     break;
                 }
                 source.blocks[slot].offset = base;
@@ -183,6 +206,22 @@ static void Close(FT_Stream stream) {
     delete static_cast<TtfFaceFontStream*>(stream->descriptor.pointer);
 }
 
+TtfFaceGlyphReadScope::TtfFaceGlyphReadScope(FT_Face face) {
+    if (face && face->stream && face->stream->read == Read) {
+        auto* stream = static_cast<TtfFaceFontStream*>(face->stream->descriptor.pointer);
+        if (stream->source->transient && !stream->glyph_read) {
+            stream_ = stream;
+            stream_->glyph_read.emplace();
+        }
+    }
+}
+
+TtfFaceGlyphReadScope::~TtfFaceGlyphReadScope() {
+    if (stream_) {
+        stream_->glyph_read.reset();
+    }
+}
+
 static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error* error, bool transient) {
     struct stat info{};
     const bool have_stat =
@@ -196,7 +235,7 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
         return source;
     }
     const size_t cache_budget = FirmwarePsramCacheBudget(0);
-    const size_t read_limit = transient ? size_t(64 * 1024) : kReadBlock * kReadBlocks;
+    constexpr size_t read_limit = kReadBlock * kReadBlocks;
     FirmwareMemoryDemand demand(std::min(cache_budget, read_limit));
     void* memory = FirmwareAllocatePsram(sizeof(TtfFaceFontSource));
     if (!memory) {

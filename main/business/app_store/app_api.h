@@ -19,6 +19,11 @@ typedef enum {
 
 typedef void (*xz_app_layout_t)(void* context, int orientation, int width, int height); // 内容区布局通知
 typedef enum {
+    XZ_APP_KEYBOARD_PLAIN = 0, // 纯英数符号键盘，不查询词库
+    XZ_APP_KEYBOARD_IME = 1 // 中文拼音及英文候选输入法
+} xz_app_keyboard_mode_t;
+
+typedef enum {
     XZ_APP_ALIGN_LEFT,    // 左对齐
     XZ_APP_ALIGN_CENTER,  // 居中
     XZ_APP_ALIGN_RIGHT    // 右对齐
@@ -70,7 +75,8 @@ typedef enum {
     XZ_APP_CAP_PING = 1u << 21,         // 托管 ICMP Echo 探测
     XZ_APP_CAP_ORIENTATION = 1u << 22,  // 屏幕方向与内容区布局通知
     XZ_APP_CAP_STATUS_BAR = 1u << 23,   // 应用状态栏显隐与内容区扩展
-    XZ_APP_CAP_FILES = 1u << 24        // 应用目录内的托管文件管理与下载落盘
+    XZ_APP_CAP_FILES = 1u << 24,       // 应用目录内的托管文件管理与下载落盘
+    XZ_APP_CAP_BOOKS = 1u << 25        // 文件操作与下载支持 books:/ 共享书库路径
 } xz_app_capability_t;
 
 typedef struct {
@@ -324,7 +330,7 @@ typedef enum {
 typedef struct {
     uint32_t struct_size; // 设置为本结构大小
     uint32_t operation; // xz_app_file_operation_t
-    const char* path; // 相对本应用 apps/<installedName>/ 的路径，提交时复制
+    const char* path; // 应用相对路径或 books:/ 书库路径，提交时复制
     const char* destination; // RENAME 的新路径，其他操作为空
     uint64_t offset; // READ/WRITE 的字节偏移
     const void* data; // WRITE 内容，提交时复制
@@ -386,7 +392,7 @@ typedef struct {
     void* (*input)(void* parent, int x, int y, int width, int height, const char* text, uint32_t max_chars,
                    xz_app_click_t submit, void* context);            // 最多 256 字符，确认回调可为空
     int (*get_text)(void* widget, char* buffer, uint32_t capacity);  // 返回 UTF-8 字节数或负错误码，容量包含终止符
-    void* (*keyboard)(void* host, void* parent, void* input);        // 绑定系统键盘，每应用最多一个
+    void* (*keyboard)(void* host, void* parent, void* input);        // 绑定系统纯英数符号键盘，每应用最多一个
     int (*keyboard_close)(void* host);                               // 删除键盘并取消待处理确认
     void* (*progress)(void* parent, int x, int y, int width, int height);    // 创建 0—100 进度条
     void (*set_progress)(void* widget, uint32_t percent);                    // 无动画更新进度
@@ -448,6 +454,9 @@ typedef struct {
     int (*file_get_sd_path)(void* host, const char* path, char* buffer, uint32_t capacity); // 换算为 audio_play 等接口使用的产品根相对路径；返回字节数，不含终止符
     int (*file_close)(void* host, uint32_t id); // 取消并撤销文件任务句柄；后台自行收尾
     int (*download_start)(void* host, const xz_app_net_config_t* config, const char* path, int overwrite, uint32_t* id); // HTTP(S) GET 直接落盘；复用 network 状态、响应头和关闭接口
+    void* (*keyboard_ex)(void* host, void* parent, void* input, uint32_t mode); // xz_app_keyboard_mode_t；与 keyboard 共用单个键盘槽
+    void* (*input_bar)(void* parent, void* input, int height); // 将已有输入框组合为底部多行输入栏；箭头触发 input 的确认回调
+    void* (*keyboard_with_bar)(void* host, void* parent, void* bar, void* content, uint32_t mode); // 打开输入栏配套键盘，收缩 content，收起时恢复
 } xz_app_api_t;
 
 /**

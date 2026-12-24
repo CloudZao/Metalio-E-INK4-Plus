@@ -2,12 +2,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <vector>
 
 constexpr int kAddrHexLen = 12;
+enum class AudioClient : uint32_t;
 enum class BtMode : uint8_t { kNone = 0, kMode1, kMode2, kMode3, kMode5 = 5 };
-enum class ConnState : uint8_t { kIdle, kScanning, kConnecting, kConnected };
+enum class ConnState : uint8_t { kIdle, kConnecting, kConnected };
 
 struct BtDevice {
     char address[kAddrHexLen + 1] = {};
@@ -20,6 +20,11 @@ struct BluetoothControlSnapshot {
     uint32_t status_revision = 0; // 仅状态提示发生更新时递增
     char status[128] = {};
     char name[64] = {};
+    char last_address[kAddrHexLen + 1] = {};
+    bool scanning = false;
+    uint32_t saved_revision = 0;
+    std::vector<BtDevice> saved;
+    ConnState connection = ConnState::kIdle;
     std::vector<BtDevice> devices;
 };
 
@@ -31,9 +36,6 @@ bool BluetoothReadControl(BluetoothControlSnapshot& snapshot);
 
 /** @brief 查询当前已确认的模块模式。 */
 BtMode BluetoothCurrentMode();
-
-/** @brief 查询设备连接状态。 */
-ConnState BluetoothConnectionState();
 
 /** @brief 查询是否有模式切换或复位操作尚未收尾。 */
 bool BluetoothCommandsBusy();
@@ -50,14 +52,20 @@ bool Bluetooth_send_hid_shortcut(const char* shortcut);
 /** @brief 提交耳机扫描。 */
 bool BluetoothScanDevices();
 
-/** @brief 提交连接已发现的设备，地址须为12位十六进制。 */
-bool BluetoothConnectDevice(const char* address);
+/** @brief 在存储任务中重新读取已保存设备。 */
+void BluetoothLoadDevices();
 
-/** @brief 提交通话或音乐协议切换，保留模式3的跨页面功放需求。 */
-bool BluetoothSetCallMode(bool call);
+/** @brief 连接附近或已保存的设备，换机时先等待旧链路断开。 */
+void BluetoothConnectDevice(const BtDevice& device);
+
+/** @brief 移除本地记录，当前连接还需等待芯片确认清除配对。 */
+void BluetoothForgetDevice(const BtDevice& device);
+
+/** @brief 在语音或录音工作任务中切换通路，开麦前限时等待 SCO 确认。 */
+void BluetoothRequestVoicePath(AudioClient client, bool need_mic);
 
 /** @brief 提交模块复位；复位前等待调用方提供的安全窗口，不借用页面。 */
 bool BluetoothResetModule(std::function<bool()> ready);
 
-/** @brief 离页时归还非模式3的临时功放需求。 */
-void Bluetooth_release_page_audio_power();
+/** @brief 停止页面监听，保留模式二链路事件接收。 */
+void BluetoothLeaveControlPage();

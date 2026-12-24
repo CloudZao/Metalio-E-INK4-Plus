@@ -43,10 +43,7 @@ void ApplyShelfListPageSize();
 /** @brief 文件夹行点击进入子目录 */
 void OnShelfFolderClicked(lv_event_t* e);
 
-/** @brief 列表条目长按（进多选） */
-void OnShelfListEntryLongPressed(lv_event_t* e);
-
-/** @brief 列表书籍点击打开详情 */
+/** @brief 点击列表书籍进入阅读 */
 void OnShelfListBookClicked(lv_event_t* e);
 
 /** @brief 切换到封面视图 */
@@ -79,20 +76,14 @@ bool ShelfItemSelected(int idx);
 /** @brief 切换书架项选中 */
 void ToggleShelfItemSelected(int idx);
 
-/** @brief 刷新书架底栏（多选/普通） */
+/** @brief 同步书架操作栏、标题和当前页的选择标记 */
 void RefreshShelfFooterMode();
 
 /** @brief 退出书架多选 */
-void ExitShelfMultiMode(bool rebuild);
+void ExitShelfMultiMode();
 
-/** @brief 进入书架多选 */
+/** @brief 进入书架多选，索引为负时不预选书籍。 */
 void EnterShelfMultiModeSelect(int idx);
-
-/** @brief 刷新单行勾选标记 */
-void PatchShelfRowCheckMark(int index);
-
-/** @brief 刷新可见行勾选标记 */
-void PatchShelfVisibleCheckMarks();
 
 /** @brief 书架多选取消 */
 void OnShelfMultiCancel(lv_event_t* e);

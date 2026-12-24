@@ -15,19 +15,19 @@
 #include "business/reader/book_reader_prefs.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/widgets/screen_layout.h"
 
 constexpr const char* TAG = "BookScreen";
 constexpr const char* kScreenLibrary = "book";          // 阅读首页
 constexpr const char* kScreenBookshelf = "book_shelf";  // 我的书架网格
-constexpr const char* kScreenDetail = "book_detail";
 constexpr const char* kScreenRead = "book_read";
 // 轻量 epdfont：索引常驻 + 按页预热位图（替代整库 lv_binfont）
 // 命名：misans_{px}_{bpp}.ef ，默认 25px / 2bpp；实际路径由 NVS 偏好决定
 constexpr const char* kBookFontPath = SD_PATH_BOOK_FONT;
 constexpr const char* kBookFontPathAlt = SD_PATH_BOOK_FONT_ALT;
 // 源值对齐 397 book_screen；经 UiSx/UiSy 同比例到 470
-constexpr lv_coord_t kListPad = UiSx(16);         // 首页/书架外边距
-constexpr lv_coord_t kFooterH = UiSy(36);         // 书架页码栏及阅读信息栏的基准槽高
+constexpr lv_coord_t kListPad = kScreenListPad;   // 首页/书架外边距
+constexpr lv_coord_t kFooterH = kScreenListFooterH;  // 书架页码栏及阅读信息栏的基准槽高
 constexpr lv_coord_t kCoverSpineInset = UiSx(6);  // 书脊竖线相对左边框内缩
 constexpr lv_coord_t kRowBorderW = UiSx(2);
 constexpr lv_coord_t kRowRadius = UiSx(8);
@@ -43,10 +43,10 @@ struct ReadFontEntry {
     int size_px = 0;
 };
 
-constexpr lv_coord_t kDetailCoverMaxW = UiSx(152);
-constexpr lv_coord_t kDetailCoverMaxH = UiSy(214);
 
 struct BookUiState {
+    BookUiState();
+
     struct Shelf {
         std::vector<BookInfo> books;
         int selected = -1;
@@ -62,25 +62,26 @@ struct BookUiState {
         lv_coord_t shelf_cover_h = 0;          // 书架封面高（按三行可用高度算）
         lv_coord_t shelf_content_h = 0;        // 标题行以下可用高度
         int shelf_view = kBookReaderShelfViewCover;
-        std::string shelf_query;  // 当前目录书名搜索关键词
-        std::string shelf_dir;  // 列表模式当前目录（绝对路径）
+        bool reading_layout = false; // 当前书架使用阅读主题布局
+        std::string shelf_query;  // 书架递归搜索的文件名关键词
+        std::string shelf_dir;  // 当前浏览目录，搜索期间保留
+        int page_before_search = 0;  // 阅读主题关闭搜索时恢复的目录页码
         std::vector<BookDirEntry> shelf_entries;
-        lv_obj_t* shelf_title_lbl = nullptr;
+        lv_obj_t* shelf_back_btn = nullptr; // 阅读主题书架的上级目录入口
         lv_obj_t* shelf_view_cover_btn = nullptr;
         lv_obj_t* shelf_view_list_btn = nullptr;
+        lv_obj_t* shelf_manage_btn = nullptr; // 阅读主题书架的管理入口
 
         enum class NavRoot : uint8_t { kHome = 0, kShelf };
         NavRoot back_root = NavRoot::kHome;
 
         lv_obj_t* list_scr = nullptr;
         lv_obj_t* list_body = nullptr;
-        lv_obj_t* list_footer = nullptr;  // 页码；多选时靠右下
+        lv_obj_t* list_footer = nullptr;  // 书架页码
         lv_obj_t* multi_bar = nullptr;    // 取消 / 全选 / 移除
         bool shelf_multi = false;
         bool delete_stopping = false;              // UI 已请求停止当前批次
         std::vector<BookDirEntry> shelf_selected;  // 仅保存已选项，按路径跨页保留
-        int64_t shelf_suppress_click_until_us = 0;
-        int shelf_suppress_click_idx = -1;
 
         // 首页最近阅读 / 书架网格：旁路封面像素（控件只引用 dsc）
         std::vector<std::unique_ptr<RasterImage>> recent_covers;
@@ -99,21 +100,9 @@ struct BookUiState {
         std::vector<ListCoverPending> list_cover_pending;
     } shelf;
 
-    struct Detail {
-        lv_obj_t* detail_scr = nullptr;
-        RasterImage detail_cover;
-        // 无旁路时后台补文件内封面；token 作废离开/换书的迟到回调
-        std::atomic<uint32_t> detail_cover_token{0};
-        lv_obj_t* detail_cover_host = nullptr;
-        lv_coord_t detail_cover_fw = kDetailCoverMaxW;  // 详情封面外框宽
-        lv_coord_t detail_cover_fh = kDetailCoverMaxH;  // 详情封面外框高
-        lv_obj_t* detail_title_lbl = nullptr;
-        lv_obj_t* detail_meta_lbl = nullptr;
-        BookFormat detail_format = BookFormat::kTxt;
-    } detail;
-
     struct Reader {
         std::unique_ptr<BookSession> session;
+        RasterImage toc_cover;
         lv_obj_t* read_scr = nullptr;
         lv_obj_t* content = nullptr;
         lv_obj_t* text_raster_image = nullptr;  // Cleared by the image's DELETE event.
@@ -194,7 +183,7 @@ struct BookUiState {
     struct Settings {
         RasterImage reader_sheet_cover;
         int reader_settings_page = 0;  // 阅读设置的当前子页，0 为卡片入口
-        int reader_tab = 4;            // 0 toc, 1 font, 2 bookmark, 3 settings, 4 default duration
+        int reader_tab = 5;  // 0 toc, 1 font, 2 audiobook, 3 bookmark, 4 settings, 5 default duration
         int bookmark_group = 0;
         bool bookmark_multi = false;
         std::vector<uint32_t> bookmark_selected;
@@ -204,9 +193,12 @@ struct BookUiState {
         int reader_eye_previous_cct = 3;  // FrontlightCct::kOff
         lv_obj_t* reader_sheet_body = nullptr;
         lv_obj_t* reader_sheet_scroll = nullptr;
-        lv_coord_t reader_scroll[5] = {};
+        lv_coord_t reader_scroll[6] = {};
         lv_coord_t reader_scroll_last = 0;
         lv_obj_t* settings_sheet = nullptr;  // 悬浮设置卡片（盖正文）
+        bool audiobook_voice_picker = false;
+        bool audiobook_custom_timer_picker = false;  // 听书定时「自定义时间」子页
+        int audiobook_voice_scroll = 0;  // 音色列表滚动，与主面板 reader_scroll[audiobook] 分离
 
         // 设置卡共享的字体标题与多选操作条
         lv_obj_t* sheet_font_title = nullptr;      // 「字体」/「已选 N」
@@ -273,13 +265,15 @@ struct BookUiState {
 enum class ReaderGeomMode : uint8_t { kImmersive = 0, kOverlayList };
 
 extern ScreenPaintCoalesce s_reader_paint;
-extern ScreenPaintCoalesce s_library_paint;
 extern ScreenPaintCoalesce s_shelf_check_paint;
 extern ScreenPaintCoalesce s_toc_paint;
 extern ScreenPaintCoalesce s_settings_sheet_paint;
 
 /** @brief 书库 UI 单例状态 */
 BookUiState& Book_State();
+
+/** @brief 切换阅读入口前作废旧请求，释放会话及列表资源并记录返回位置。 */
+void PrepareBookEntry(BookUiState::NavRoot root);
 
 /** @brief 是否为目录/设置等覆盖层 chrome */
 bool IsReadOverlayChrome(BookUiState::ReadChrome c);

@@ -13,7 +13,7 @@ The 470 interface currently exposes modes 1, 2, 3 and 5. External Bluetooth audi
 - [Board configuration](../main/boards/metalio-e-ink4-plus/config.h): pins and sample rates.
 - [SimpleUart](../main/boards/common/audio/bluetooth/simple_uart.hpp): raw UART, page callbacks and observers.
 - [BluetoothAudio](../main/boards/common/audio/bluetooth/bluetooth_audio.cc): power and mode initialization.
-- [AT handling](../main/business/bluetooth/bluetooth_control.cc): modes, names, version, SCO and HID.
+- [AT handling](../main/business/bluetooth/bluetooth_control.cc): modes, names, version, discovery, connection, disconnect, pairing removal, SCO and HID.
 - [Screens](../main/ui/apps/settings/bluetooth/bluetooth_screen.cc): discovery, connection, reset and modes.
 - [I2S codec](../main/boards/common/audio/bluetooth/bt_audio_codec.cc): audio transport.
 - [Power policy](../main/sysmgmt/power/policy/README.en.md): shared supply and reset.
@@ -37,7 +37,7 @@ AT+MODE=1\r\n
 reply: SET MODE 1
 ```
 
-This mode provides amplifier playback and delivers microphone audio to the host. This is the boot default. After power settles, boot initialization waits up to 1000 ms for the mode acknowledgement and retries up to three times after the first failure. The settings mode-switch path does not implement the same acknowledgement timeout/retry policy.
+This mode provides amplifier playback and delivers microphone audio to the host. This is the boot default. After power settles, boot initialization waits up to 1000 ms for the mode acknowledgement on each attempt. Lite shares the UART with the GPIO expander and makes one attempt. If audio initialization fails, GPIO initialization continues without an automatic OTA abort. Other boards retry up to three times after the first failure. Mode changes in Settings follow a separate procedure.
 
 ### Mode 2: Bluetooth transmit
 
@@ -48,7 +48,7 @@ AT+MODE=2\r\n
 reply: SET MODE 2
 ```
 
-This mode plays through nearby Bluetooth speakers or headsets. Stored devices may reconnect with a `RECONNECT DEVICE NAME` report. Headset or onboard microphone capture can feed the host; route-selection commands and slot mapping remain unspecified. Scan, connection and music/call switching are integrated; voice conversation requires a headset with microphone and suitable call support.
+This mode plays through nearby Bluetooth speakers or headsets. Bluetooth chip firmware **V1.14 and later does not auto-reconnect**; entering mode 2 does not restore the previous link. Headset or onboard microphone capture can feed the host; route-selection commands and slot mapping remain unspecified. Discovery, connection, disconnect, pairing removal and automatic music/call path switching are integrated; voice conversation requires a headset with microphone and suitable call support.
 
 ### Mode 3: Bluetooth receive
 
@@ -65,7 +65,7 @@ Integrated for receiving audio from phones or other sources. Lyrics and cover-ar
 
 Entry command: `AT+MODE=4\r`, reply: `SET MODE 4`. After entry, communication IO on the external MCU must be high impedance or low. Wake requires holding **ble_chip GPIO20** low for 700 ms. Post-wake mode, acknowledgement and full timing are unspecified.
 
-Mode 4 and its wake sequence are not integrated. The current reset action cycles shared power; it is distinct from this wake procedure. ble_chip GPIO20 must not be confused with ESP GPIO20.
+Lite requests mode 4 after switching off P10 in standby and pauses GPIO sampling. If a volume key is assigned to wake or shut down the device in standby, the Bluetooth chip stays active to detect key presses. On wake, ESP GPIO6 temporarily switches from I2S BCLK input to pull GPIO20 on the Bluetooth chip low. Lite restores the clock input and verifies the GPIO protocol before enabling P10. Audio mode 1 is reinitialized in the background.
 
 ### Mode 5: Bluetooth voice and HID
 
@@ -75,7 +75,7 @@ The project sends `AT+MODE=5\r\n`, recognizes `SET MODE 5` and provides preset H
 
 This mode delivers microphone audio and HID keys to a computer over USB. Mode-entry commands, replies, USB descriptors, audio formats and wiring requirements remain unspecified. `AT+MODE=6` cannot be assumed valid solely from the mode number. No mode 6 entry or dedicated handling exists in the current implementation.
 
-## 4. Discovery, connection and SCO
+## 4. Discovery, connection, disconnect and SCO
 
 ```text
 AT+INQUIRING\r\n
@@ -83,7 +83,40 @@ AT+INQUIRING\r\n
   AT+BT:363154329632ble_chip_CY
   INQ COMPLETE
 
-A discovery line contains `AT+BT:`, twelve hexadecimal address digits, then the name without a separator. The current parser follows this format with a 64-byte name buffer including the terminator. Scan cancellation, explicit disconnect, pairing removal, complete disconnect events and connection timeout values are not specified.
+AT+CONNECT=363154329632\r\n
+  CONNECTING
+  CONNECT SUCCESS
+  or: CONNECT TIMEOUT
+```
+
+A discovery line contains `AT+BT:`, twelve hexadecimal address digits, then the name without a separator. The current parser follows this format with a 64-byte name buffer including the terminator. Scan cancellation and connection timeout values are unspecified.
+
+Bluetooth chip firmware **V1.14 or later** supports the following mode 2 link commands. Older firmware must not be assumed to accept them. This firmware does not auto-reconnect; the host restores a link with `AT+CONNECT=<12-hex-address>`.
+
+```text
+AT+FACT=1\r\n
+  FACT SUCCESS
+
+AT+DISCONNECT=1\r\n
+  REMOTE DISCON
+
+AT+CONSTATE=1\r\n
+```
+
+- `AT+FACT=1` disconnects the current device and clears chip pairing information. The command has no address parameter. The firmware determines which pairings it clears. The host sends it only when forgetting the connected device and removes the local record after `FACT SUCCESS`. Forgetting any other device removes only its local record.
+- `AT+DISCONNECT=1`: drops the current link without clearing pairing. Device switching sends this first, then connects the target after the disconnect event.
+- `AT+CONSTATE=1`: queries whether the module is connected or disconnected. The reply format is unspecified, and the current host does not send this query.
+
+Observed switch sequence:
+
+```text
+TX AT+DISCONNECT=1
+RX REMOTE DISCON
+TX AT+CONNECT=0241248f3c4c
+RX CONNECTING
+```
+
+Opening device manager starts a scan. Switching devices waits two seconds for disconnection, retries once and cancels the switch on a second timeout. Switching and clearing the active pairing require verified firmware V1.14 or later. The host keeps the local record if pairing removal is unconfirmed after two seconds. Successful connections update a list of up to 16 distinct addresses, most recent first. See [SD storage and data management](sd-storage.md) for file location and cleanup.
 
 Successful connection defaults to A2DP music. Use the following call/music switching sequences:
 
@@ -94,11 +127,18 @@ wait 200 ms
 AT+BTSCO=1\r\n
   SETUP SCO
 
-The exact meaning of `AT+PP=1` is undocumented and should not be equated with parameterless `AT+PP`. Current SCO tasks use fixed delays rather than waiting for the SCO reports before continuing.
+music:
+AT+BTSCO=0\r\n
+  DISC SCO
+wait 200 ms
+AT+PP=1\r\n
+```
+
+The parameter semantics of `AT+PP=1` are undocumented and may differ from `AT+PP`. Voice conversations and WorkBuddy share the headset microphone. The host waits up to 800 ms for SCO confirmation. On timeout it attempts to restore music mode and continues with the available recording input. It requests SCO release when the last client stops recording.
 
 ## 5. Other AT commands
 
-Background audio initialization first queries the Bluetooth firmware version. For a valid `Vmajor.minor` version above `V1.03`, it checks the module name: `METALIO-E-INK4` for 397 and `METALIO-E-INK4-PLUS` for 470, including their global variants. If the name differs, it sets the name, waits for the module to restart and reads it back before initializing the audio mode. Unsupported or unrecognized versions and failed queries preserve the existing name and allow audio initialization to continue.
+Background audio initialization first queries the Bluetooth firmware version. For a valid `Vmajor.minor` version above `V1.03`, it checks the module name: `METALIO-E-INK4` for 397 and `METALIO-E-INK4-PLUS` for 470, including their global variants. If the name differs, it sets the name, waits for the module to restart and reads it back before initializing the audio mode. Unsupported or unrecognized versions and failed queries preserve the existing name and allow audio initialization to continue. Mode 2 `AT+FACT=1`, `AT+DISCONNECT=1` and `AT+CONSTATE=1` require firmware **V1.14 or later**.
 
 - **Version**: send `AT+GVER=1\r\n`; accept `AT+GVER=V...`, 2–63 bytes, restricted to letters, digits and `.-_+`. Parameterless `AT+GVER\r` compatibility/reply format is unconfirmed.
 - **Name**: `AT+GLBN=1\r` returns `AT+LOCAL_NAME=<name>`. `AT+SLBN=<name>\r` restarts after about 700 ms. Reject the command-shaped echo; automatic configuration queries the name again after restart and restores the audio mode. Module name limits are unspecified. The UI is read-only; no manual rename UI or API is provided.

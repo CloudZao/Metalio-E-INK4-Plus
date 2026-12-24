@@ -477,6 +477,9 @@ static bool Execute(TtfRuntime& font, TtfRuntimeRequest& request) {
         font.font.underline_thickness = 1;
         return true;
     }
+    const bool glyph_request =
+        request.operation == TtfRuntimeOperation::kMetrics || request.operation == TtfRuntimeOperation::kBitmap;
+    TtfFaceGlyphReadScope read_scope(font.system_ui && glyph_request ? font.face : nullptr);
     if (request.operation == TtfRuntimeOperation::kMetrics) {
         const auto* metric = LoadMetric(font, request.glyph);
         if (!metric) {

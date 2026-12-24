@@ -42,6 +42,7 @@ static std::vector<std::weak_ptr<BookCoverStyleCoverMask>> s_masks;
 
 struct BookCoverStyleCoverFrameState {
     std::shared_ptr<BookCoverStyleCoverMask> mask;
+    bool clip = false; // 实际封面才需要把内容裁成圆角
 };
 
 static std::shared_ptr<BookCoverStyleCoverMask> GetCoverMask(int width, int height) {
@@ -157,6 +158,31 @@ void OnBookCoverFrameDraw(lv_event_t* e) {
     DrawBookCoverBorder(layer, box, r);
 }
 
+static void DrawPlaceholderBackground(lv_event_t* event, lv_obj_t* obj) {
+    auto* layer = lv_event_get_layer(event);
+    if (!layer) {
+        return;
+    }
+    lv_area_t box;
+    lv_obj_get_coords(obj, &box);
+    const int radius = BookCoverCornerRadius(lv_area_get_width(&box), lv_area_get_height(&box));
+    const int center_x = box.x2 - radius;
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = UiColorBackground();
+    fill.bg_opa = LV_OPA_COVER;
+    // 直接填充圆角实底，避免显示底座纹理，也不创建位图遮罩图层。
+    CoverInkFill(layer, fill, box.x1, box.y1, center_x, box.y2);
+    CoverInkFill(layer, fill, center_x + 1, box.y1 + radius, box.x2, box.y2 - radius);
+    for (int dy = 1; dy <= radius; ++dy) {
+        const int right = center_x + static_cast<int>(std::sqrt(float(radius * radius - dy * dy)));
+        const int top = box.y1 + radius - dy;
+        const int bottom = box.y2 - radius + dy;
+        CoverInkFill(layer, fill, center_x + 1, top, right, top);
+        CoverInkFill(layer, fill, center_x + 1, bottom, right, bottom);
+    }
+}
+
 static void OnCoverFrameEvent(lv_event_t* e) {
     if (lv_event_get_target(e) != lv_event_get_current_target(e)) {
         return;
@@ -164,8 +190,15 @@ static void OnCoverFrameEvent(lv_event_t* e) {
     auto* obj = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
     auto* state = static_cast<BookCoverStyleCoverFrameState*>(lv_event_get_user_data(e));
     switch (lv_event_get_code(e)) {
+        case LV_EVENT_DRAW_MAIN:
+            if (!state->clip) {
+                DrawPlaceholderBackground(e, obj);
+            }
+            break;
         case LV_EVENT_SIZE_CHANGED:
-            UpdateCoverMask(obj, *state);
+            if (state->clip) {
+                UpdateCoverMask(obj, *state);
+            }
             break;
         case LV_EVENT_DRAW_POST_END:
             OnBookCoverFrameDraw(e);
@@ -180,21 +213,36 @@ static void OnCoverFrameEvent(lv_event_t* e) {
 
 // Left spine remains square; native layer masking reveals any background at
 // the right corners. Do not paint white to simulate transparent geometry.
-void StyleBookCoverFrame(lv_obj_t* obj) {
+void StyleBookCoverFrame(lv_obj_t* obj, bool has_cover) {
     if (!obj) {
         return;
     }
+    BookCoverStyleCoverFrameState* state = nullptr;
     for (uint32_t i = 0; i < lv_obj_get_event_count(obj); ++i) {
         auto* event = lv_obj_get_event_dsc(obj, i);
         if (lv_event_dsc_get_cb(event) == OnCoverFrameEvent) {
-            UpdateCoverMask(obj, *static_cast<BookCoverStyleCoverFrameState*>(lv_event_dsc_get_user_data(event)));
-            return;
+            state = static_cast<BookCoverStyleCoverFrameState*>(lv_event_dsc_get_user_data(event));
+            break;
         }
     }
-    auto* state = new BookCoverStyleCoverFrameState;
-    lv_obj_set_style_radius(obj, 0, 0);
-    lv_obj_set_style_clip_corner(obj, false, 0);
-    lv_obj_set_style_border_width(obj, 0, 0);
-    lv_obj_add_event_cb(obj, OnCoverFrameEvent, LV_EVENT_ALL, state);
-    UpdateCoverMask(obj, *state);
+    if (!state) {
+        state = new BookCoverStyleCoverFrameState;
+        lv_obj_set_style_radius(obj, 0, 0);
+        lv_obj_set_style_clip_corner(obj, false, 0);
+        lv_obj_set_style_border_width(obj, 0, 0);
+        lv_obj_add_event_cb(obj, OnCoverFrameEvent, LV_EVENT_ALL, state);
+    }
+    #if CONFIG_IDF_TARGET_ESP32S31
+    state->clip = has_cover;
+    #else
+    (void)has_cover;
+    state->clip = true;
+    #endif
+    lv_obj_set_style_bg_opa(obj, state->clip ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    if (state->clip) {
+        UpdateCoverMask(obj, *state);
+    } else if (state->mask) {
+        lv_obj_remove_local_style_prop(obj, LV_STYLE_BITMAP_MASK_SRC, 0);
+        state->mask.reset();
+    }
 }

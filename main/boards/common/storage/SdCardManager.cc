@@ -399,11 +399,3 @@ bool SdCardManager::IsMounted() const {
 bool SdCardManager::HasCard() const {
     return card_ != nullptr;
 }
-
-sdmmc_card_t* SdCardManager::GetCard() const {
-    return card_;
-}
-
-const char* SdCardManager::GetMountPoint() const {
-    return kMountPoint;
-}

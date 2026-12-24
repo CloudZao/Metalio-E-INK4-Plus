@@ -31,3 +31,20 @@ void ApTransferAllowStart();
 
 /** @brief 上传存储发生 I/O 故障且已结束收尾，需要提示重启 */
 bool ApTransferNeedsStorageRestart();
+
+/** @brief 网页传输和设备文件管理共用的递归文件锁。 */
+class ApTransferFileOperationGuard {
+public:
+    ApTransferFileOperationGuard();
+    ~ApTransferFileOperationGuard() { Unlock(); }
+    ApTransferFileOperationGuard(const ApTransferFileOperationGuard&) = delete;
+    ApTransferFileOperationGuard& operator=(const ApTransferFileOperationGuard&) = delete;
+
+    void Unlock();
+
+private:
+    bool locked_;
+};
+
+/** @brief 热点上传是否正在占用该路径或其子路径。服务未启动时返回 false。 */
+bool ApTransferPathBusy(const char* fs_path);

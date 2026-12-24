@@ -1,14 +1,18 @@
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <new>
 #include <vector>
+#include <sys/stat.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include "epdfont.h"
+#include "boards/common/storage/sd_access.h"
 #include "infra/diagnostics/firmware_memory.h"
+#include "infra/storage/sd_paths.h"
 #include "fontpack_lvgl.h"
 
 static_assert(sizeof(epdfont_header_t) == 64, "epdfont_header_t size");
@@ -25,6 +29,8 @@ static constexpr size_t kGlyphInfoBudget = 512 * 1024; // 每个字体的字形�
 static constexpr size_t kGlyphCacheWays = 4;
 
 static const uint8_t kOpa2Table[4] = {0, 85, 170, 255};
+static bool (*s_missing_notify)(void) = nullptr;
+static std::atomic<bool> s_missing_queued{false};
 
 struct EpdfontGlyphCacheEntry {
     uint32_t index = UINT32_MAX; // 无效项尚未读取
@@ -221,37 +227,53 @@ static void UnpackToA8(const uint8_t* src, uint8_t bpp, uint16_t box_w, uint16_t
     }
 }
 
+static bool FallbackCovers(const lv_font_t* font, uint32_t letter) {
+    if (font->fallback == nullptr) {
+        return false;
+    }
+    lv_font_glyph_dsc_t glyph{};
+    return lv_font_get_glyph_dsc(font->fallback, &glyph, letter, 0) && !glyph.is_placeholder;
+}
+
+static void ReportMissingGlyph(const lv_font_t* font, uint32_t letter) {
+    if (letter < 0x20 || s_missing_queued.load(std::memory_order_relaxed) || s_missing_notify == nullptr ||
+        FallbackCovers(font, letter)) {
+        return;
+    }
+    epdfont_notify_missing_glyph(false);
+}
+
 static bool GetGlyphDscCb(const lv_font_t* font, lv_font_glyph_dsc_t* dsc_out, uint32_t letter,
                           uint32_t /*letter_next*/) {
     auto* f = static_cast<epdfont_t*>(const_cast<void*>(font->dsc));
     if (f == nullptr || dsc_out == nullptr) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(f->mutex);
-    if (letter == '\t') {
-        letter = ' ';
+    {
+        std::lock_guard<std::mutex> lock(f->mutex);
+        if (letter == '\t') {
+            letter = ' ';
+        }
+        uint32_t gi = 0;
+        if (LookupGlyphIndex(f, letter, &gi)) {
+            epdfont_glyph_t g{};
+            if (!ReadGlyph(f, gi, g)) {
+                return false;
+            }
+            dsc_out->adv_w = g.adv_w;
+            dsc_out->box_w = g.width;
+            dsc_out->box_h = g.height;
+            dsc_out->ofs_x = g.ofs_x;
+            dsc_out->ofs_y = g.ofs_y;
+            dsc_out->stride = 0;
+            dsc_out->format = (f->bpp == 1) ? LV_FONT_GLYPH_FORMAT_A1 : LV_FONT_GLYPH_FORMAT_A2;
+            dsc_out->is_placeholder = 0;
+            dsc_out->gid.index = gi + 1;  // 0 reserved as "none"
+            return true;
+        }
     }
-    uint32_t gi = 0;
-    if (!LookupGlyphIndex(f, letter, &gi)) {
-        return false;
-    }
-    epdfont_glyph_t g{};
-    if (!ReadGlyph(f, gi, g)) {
-        return false;
-    }
-    dsc_out->adv_w = g.adv_w;
-    if (letter == '\t') {
-        dsc_out->adv_w = static_cast<uint16_t>(dsc_out->adv_w * 2);
-    }
-    dsc_out->box_w = g.width;
-    dsc_out->box_h = g.height;
-    dsc_out->ofs_x = g.ofs_x;
-    dsc_out->ofs_y = g.ofs_y;
-    dsc_out->stride = 0;
-    dsc_out->format = (f->bpp == 1) ? LV_FONT_GLYPH_FORMAT_A1 : LV_FONT_GLYPH_FORMAT_A2;
-    dsc_out->is_placeholder = 0;
-    dsc_out->gid.index = gi + 1;  // 0 reserved as "none"
-    return true;
+    ReportMissingGlyph(font, letter);
+    return false;
 }
 
 static const void* GetGlyphBitmapCb(lv_font_glyph_dsc_t* g_dsc, lv_draw_buf_t* draw_buf) {
@@ -344,6 +366,43 @@ static void Utf8CollectCodepoints(const char* utf8, size_t len, std::vector<uint
     }
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+// 1 大字库已在卡上，0 确认没有，-1 暂时读不到卡。
+static int ExtensionPackOnCard() {
+    SdAccessTransaction transaction;
+    if (!transaction) {
+        return -1;
+    }
+    struct stat st{};
+    if (stat(SD_PATH_FONT_EXT, &st) == 0) {
+        return S_ISREG(st.st_mode) ? 1 : 0;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
+void epdfont_set_missing_glyph_notify(bool (*notify)(void)) {
+    s_missing_notify = notify;
+}
+
+void epdfont_notify_missing_glyph(bool extension_absent) {
+    if (s_missing_queued.load(std::memory_order_relaxed) || s_missing_notify == nullptr) {
+        return;
+    }
+    const int pack = extension_absent ? 0 : ExtensionPackOnCard();
+    if (pack < 0) {
+        return;
+    }
+    if (pack > 0) {
+        s_missing_queued.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (s_missing_queued.exchange(true, std::memory_order_relaxed)) {
+        return;
+    }
+    if (!s_missing_notify()) {
+        s_missing_queued.store(false, std::memory_order_relaxed);
+    }
 }
 
 epdfont_t* epdfont_open(const char* path) {

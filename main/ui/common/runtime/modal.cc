@@ -43,7 +43,8 @@ static bool ModalIsAbove(lv_obj_t* first, lv_obj_t* second) {
     return lv_obj_get_index(first) > lv_obj_get_index(second);
 }
 
-void UiModal::Bind(lv_obj_t* root, void (*cancel)(void*), void* context, UiModalPolicy policy, void (*leave)(void*)) {
+void UiModal::Bind(lv_obj_t* root, void (*cancel)(void*), void* context, UiModalPolicy policy, void (*leave)(void*),
+                   bool (*turn)(void*, int)) {
     Unbind();
     if (!root) {
         return;
@@ -52,6 +53,7 @@ void UiModal::Bind(lv_obj_t* root, void (*cancel)(void*), void* context, UiModal
     owner_ = lv_obj_get_screen(root);
     cancel_ = cancel;
     leave_ = leave;
+    turn_ = turn;
     context_ = context;
     policy_ = policy;
     lifecycle_.Bind(root, {}, true);
@@ -84,10 +86,11 @@ void UiModal::Unbind() {
     next_ = nullptr;
     cancel_ = nullptr;
     leave_ = nullptr;
+    turn_ = nullptr;
     context_ = nullptr;
 }
 
-bool UiModal::HandleInput(UiModalInput input) {
+UiModal* UiModal::Top() {
     UiModal* top = nullptr;
     for (auto* modal = s_modals; modal; modal = modal->next_) {
         if (modal->lifecycle_.IsCurrent(modal->lifecycle_.Generation()) && lv_obj_is_visible(modal->root_) &&
@@ -95,10 +98,27 @@ bool UiModal::HandleInput(UiModalInput input) {
             top = modal;
         }
     }
+    return top;
+}
+
+bool UiModal::IsTop(lv_obj_t* root) {
+    auto* top = Top();
+    return top && top->root_ == root;
+}
+
+bool UiModal::HandleInput(UiModalInput input, int direction) {
+    auto* top = Top();
     if (!top) {
         return false;
     }
-    if (input == UiModalInput::Back && top->policy_ == UiModalPolicy::Dismissible) {
+    if (direction != 0 && top->turn_ && top->turn_(top->context_, direction)) {
+        return true;
+    }
+    if (input == UiModalInput::Home && top->policy_ == UiModalPolicy::DismissibleWithHome) {
+        top->Close(true);
+        return false;
+    }
+    if (input == UiModalInput::Back && top->policy_ != UiModalPolicy::Locked) {
         top->Close();
     }
     return true;

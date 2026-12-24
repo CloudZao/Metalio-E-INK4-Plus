@@ -8,7 +8,8 @@ public:
     enum class Mode {
         Boot,
         About,
-        Sd,  // SD 卡本地固件：两键确认，文案仅当前版本
+        Sd,    // SD 卡本地固件：两键确认，文案仅当前版本
+        BtSd,  // SD 卡蓝牙芯片固件：两键确认，文案仅蓝牙芯片当前版本
     };
 
     enum class Choice {
@@ -19,6 +20,9 @@ public:
     };
 
     using ChoiceCallback = std::function<void(Choice)>;
+
+    /** @brief 在顶部提示未找到蓝牙升级包，允许从后台任务调用。 */
+    static void ShowMissingPackageNotice();
 
     /** @brief 阻塞等待用户选择，适用于开机升级确认流程。 */
     static Choice ShowBlocking(const char* current_version, const char* new_version, Mode mode);

@@ -12,6 +12,10 @@ choice BOARD_TYPE
         bool "Metalio E-Ink4-Plus (4.7 parallel)"
         depends on IDF_TARGET_ESP32S31
 
+    config BOARD_TYPE_METALIO_E_INK4_LITE
+        bool "Metalio E-Ink4 Lite (3.97 SPI, UART GPIO)"
+        depends on IDF_TARGET_ESP32S3
+
     config BOARD_TYPE_METALIO_E_INK_4
         bool "Metalio E-Ink4 (3.97 SPI)"
         depends on IDF_TARGET_ESP32S3
@@ -39,6 +43,6 @@ config DISPLAY_BACKEND_EPDIY
     default y if BOARD_TYPE_METALIO_E_INK4_PLUS || BOARD_TYPE_METALIO_E_INK4_PLUS_GLOBAL
 config DISPLAY_BACKEND_SSD1677
     bool
-    default y if BOARD_TYPE_METALIO_E_INK_4 || BOARD_TYPE_METALIO_E_INK_4_GLOBAL
+    default y if BOARD_TYPE_METALIO_E_INK4_LITE || BOARD_TYPE_METALIO_E_INK_4 || BOARD_TYPE_METALIO_E_INK_4_GLOBAL
 
 endmenu

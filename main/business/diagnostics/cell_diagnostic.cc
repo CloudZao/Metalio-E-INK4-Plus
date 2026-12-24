@@ -1,4 +1,3 @@
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -16,16 +15,14 @@
 #include "cell_diagnostic.h"
 
 static constexpr const char* kTag = "CellDiagnostic";
-static constexpr int kSettingsTestSimExternal = 0, kSettingsTestSimInternal = 1;
 static constexpr unsigned kStackBytes = 8192;
 static thread_local CellDiagnosticResult* s_active = nullptr;
-static thread_local bool s_restoring_sim = false;
 static uint32_t s_last_cfun_ms = 0;
 static std::mutex s_mutex;
 static bool s_running = false;
 
 static bool CellSessionLive() {
-    return s_restoring_sim || (s_active && !s_active->cancelled.load());
+    return s_active && !s_active->cancelled.load();
 }
 
 // 手册：AT+ECPING="url",number,size,delay(ms)
@@ -35,14 +32,12 @@ static constexpr int kPingDelayMs = 15000;
 static constexpr uint32_t kEcpingTimeoutMs = static_cast<uint32_t>(kPingCount) * kPingDelayMs + 20000;
 static constexpr uint32_t kSwitchRegWaitMs = 30000;
 static constexpr uint32_t kAtShortMs = 3000;
-static constexpr uint32_t kAtMediumMs = 8000;
 static constexpr uint32_t kAtLongMs = 12000;
 static constexpr uint32_t kAtProbeMs = 800;
 static constexpr uint32_t kPostCfunSettleMs = 40000;
 static constexpr uint32_t kModemResetSettleMs = 1500;
 static constexpr int kAtProbeRetries = 5;
 static constexpr int kAtProbeAfterResetRetries = 12;
-static constexpr int kAtDefaultRetries = 3;
 
 static bool HasAtError(const std::string& resp) {
     if (resp.find("+CME ERROR") != std::string::npos || resp.find("+CMS ERROR") != std::string::npos) {
@@ -157,40 +152,6 @@ static bool IsSimAbsent(const std::string& resp) {
            resp.find("+CME ERROR: 14") != std::string::npos;
 }
 
-static int ParseSimSlotFromEcsimcfg(const std::string& resp) {
-    constexpr const char* kKey = "\"SimSlot\"";
-    size_t pos = 0;
-    while ((pos = resp.find(kKey, pos)) != std::string::npos) {
-        const size_t comma = resp.find(',', pos);
-        if (comma == std::string::npos) {
-            return -1;
-        }
-        size_t i = comma + 1;
-        while (i < resp.size() && (resp[i] == ' ' || resp[i] == '\t')) {
-            ++i;
-        }
-        if (i >= resp.size() || !std::isdigit(static_cast<unsigned char>(resp[i]))) {
-            pos = comma + 1;
-            continue;
-        }
-        int slot = 0;
-        while (i < resp.size() && std::isdigit(static_cast<unsigned char>(resp[i]))) {
-            slot = slot * 10 + (resp[i] - '0');
-            ++i;
-        }
-        return slot;
-    }
-    return -1;
-}
-
-static int QueryCurrentSimSlot(Nt26Board* nt26) {
-    std::string resp;
-    if (!RunAtOkRetry(nt26, "AT+ECSIMCFG?", resp, kAtShortMs, kAtDefaultRetries)) {
-        return -1;
-    }
-    return ParseSimSlotFromEcsimcfg(resp);
-}
-
 static int ParseCeregStat(const std::string& resp) {
     const size_t pos = resp.find("+CEREG:");
     if (pos == std::string::npos) {
@@ -278,47 +239,6 @@ static bool WaitSimRegisteredForPing(Nt26Board* nt26, char* detail, size_t detai
     return false;
 }
 
-static bool ApplySimSlot(Nt26Board* nt26, int target_slot, char* detail, size_t detail_len) {
-    std::string resp;
-    if (!RunAtOkRetry(nt26, "AT+CFUN=0", resp, kAtMediumMs, kAtDefaultRetries)) {
-        std::snprintf(detail, detail_len, "%s", LangString_SETTINGS_TEST_CELL_CFUN0_FAIL);
-        return false;
-    }
-    vTaskDelay(pdMS_TO_TICKS(500));
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "AT+ECSIMCFG=SimSlot,%d", target_slot);
-    if (!RunAtOkRetry(nt26, buf, resp, kAtShortMs, kAtDefaultRetries)) {
-        RunAtOkRetry(nt26, "AT+CFUN=1", resp, kAtLongMs, 2);
-        std::snprintf(detail, detail_len, "%s", LangString_SETTINGS_TEST_CELL_SIM_SWITCH_FAIL);
-        return false;
-    }
-    vTaskDelay(pdMS_TO_TICKS(500));
-    if (!RunAtOkRetry(nt26, "AT+CFUN=1", resp, kAtLongMs, kAtDefaultRetries)) {
-        std::snprintf(detail, detail_len, "%s", LangString_SETTINGS_TEST_CELL_CFUN1_FAIL);
-        return false;
-    }
-    vTaskDelay(pdMS_TO_TICKS(2000));
-    if (QueryCurrentSimSlot(nt26) != target_slot) {
-        std::snprintf(detail, detail_len, "%s", LangString_SETTINGS_TEST_CELL_SLOT_FAIL);
-        return false;
-    }
-    MarkModemRadioReset();
-    return true;
-}
-
-static void RestoreSimSlotQuiet(Nt26Board* nt26, int target_slot) {
-    char detail[64];
-    s_restoring_sim = true;
-    try {
-        if (!ApplySimSlot(nt26, target_slot, detail, sizeof(detail))) {
-            ESP_LOGE(kTag, "operation=cell_test stage=restore_slot result=failed");
-        }
-    } catch (const std::bad_alloc&) {
-        ESP_LOGE(kTag, "operation=cell_test stage=restore_slot result=no_memory");
-    }
-    s_restoring_sim = false;
-}
-
 static bool ParseEcpingSummary(const std::string& resp, int* tx, int* rx) {
     size_t pos = 0;
     while ((pos = resp.find("+ECPING:", pos)) != std::string::npos) {
@@ -404,9 +324,11 @@ struct CellDiagnosticRestore {
         if (!changed) {
             return;
         }
-        if (original_slot >= 0) {
-            RestoreSimSlotQuiet(&board, original_slot);
+        if (board.ApplySimSlot(original_slot, Nt26Board::SimSlotMode::Temporary) == nullptr) {
+            MarkModemRadioReset();
+            return;
         }
+        ESP_LOGE(kTag, "operation=cell_test stage=restore_slot result=failed");
         // 包含取消、切换中断和内存异常出口，不能将调制解调器留在CFUN=0。
         try {
             std::string response;
@@ -431,17 +353,22 @@ static void RunCellTest(CellDiagnosticResult& result) {
         return;
     }
     CellDiagnosticRestore restore{*nt26};
-    restore.original_slot = QueryCurrentSimSlot(nt26);
-    if (restore.original_slot != 0 && restore.original_slot != 1) {
-        restore.original_slot = -1;
+    restore.original_slot = nt26->QuerySimSlot(&result.cancelled);
+    if (restore.original_slot < 0) {
+        const char* error = CellSessionLive() ? LangString_SIM_QUERY_FAILED : LangString_SETTINGS_TEST_CELL_CANCELLED;
+        std::snprintf(result.detail, sizeof(result.detail), "%s", error);
+        return;
     }
     if (restore.original_slot != result.slot) {
         restore.changed = true;
-        if (!ApplySimSlot(nt26, result.slot, result.detail, sizeof(result.detail))) {
+        const char* error = nt26->ApplySimSlot(result.slot, Nt26Board::SimSlotMode::Temporary, &result.cancelled);
+        if (error) {
+            std::snprintf(result.detail, sizeof(result.detail), "%s", error);
             return;
         }
+        MarkModemRadioReset();
     }
-    if (NeedsRegistrationWait(result.slot, restore.original_slot) || restore.changed) {
+    if (NeedsRegistrationWait(result.slot, restore.original_slot)) {
         char detail[64];
         if (!WaitSimRegisteredForPing(nt26, detail, sizeof(detail), kSwitchRegWaitMs)) {
             if (!CellSessionLive() || std::strcmp(detail, LangString_SETTINGS_TEST_CELL_NO_SIM) == 0) {

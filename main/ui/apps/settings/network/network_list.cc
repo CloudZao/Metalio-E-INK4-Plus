@@ -449,15 +449,17 @@ void Network_OnNearbyItemDelete(lv_event_t* e) {
     delete static_cast<NearbyClickCtx*>(lv_event_get_user_data(e));
 }
 
+static void ConfirmForgetNetwork(lv_event_t* event, const std::string& ssid) {
+    ScreenConfirmDelete(lv_obj_get_screen(lv_event_get_target_obj(event)), [ssid] {
+        Network_ScheduleSavedChange(WifiSetupOperation::Remove, ssid);
+    }, LangString_NETWORK_FORGET_CONFIRM);
+}
+
 void Network_OnSavedRemove(lv_event_t* e) {
     auto* ctx = static_cast<SavedActionCtx*>(lv_event_get_user_data(e));
-    if (ctx == nullptr) {
-        return;
+    if (ctx) {
+        ConfirmForgetNetwork(e, ctx->ssid);
     }
-    const std::string ssid = ctx->ssid;
-    ScreenConfirmDelete(lv_obj_get_screen(lv_event_get_target_obj(e)), [ssid] {
-        Network_ScheduleSavedChange(WifiSetupOperation::Remove, ssid);
-    });
 }
 
 int Network_SavedPageCount() {
@@ -539,9 +541,8 @@ static void ShowSettingsNetwork(std::string ssid, wifi_auth_mode_t authmode) {
         }
     }, 0);
     if (known) {
-        ScreenCreateSelectableOption(actions, LangString_SETTINGS_WIFI_FORGET_NETWORK, [](lv_event_t*) {
-            Network_ScheduleSavedChange(WifiSetupOperation::Remove, Network_State().pending_ssid);
-            Network_SettingsBack();
+        ScreenCreateSelectableOption(actions, LangString_SETTINGS_WIFI_FORGET_NETWORK, [](lv_event_t* event) {
+            ConfirmForgetNetwork(event, Network_State().pending_ssid);
         }, 0);
     }
 }
@@ -575,6 +576,8 @@ static void RebuildSettingsNetworks() {
     lv_obj_clean(state.ui.list);
     const auto saved = SsidManager::GetInstance().GetSsidList();
     lv_obj_set_style_pad_row(state.ui.list, kSettingsSectionGap, 0);
+    auto& wifi = WifiStation::GetInstance();
+    const auto connected = wifi.IsConnected() ? wifi.GetSsid() : std::string{};
     auto* saved_section = SettingsCreateSection(state.ui.list, LangString_SETTINGS_WIFI_SAVED_NETWORKS);
     auto* saved_group = SettingsCreateListGroup(saved_section);
     for (const auto& item : saved) {
@@ -586,7 +589,8 @@ static void RebuildSettingsNetworks() {
             std::snprintf(signal, sizeof(signal), "%d dBm", ap->rssi);
         }
         AddSettingsNetwork(saved_group, item.ssid, ap != state.scan_results.end() ? ap->authmode :
-                           item.password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK, signal);
+                           item.password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK,
+                           item.ssid == connected ? LangString_QUICK_CONNECTED : signal);
     }
     if (saved.empty()) {
         SettingsNetworkMessage(saved_group, LangString_NETWORK_SAVED_EMPTY);
@@ -677,8 +681,10 @@ void Network_OnNearbyItemClicked(lv_event_t* e) {
     }
 }
 
-void Network_OnClearSaved(lv_event_t* /*e*/) {
-    Network_ScheduleSavedChange(WifiSetupOperation::Clear);
+void Network_OnClearSaved(lv_event_t* event) {
+    ScreenConfirmDelete(lv_obj_get_screen(lv_event_get_target_obj(event)), [] {
+        Network_ScheduleSavedChange(WifiSetupOperation::Clear);
+    }, LangString_NETWORK_CLEAR_ALL_CONFIRM);
 }
 
 void Network_PostRebuildList() {

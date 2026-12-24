@@ -10,6 +10,8 @@
 #include "home_icon_source.h"
 
 static const char* TAG = "FixedIcon";
+static constexpr uint16_t kPackedA1 = LV_IMAGE_FLAGS_USER8 | LV_IMAGE_FLAGS_USER7;
+static constexpr uint16_t kPackedA8 = kPackedA1 | LV_IMAGE_FLAGS_USER6;
 
 struct HomeIconDecoderSession {
     uint8_t* pixels; // 临时 A8 绘制缓冲，A1 数据在其中原地展开
@@ -21,14 +23,14 @@ static lv_result_t Info(lv_image_decoder_t*, lv_image_decoder_dsc_t* dsc, lv_ima
         return LV_RESULT_INVALID;
     }
     const auto* source = static_cast<const lv_image_dsc_t*>(dsc->src);
-    if (source->header.cf != LV_COLOR_FORMAT_RAW ||
-        source->header.flags != (LV_IMAGE_FLAGS_USER8 | LV_IMAGE_FLAGS_USER7) || !source->header.w ||
-        !source->header.h || !source->data || !source->data_size ||
-        source->header.stride != (source->header.w + 7) / 8) {
+    const auto& h = source->header;
+    if (h.cf != LV_COLOR_FORMAT_RAW || (h.flags != kPackedA1 && h.flags != kPackedA8) ||
+        !h.w || !h.h || !source->data || !source->data_size ||
+        h.stride != (h.flags == kPackedA8 ? h.w : (h.w + 7) / 8)) {
         return LV_RESULT_INVALID;
     }
     *header = source->header;
-    // LVGL 软件绘制使用 A8，Flash 中仅保存逐行高位在前的 A1 压缩数据。
+    // 两种压缩蒙版均直接解码到同一块临时绘制缓冲。
     header->cf = LV_COLOR_FORMAT_A8;
     header->stride = source->header.w;
     header->flags = 0;
@@ -61,10 +63,12 @@ static lv_result_t Open(lv_image_decoder_t*, lv_image_decoder_dsc_t* dsc) {
         return LV_RESULT_INVALID;
     }
     // 倒序展开，避免覆盖尚未读取的位；每行末尾的填充位不参与绘制。
-    for (int y = source->header.h - 1; y >= 0; --y) {
-        for (int x = source->header.w - 1; x >= 0; --x) {
-            const uint8_t bit = (session->pixels[size_t(y) * source->header.stride + x / 8] >> (7 - x % 8)) & 1;
-            session->pixels[size_t(y) * dsc->header.stride + x] = bit ? 255 : 0;
+    if (source->header.flags == kPackedA1) {
+        for (int y = source->header.h - 1; y >= 0; --y) {
+            for (int x = source->header.w - 1; x >= 0; --x) {
+                const uint8_t bit = (session->pixels[size_t(y) * source->header.stride + x / 8] >> (7 - x % 8)) & 1;
+                session->pixels[size_t(y) * dsc->header.stride + x] = bit ? 255 : 0;
+            }
         }
     }
     session->image.header = dsc->header;

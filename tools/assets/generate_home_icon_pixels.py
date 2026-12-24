@@ -19,16 +19,20 @@ def pack_a1(pixels, width, height):
     return bytes(packed)
 
 
-def emit_a1(lines, symbol, pixels, width, height, static=True):
-    packed = zlib.compress(pack_a1(pixels, width, height), 9)
+def emit_mask(lines, symbol, pixels, width, height, static=True, alpha8=False):
+    stride = width if alpha8 else (width + 7) // 8
+    flags = 'LV_IMAGE_FLAGS_USER8 | LV_IMAGE_FLAGS_USER7'
+    if alpha8:
+        flags += ' | LV_IMAGE_FLAGS_USER6'
+    packed = zlib.compress(pixels if alpha8 else pack_a1(pixels, width, height), 9)
     lines.append(f'alignas(4) static const uint8_t {symbol}Pixels[] = {{')
     lines.extend(','.join(map(str, packed[i:i + 32])) + ',' for i in range(0, len(packed), 32))
     lines.append('};')
     linkage = 'static ' if static else ''
     lines.append(f'{linkage}const lv_image_dsc_t {symbol} = {{ .header = {{'
                  '.magic=LV_IMAGE_HEADER_MAGIC, .cf=LV_COLOR_FORMAT_RAW, '
-                 '.flags=LV_IMAGE_FLAGS_USER8 | LV_IMAGE_FLAGS_USER7, '
-                 f'.w={width}, .h={height}, .stride={(width + 7) // 8}, .reserved_2=0}}, '
+                 f'.flags={flags}, '
+                 f'.w={width}, .h={height}, .stride={stride}, .reserved_2=0}}, '
                  f'.data_size=sizeof({symbol}Pixels), .data={symbol}Pixels, '
                  '.reserved=nullptr, .reserved_2=nullptr };')
 
@@ -37,6 +41,8 @@ def generate(asset_dir, output, override_dir=None, pixel_dir=None):
     lines = ['// 由 tools/assets/generate_home_icon_pixels.py 生成；A1 蒙版保留原尺寸及透明留白。',
              '#include <cstring>', '#include "home_icon_source.h"']
     paths = {path.name: path for path in Path(asset_dir).glob('ic_app_home_*.png')}
+    for name in ('ic_app_test_pass.png', 'ic_app_test_fail.png'):
+        paths[name] = Path(asset_dir) / name
     calendar = Path(asset_dir) / 'ic_s_standby_calendar.png'
     if calendar.is_file():
         paths[calendar.name] = calendar
@@ -53,7 +59,7 @@ def generate(asset_dir, output, override_dir=None, pixel_dir=None):
                    for i in range(0, len(rgba), 4)):
                 # 非黑色资源沿用资源分区解码，不将其误处理为透明蒙版。
                 continue
-            emit_a1(lines, path.stem, rgba[3::4], image.width, image.height)
+            emit_mask(lines, path.stem, rgba[3::4], image.width, image.height)
         entries.append(path.stem)
     lines.extend(['const void* HomeIconSource(const char* path) {',
                   '    if (!path) return nullptr;'])

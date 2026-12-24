@@ -7,7 +7,7 @@
 #include "epub_document.h"
 #include "html_content.h"
 #include "infra/image/image_decode.h"
-#include "file_size.h"
+#include "infra/storage/file_size.h"
 #include "page_text_raster.h"
 #include "reader_types.h"
 #include "zip_reader.h"

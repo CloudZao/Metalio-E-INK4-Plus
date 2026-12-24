@@ -13,6 +13,7 @@
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/widgets/screen_scrollbar.h"
+#include "ui/common/widgets/screen_keyboard.h"
 
 static constexpr const char* TAG = "ScreenNavigation";
 static constexpr const char* kHomeScreen = "home";
@@ -30,20 +31,28 @@ void ScreenOpenNetworkSettings() {
     }
 }
 
+struct ScreenBackEntry {
+    ScreenFactory factory; // 恢复离开时所在的页面
+    ScreenFactory tab; // 页面所属的底栏入口，同一入口的子页共用此标识
+};
+
 static bool ScreenCommon_on_home = true;
-static ScreenFactory ScreenCommon_back_stack[kMaxBack] = {};
+static ScreenFactory s_active_tab = nullptr;
+static ScreenBackEntry ScreenCommon_back_stack[kMaxBack] = {};
 static int ScreenCommon_back_depth = 0;
 
 enum class ScreenCommonNavigationKind {
     None,  // 无待处理导航
     To,    // 打开指定页面
-    Home,  // 返回首页
+    Replace, // 替换当前页面
+    Tab,   // 切换底栏入口，保留来源页面
+    Home,  // 返回首页并清空历史
     Back,  // 返回上一页面
 };
 
 struct ScreenCommonPendingNavigation {
     ScreenCommonNavigationKind kind = ScreenCommonNavigationKind::None;  // 尚未执行的最新导航意图
-    ScreenFactory factory = nullptr;                                     // To 目标的建屏工厂
+    ScreenFactory factory = nullptr;                                     // 目标页工厂，返回首页时可为空
     ScreenFactory return_to = nullptr;                                   // 指定返回入口，空时使用来源页面工厂
     lv_obj_t* origin = nullptr;                                          // 发起导航的活动屏幕
     bool standby = false;                                                // 待机 Overlay 不改变活动屏幕，需单独校验
@@ -70,17 +79,46 @@ static void GoHomeNow() {
     }
     ScreenCommon_ClearBackStack();
     ScreenCommon_on_home = true;
-    if (s_navigation.create_home != nullptr) {
+    if (s_navigation.create_home) {
         ScreenLoadReplace(s_navigation.create_home());
     }
 }
 
+static ScreenFactory PopBackFactory() {
+    if (ScreenCommon_back_depth <= 0) {
+        return nullptr;
+    }
+    const auto& entry = ScreenCommon_back_stack[--ScreenCommon_back_depth];
+    s_active_tab = entry.tab;
+    return entry.factory;
+}
+
+static void RemoveTabHistory(ScreenFactory tab) {
+    // 只在切换实际生效时去重，避免取消或连续点击底栏破坏返回路径。
+    int kept = 0;
+    for (int i = 0; i < ScreenCommon_back_depth; ++i) {
+        const auto& entry = ScreenCommon_back_stack[i];
+        if (entry.tab != tab) {
+            ScreenCommon_back_stack[kept++] = entry;
+        }
+    }
+    ScreenCommon_back_depth = kept;
+}
+
 static void ExecuteNavigation(const ScreenCommonPendingNavigation& target) {
     PowerCpuWorkHold cpu_work;
+    if (target.kind == ScreenCommonNavigationKind::Replace) {
+        ScreenLoadReplace(target.factory());
+        return;
+    }
     if (s_navigation.prepare != nullptr) {
         s_navigation.prepare();
     }
-    if (target.kind == ScreenCommonNavigationKind::To) {
+    const bool switching_tab = target.kind == ScreenCommonNavigationKind::Tab;
+    if (target.kind == ScreenCommonNavigationKind::To || switching_tab) {
+        if (switching_tab) {
+            RemoveTabHistory(target.factory);
+        }
         const char* cur = VkKey_ActiveScreen();
         if (cur != nullptr && std::strcmp(cur, kHomeScreen) != 0 && std::strcmp(cur, "none") != 0) {
             if (ScreenFactory factory = target.return_to ? target.return_to : VkKey_GetScreenFactory(cur)) {
@@ -91,7 +129,7 @@ static void ExecuteNavigation(const ScreenCommonPendingNavigation& target) {
         ScreenCommon_on_home = false;
         ScreenLoadReplace(target.factory());
     } else if (target.kind == ScreenCommonNavigationKind::Back) {
-        ScreenFactory prev = ScreenCommon_PopBackFactory();
+        ScreenFactory prev = PopBackFactory();
         if (prev != nullptr) {
             ESP_LOGI(TAG, "navigate back -> recreate (stack left=%d)", ScreenCommon_back_depth);
             ScreenCommon_on_home = false;
@@ -101,7 +139,7 @@ static void ExecuteNavigation(const ScreenCommonPendingNavigation& target) {
             GoHomeNow();
         }
     } else if (target.kind == ScreenCommonNavigationKind::Home) {
-        ESP_LOGI(TAG, "-> home (clear back stack depth was %d)", ScreenCommon_back_depth);
+        ESP_LOGI(TAG, "operation=go_home depth=%d", ScreenCommon_back_depth);
         GoHomeNow();
     }
 }
@@ -159,9 +197,7 @@ void ScreenCommon_CancelPendingNavigation() {
 
 void ScreenCommon_ClearBackStack() {
     ScreenCommon_back_depth = 0;
-    for (int i = 0; i < kMaxBack; ++i) {
-        ScreenCommon_back_stack[i] = nullptr;
-    }
+    s_active_tab = nullptr;
 }
 
 void ScreenCommon_PushBackFactory(ScreenFactory factory) {
@@ -169,24 +205,18 @@ void ScreenCommon_PushBackFactory(ScreenFactory factory) {
         return;
     }
     if (ScreenCommon_back_depth < kMaxBack) {
-        ScreenCommon_back_stack[ScreenCommon_back_depth++] = factory;
+        ScreenCommon_back_stack[ScreenCommon_back_depth++] = {factory, s_active_tab};
     } else {
         for (int i = 1; i < kMaxBack; ++i) {
             ScreenCommon_back_stack[i - 1] = ScreenCommon_back_stack[i];
         }
-        ScreenCommon_back_stack[kMaxBack - 1] = factory;
+        ScreenCommon_back_stack[kMaxBack - 1] = {factory, s_active_tab};
         ESP_LOGW(TAG, "back stack full, drop oldest");
     }
 }
 
-ScreenFactory ScreenCommon_PopBackFactory() {
-    if (ScreenCommon_back_depth <= 0) {
-        return nullptr;
-    }
-    --ScreenCommon_back_depth;
-    ScreenFactory f = ScreenCommon_back_stack[ScreenCommon_back_depth];
-    ScreenCommon_back_stack[ScreenCommon_back_depth] = nullptr;
-    return f;
+void ScreenSetActiveTab(ScreenFactory tab) {
+    s_active_tab = tab;
 }
 
 void ScreenCommon_GoHomeAsync(void* /*user_data*/) {
@@ -203,10 +233,11 @@ void ScreenCommon_GoHomeAsync(void* /*user_data*/) {
     ScreenGoHome();
 }
 
-void ScreenCommon_NavigateBackAsync(void* /*user_data*/) {
-    RequestNavigation(ScreenCommonNavigationKind::Back);
+void ScreenNavigateReplace(ScreenFactory create) {
+    if (create) {
+        RequestNavigation(ScreenCommonNavigationKind::Replace, create);
+    }
 }
-
 
 void ScreenNavigateTo(lv_obj_t* (*create)(), lv_obj_t* (*return_to)()) {
     if (create != nullptr) {
@@ -214,7 +245,16 @@ void ScreenNavigateTo(lv_obj_t* (*create)(), lv_obj_t* (*return_to)()) {
     }
 }
 
+void ScreenNavigateTab(ScreenFactory create) {
+    if (create) {
+        RequestNavigation(ScreenCommonNavigationKind::Tab, create, true);
+    }
+}
+
 void ScreenNavigateBack() {
+    if (ScreenKeyboardDismiss()) {
+        return;
+    }
     if (ScreenFrontlightIsVisible()) {
         ScreenFrontlightHide();
         return;
@@ -248,13 +288,22 @@ bool ScreenIsHome() {
 }
 
 void ScreenLoadReplace(lv_obj_t* new_scr) {
+    if (!new_scr) {
+        EpdSetNavigationPending(false);
+        ESP_LOGE(TAG, "operation=load_page result=no_screen");
+        return;
+    }
+    lv_obj_t* old_scr = lv_screen_active();
+    if (old_scr == new_scr) {
+        EpdSetNavigationPending(false);
+        return;
+    }
     PowerCpuWorkHold cpu_work;
     ScreenFrontlightHide();
-    lv_obj_t* old_scr = lv_screen_active();
     EpdCancelPageTurn();
     EpdRequestScreenChange();
     lv_screen_load(new_scr);
-    if (old_scr != nullptr && old_scr != new_scr) {
+    if (old_scr != nullptr) {
         lv_obj_delete_delayed(old_scr, 1);
     }
     // 清掉跨页残留的 press/gesture，避免新页首击被当成旧拖拽吞掉
@@ -271,7 +320,7 @@ void ScreenPollPendingWork() {
         s_navigation.poll_navigation();
     }
     ScreenLvAsyncDrain();
-    UiPageLifecycle::Poll();
+    UiPageLifecycle::Poll(pending_navigation.kind != ScreenCommonNavigationKind::None);
     HapticRefreshZones();
     ScreenScrollbarPoll();
 }

@@ -11,7 +11,7 @@
 #include <esp_log.h>
 #include "phone_call.h"
 #include "phone_contacts.h"
-#include "phone_storage.h"
+#include "infra/storage/json_file.h"
 #include "sysmgmt/tasks/task_executor.h"
 
 static constexpr const char* kTag = "PhoneContacts";
@@ -28,8 +28,8 @@ static bool s_loaded = false;
 static bool s_dirty = false;
 
 static bool LoadFile(std::vector<PhoneContact>& out) {
-    PhoneStorageJson root(nullptr, cJSON_Delete);
-    if (!PhoneStorageRead(kTag, SD_PATH_PHONE_CONTACTS, kMaxFileBytes, root)) {
+    JsonFileRoot root(nullptr, cJSON_Delete);
+    if (!ReadJsonFile(kTag, SD_PATH_PHONE_CONTACTS, kMaxFileBytes, root)) {
         return false;
     }
     if (!root) {
@@ -58,7 +58,7 @@ static bool LoadFile(std::vector<PhoneContact>& out) {
 }
 
 static bool SaveFile(const std::vector<PhoneContact>& list) {
-    PhoneStorageJson root(cJSON_CreateObject(), cJSON_Delete);
+    JsonFileRoot root(cJSON_CreateObject(), cJSON_Delete);
     cJSON* items = root ? cJSON_AddArrayToObject(root.get(), "contacts") : nullptr;
     if (!items) {
         ESP_LOGE(kTag, "operation=save stage=json result=no_memory");
@@ -75,7 +75,7 @@ static bool SaveFile(const std::vector<PhoneContact>& list) {
             return false;
         }
     }
-    return PhoneStorageWrite(kTag, SD_PATH_TELEPHONY, SD_PATH_PHONE_CONTACTS, root.get());
+    return WriteJsonFile(kTag, SD_PATH_TELEPHONY, SD_PATH_PHONE_CONTACTS, root.get());
 }
 
 // 调用方持有 s_mutex

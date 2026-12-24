@@ -36,9 +36,6 @@ const lv_font_t* fontpack_lv_font_sd(uint16_t size, uint16_t bpp);
  */
 const lv_font_t* fontpack_lv_font_ui(void);
 
-/** @brief 查询 fontpack 字体的源位图 bpp（不代表字重），其他字体返回 0。 */
-uint16_t fontpack_lv_font_bpp(const lv_font_t* font);
-
 /** @brief 尚未映射主字库时尝试初始化 Flash 后端，重复调用复用已有结果。 */
 bool fontpack_lv_ensure_ready(void);
 

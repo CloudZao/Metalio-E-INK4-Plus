@@ -210,9 +210,15 @@ if ((api->capabilities & required) != required || !api->host_context ||
 - `clear_children`：删除指定容器的全部子控件，不删除容器本身；不得在绘制事件内调用。
 - `input`：单行输入框，`max_chars` 为 1—256 个字符；确认回调可为空。字符上限不等于 UTF-8 字节容量，保存文本时留足缓冲区。
 - `get_text`：接受文本、按钮、输入框；成功返回 UTF-8 字节数，不包括终止符。空 buffer 查询大小；实际容量需加一，容量不足返回 `XZ_APP_ERR_LIMIT`，有空间时把输出置为空字符串。
-- `keyboard`：显式绑定输入框，当前输入框不会自动弹出键盘。每应用最多一个，使用系统英文/符号布局，不提供中文输入法。宿主负责按键初始化，应用不调用内部 LVGL 或键盘函数。键盘放在父容器底部，应用需要为它安排可见空间，避免遮住输入框。
+- `keyboard`：等同于 `keyboard_ex(..., XZ_APP_KEYBOARD_PLAIN)`，显式绑定纯英数符号键盘，不查询词库、不显示候选栏或词库下载提示。输入框不会自动弹出键盘。
+- `keyboard_ex`：应用选择 `XZ_APP_KEYBOARD_PLAIN`（纯键盘）或 `XZ_APP_KEYBOARD_IME`（中文拼音及英文候选输入法）；其他模式返回空指针。两接口共用每应用一个键盘槽，切换前调用 `keyboard_close`。调用新增接口前检查 `api->struct_size >= offsetof(xz_app_api_t, keyboard_ex) + sizeof(api->keyboard_ex)` 且函数指针非空（`offsetof` 需包含 `<stddef.h>`）；旧宿主只能回退到纯键盘 `keyboard`。
+  输入法支持“中 / abc / ABC”切换和候选词；中文及英文候选依赖系统 SD 词库，见[输入法说明](../../docs/book-search_zn.md)。词库缺失或损坏时显示提示和下载按钮，不自动下载。确认先提交当前中文候选，再调用输入框确认回调；应用用 `get_text` 读取 UTF-8 搜索词。宿主负责按键初始化。两种模式均贴父容器底部，候选栏和词库提示会增加高度，应用需预留空间，避免遮住输入框。
+- `input_bar(parent, input, height)`：将同一父容器下已有的 `input` 组合为底部输入栏；初始高度为 `height` 像素，正文自动换行、向上增高至四行，超出后随光标滚动。右侧箭头保持初始高度，触发创建 `input` 时注册的确认回调。返回输入栏句柄，原输入框句柄仍用于 `get_text`。
+- `keyboard_with_bar(host, parent, bar, content, mode)`：为输入栏打开纯键盘或输入法，与现有键盘接口共用单个键盘槽。`content` 必须是输入栏的直接父容器，`parent` 为键盘宿主容器，不能是 `content` 本身或其内部容器。公共层收缩 `content`，让输入栏位于键盘上方；收起后恢复原高度和底部位置，保留文字。输入栏不能放在键盘卡片内部。打开键盘仍由应用显式调用，关闭复用 `keyboard_close`。调用前分别检查 `struct_size >= offsetof(xz_app_api_t, input_bar) + sizeof(api->input_bar)`、`struct_size >= offsetof(xz_app_api_t, keyboard_with_bar) + sizeof(api->keyboard_with_bar)` 及对应非空指针；旧宿主保留普通输入框并回退已有键盘接口。
 - `keyboard_close`：取消待处理确认并删除键盘；之后可给其他输入框创建键盘。确认回调可读取文字并关闭键盘。输入框先删除不会留下可写入的悬空目标。
 - `progress`、`set_progress`：创建 0—100 进度条，超过 100 的值钳制到 100，不播放动画。它不自动显示百分比文本。
+
+键盘默认管理焦点、静态光标和占位提示，聚焦不加粗边框。点击输入框外或按返回优先收起键盘并保留文字，收起后再次返回才交给应用的返回回调；应用无需重复实现这些输入状态。
 
 ### 退出：`XZ_APP_CAP_EXIT`
 
@@ -250,13 +256,15 @@ if ((api->capabilities & required) != required || !api->host_context ||
 
 托管前台播放，与录音互斥。`audio_get_caps` 查询实际支持的格式、来源与输出参数；当前支持 Ogg 封装单声道 Opus（`XZ_APP_AUDIO_OGG_OPUS`）、16kHz 单声道 16 位 PCM WAV（`XZ_APP_AUDIO_WAV_PCM`）及 MP3（`XZ_APP_AUDIO_MP3`），来源为应用资源节（`XZ_APP_AUDIO_ASSET`，用 `offset`/`length` 指定区域）、产品 SD 根目录下的相对路径（`XZ_APP_AUDIO_SD`，路径逐段校验，拒绝 `.`、`..` 与非法文件名）或 HTTP/HTTPS 直链（`XZ_APP_AUDIO_URL`，使用 `path` 传入 URL）。`audio_play` 接纳请求后由宿主后台任务打开文件、解码和输出，返回成功仅表示请求已接纳；新请求替换当前播放。`audio_pause` 暂停或继续，暂停会关闭本地文件并归还音频硬件；`audio_stop` 请求停止，后台自行收尾。`audio_set_volume` 设置系统音量 0—100，与系统音量键共用，立即生效并持久化。`audio_get_status` 查询状态、结果码、进度、循环次数与当前系统音量，按调用方 `struct_size` 复制。
 
+WAV、MP3 与 Ogg/Opus 共用 DMA 对齐的 PCM 输出链路：读取和解码任务写入有界 PSRAM 队列，MP3 容量为 360ms（11520 字节），WAV 和 Ogg/Opus 为 120ms（3840 字节）；独立输出任务按 60ms 数据块写入音频硬件。开始或恢复播放前填满队列，短音频在解码结束后直接排空；暂停保留队列和未满的数据块。循环边界连续拼接，仅在最终结束时将不足一个 DMA 块的尾部补零，等待尾音播出后报告结束。播放进度按已进入队列的有效样本计算，不包含补零。
+
 系统对话、录音测试等音频业务优先于应用播放：被抢占时播放失败或中断，`result` 为 `XZ_APP_ERR_BUSY`。本地音频在待机、离页与推白等待期间自动暂停并归还硬件，恢复前台后继续；URL 音频在离开前台时停止并关闭连接，需要重新播放。播放期间宿主保持功放与运行频率并阻止无操作待机；应用仍应在退出回调或离页前停止不需要的播放。
 
 MP3 支持 MPEG-1/2/2.5 Layer III、8—48kHz、单声道或立体声及 CBR/VBR；宿主混合双声道并通过低通重采样输出 16kHz 单声道。支持跳过 ID3 标签，本地来源识别 Xing/Info 时长和编码延迟信息；不扫描全文件建立时长索引，没有可用时长标签时 `duration_ms` 在播放结束前为零。输入中途切换采样率或声道数不受支持。MP3 使用有界 PSRAM 读取缓冲，不整文件缓存；暂停保留解码及滤波状态，循环重新打开音频区域。不提供拖动定位、标签展示或其他 MPEG 音频层。应用须先检查 `audio_get_caps` 返回的 `formats & XZ_APP_AUDIO_MP3`，旧固件不支持该格式。
 
 `xz_app_audio_config_t.flags` 默认置零，保留系统 Idle 检查。应用可显式设置 `XZ_APP_AUDIO_SKIP_IDLE_CHECK`，允许音频模式和硬件正常、无其他音频占用时在系统尚未进入 Idle 的阶段播放；该标志适用于所有播放来源，不跳过初始化、实际资源占用或硬件就绪检查。录音仍沿用默认 Idle 检查。新字段追加在结构末尾，宿主按 `struct_size` 判断是否存在，旧 ELF 的短结构按 `flags = 0` 处理；保持 ABI 版本不变。旧固件不识别此标志，使用时需更新宿主固件。
 
-URL 来源复用 `audio_play`、`audio_pause`、`audio_stop` 和 `audio_get_status`，三种格式沿用上述编码限制。先检查 `audio_get_caps` 的 `sources & XZ_APP_AUDIO_URL`，再设置 `source = XZ_APP_AUDIO_URL`、`format` 和 `path`；`offset`、`length`、`loop` 必须为零。无需由 ELF 读取网络分块或调用下载接口，宿主分块接收并解码，不保存到 SD 卡。
+URL 来源复用 `audio_play`、`audio_pause`、`audio_stop` 和 `audio_get_status`，三种格式沿用上述编码限制。先检查 `audio_get_caps` 的 `sources & XZ_APP_AUDIO_URL`，再设置 `source = XZ_APP_AUDIO_URL`、`format` 和 `path`；`offset`、`length`、`loop` 必须为零。无需由 ELF 读取网络分块或调用下载接口，宿主分块接收并解码，不保存到 SD 卡。播放前先进行有界预缓冲，开始播放可能需要短暂等待；持续网速不足或超过缓冲能力的网络中断仍会导致停顿。
 
 URL 播放仅支持直接返回 HTTP 200 的 GET 音频地址，HTTPS 使用系统信任根；不跟随重定向，不提供自定义认证头、定位、循环或断线重连。网络采用有界接收缓冲，暂停保留连接、压缩数据与解码状态，缓冲满后停止消费网络数据；服务器仍可能因长时间暂停主动断开。连接及主动读取的超时为 15 秒，整首播放不设总期限。网络失败通过音频状态返回错误码，重新播放会建立新请求。WAV 要求 `fmt ` 位于 `data` 前；Ogg 校验每页 CRC，不预读尾部，收到 EOS 页后更新时长。网络 MP3 按帧顺序解码，总时长在结束时确定，不应用 Xing/Info 编码延迟裁剪。
 
@@ -309,12 +317,16 @@ ICMP 回显受路由、目标主机及防火墙策略影响；无回复不证明
 
 `storage_write` 是每键最多 16KiB 的私有配置存储，不是下载接口。HTTP 已支持分块接收；新文件接口支持大文件分块读写，`download_start` 在宿主网络线程直接落盘，不把整文件放入 RAM，也不要求应用通过定时器搬运网络分块。
 
-文件路径相对 `metalio/e-ink/apps/<installedName>/`，例如 `music/song.mp3`。仅允许本应用目录；拒绝绝对路径、盘符、反斜杠、`.`、`..`、空路径段及宿主 `.xz-` 临时文件、`.cloud-backup` 备份。业务文件必须放在子目录中，安装根目录的 ELF、安装清单及其它根文件不可读取、覆盖、改名或删除。空字符串仅用于查询安装目录的属性或目录内容。根目录列表只显示业务目录；卸载不会递归删除手动添加的业务目录。
+默认路径相对 `metalio/e-ink/apps/<installedName>/`，例如 `music/song.mp3`。应用目录和书库均拒绝绝对路径、盘符、反斜杠、`.`、`..`、空路径段及宿主 `.xz-` 临时文件、`.cloud-backup` 备份。应用业务文件必须放在子目录中，安装根目录的 ELF、安装清单及其它根文件不可读取、覆盖、改名或删除。空字符串仅用于查询安装目录的属性或目录内容。应用根目录列表只显示业务目录；卸载不会递归删除手动添加的业务目录。
+
+宿主提供 `XZ_APP_CAP_BOOKS` 时，`file_start`、`download_start` 和 `file_get_sd_path` 还接受 `books:/` 前缀，指向共享书库。可直接下载到 `books:/示例.epub`，或先用 MKDIR 创建 `books:/小说`，成功后再下载到 `books:/小说/示例.txt`。不带冒号的 `books/示例.txt` 仍位于应用目录。
+
+书库根目录 `books:/` 仅支持 STAT 和 LIST。应用可以读写、覆盖、移动和删除书库内的文件，包括根层电子书。只安装可信应用。前缀后的路径最多 240 个 UTF-8 字节，目录段和文件名遵循 SD 文件名规则，禁止前导空格及 `.cz-` 传输临时名。书库变更会使书架缓存失效，移动时同步关联阅读数据。
 
 检查 `download_start` 字段边界、`XZ_APP_CAP_FILES` 及所用函数指针。`file_start(host, config, &id)` 复制路径及写入内容，在后台执行；每应用同时一个文件任务，完成后可提交下一任务，旧结果随新任务替换或 `file_close` 撤销。`file_get_status` 返回 RUNNING、COMPLETE、ERROR 或 CANCELLED，成功接纳不等于操作完成。结果结构按 `struct_size` 容量复制。后台仍在收尾时新任务返回 BUSY；离页、推白、待机或退出会取消文件任务，已接纳的单次提交可能已经完成，不能把取消当成回滚。
 
 - STAT 返回一项属性；LIST 每页至多 16 项，用 `file_get_entry` 按索引复制，`next_cursor` 非零时继续下一页。目录顺序由文件系统决定；目录变化后应从零重新列举，不承诺分页快照稳定。
-- MKDIR 创建单级目录，父目录须存在；已有同名目录视为成功。RENAME 可在本应用目录内移动，不覆盖目标。REMOVE 只删除文件或空目录，不递归删除。
+- MKDIR 创建单级目录，父目录须存在；已有同名目录视为成功。RENAME 的源和目标须同属应用目录或同属书库，不覆盖目标。REMOVE 只删除文件或空目录，不递归删除。
 - READ/WRITE 的 `length` 每次至多 64KiB，这是分块容量而非文件总量限制。READ 用 `file_get_data` 复制完整本次结果，空缓冲查询大小；不足返回 LIMIT，结果仍保留。到达 EOF 返回零字节。文件总大小受 SD 文件系统及底层偏移类型限制。
 - WRITE 默认在已有文件的 `offset` 位置原位写入；失败或取消可能已写入部分字节。设置 `XZ_APP_FILE_TRUNCATE` 且 `offset=0` 时，先写同目录临时文件、刷盘关闭，再事务替换完整文件，失败保留旧文件。可用此方式创建文件，再按偏移继续分块写入。
 
@@ -410,7 +422,7 @@ XZIC v1 为小端：字节 0—3 为 `XZIC`；偏移 4、6、8、10 的 uint16 �
 
 大词库等内容放在 `assets.bin`，脚本添加为 `.xz.app.assets`，不可标记 SHF_ALLOC 或压缩标志。使用前检查 `asset_context`、`asset_size`、`read_asset` 字段边界及函数指针。`read_asset(asset_context, offset, buffer, length)` 成功返回请求长度，失败返回零；按 `offset <= asset_size`、`length <= asset_size - offset` 校验范围，分小块同步读取，应用自行解析格式。
 
-加载器流式读取安装包，不为整个包分配同等大小的 PSRAM，但执行段、数据段和重定位仍需要运行内存。32 MiB 的包上限不是可用 RAM 保证；不要把大量内容声明为普通加载常量或复制进长期缓冲区。`package_check` 和 `english_reader` 展示了资源构建与按需读取。音频播放的资源来源直接引用 `.xz.app.assets` 中的字节区域，由宿主后台读取，应用不需要把音频复制进加载段或自行读文件。
+加载器流式读取安装包，不为整个包分配同等大小的 PSRAM，但执行段、数据段和重定位仍需要运行内存。包大小不代表可用 RAM；不要把大量内容声明为普通加载常量或复制进长期缓冲区。`package_check` 和 `english_reader` 展示了资源构建与按需读取。音频播放的资源来源直接引用 `.xz.app.assets` 中的字节区域，由宿主后台读取，应用不需要把音频复制进加载段或自行读文件。
 
 ## 7. 编写规范
 
@@ -432,7 +444,7 @@ XZIC v1 为小端：字节 0—3 为 `XZIC`；偏移 4、6、8、10 的 uint16 �
 5. 进入商店刷新，安装后可从商店或首页打开；点击应用行进入详情。多个安装按队列执行，点击进度按钮取消。离开商店会停止未完成下载。
 6. 更新时在详情选择“检查更新”，确认后才安装。下架不删除本机应用；卸载会删除私有数据、恢复备份和临时副本。备份重要数据，不手工修改安装目录清单来替代正常更新。
 
-单包最大 32 MiB。发布元数据需提供中英文版本，具体字段限制以管理端校验为准。商店目录、安装与更新规则见[应用商店](../../docs/app-store.md)。
+单包不设固定大小上限，仍受文件接口寻址范围及 SD 卡可用容量约束。发布元数据需提供中英文版本，具体字段限制以管理端校验为准。商店目录、安装与更新规则见[应用商店](../../docs/app-store.md)。
 
 ### 源码、构建产物与安装测试包
 

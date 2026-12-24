@@ -17,7 +17,7 @@
 #include "boards/common/input/touch/ft6336u/touch_input.h"
 #include "boards/common/input/touch/ft6336u/touch_firmware.h"
 #include "boards/common/monitor/system_monitor.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/power/cx25601n/charger_control.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "boards/common/storage/sdmmc/sdmmc_storage.h"
@@ -72,13 +72,11 @@ public:
         }
         SdmmcStorage_Init();
         LoadPreferences();
-        InitializeNetwork(epd_board_adapter_ioexp_ok());
-        if (!TouchFirmware_UpgradeOnBoot()) {
-            ESP_LOGE(TAG, "touch upgrade failed; continuing with touch probe");
-        }
+        const bool touch_ready = TouchFirmware_PrepareOnBoot();
         const power_i2c_t power_bus = {I2C_NUM_1, shared_i2c_bus_lock, shared_i2c_bus_unlock,
                                        shared_i2c_bus_device_locked};
-        Bq27220Gauge::GetInstance().Begin(&power_bus);
+        BatteryGauge::GetInstance().Begin(&power_bus);
+        InitializeNetwork(epd_board_adapter_ioexp_ok());
         ChargerControl_Init(&power_bus, "charger", "current_ma");
         // 先恢复逻辑设置，首次物理输出等待音频 UART 初始化完成。
         auto& fl = Frontlight::GetInstance();
@@ -88,7 +86,9 @@ public:
 
         RtcService_Init();
         Accelerometer_Init(&power_bus, SubscribeAccelIrq);
-        touch_input_init();  // 先于 Display：INT+feed 就绪后再挂 LVGL 回调
+        if (touch_ready) {
+            touch_input_init();
+        }
         display_ = DisplaySetup_Create(HasCellularHardware());
 
         if (epd_board_adapter_ioexp_ok()) {
@@ -122,8 +122,8 @@ public:
             ESP_LOGI(TAG, "frontlight startup output released after audio UART initialization");
         });
         PanelVcomInit({EpdSetVcomMv, EpdGetVcomMv, UiNotifyPanelVcom, EnableSavedBlackDepth});
-        ESP_LOGI(TAG, "board ready display=%s sd=%s gauge=%s", display_ ? "ok" : "FAIL",
-                 SdmmcStorage_Ok() ? "ok" : "FAIL", Bq27220Gauge::GetInstance().IsReady() ? "ok" : "N/A");
+        ESP_LOGI(TAG, "board ready display=%s sd=%s", display_ ? "ok" : "FAIL",
+                 SdmmcStorage_Ok() ? "ok" : "FAIL");
     }
 
     void OnNetworkTimeSynced() override {
@@ -159,7 +159,7 @@ public:
     }
 
     bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
-        return Bq27220Gauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
+        return BatteryGauge::GetInstance().GetCachedBatteryLevel(level, charging, discharging);
     }
 
     void SetVibration(bool on) override {

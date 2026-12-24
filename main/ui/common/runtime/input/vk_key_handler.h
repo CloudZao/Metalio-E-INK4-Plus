@@ -20,8 +20,6 @@ struct VkKeyScreenDesc {
     BootKeyAction on_boot_press_down = nullptr;    // BOOT 按下
     BootKeyAction on_boot_press_up = nullptr;      // BOOT 抬起
     VkKeyHandler on_key_long_press = nullptr;      // 虚拟键长按
-    VkKeyHandler on_key_press_up = nullptr;        // 虚拟键抬起
-    BootKeyAction on_boot_double_click = nullptr;  // BOOT 双击
     bool (*volume_keys_turn_pages)() = nullptr; // 查询当前页面状态是否将默认音量键用于翻页
     bool (*on_page_key)(const char* key, bool long_press) = nullptr; // 纯翻页入口，边界仍返回已消费
 };
@@ -57,9 +55,6 @@ BootKeyAction VkKey_GetBootPressDown(const char* name);
 /** @brief 查询 BOOT 抬起回调 */
 BootKeyAction VkKey_GetBootPressUp(const char* name);
 
-/** @brief 查询 BOOT 双击回调 */
-BootKeyAction VkKey_GetBootDoubleClick(const char* name);
-
 /** @brief 挂接页面名到虚拟键表（仅生命周期，无自定义回调） */
 void VkKey_AttachScreen(lv_obj_t* scr, const char* name);
 
@@ -75,8 +70,6 @@ void VkKey_Dispatch(const char* key_name);
 /** @brief 在 UI 任务分发虚拟键长按，HOME 默认直达系统首页；true=已消费 */
 bool VkKey_OnLongPress(const char* key_name);
 
-/** @brief 在 UI 任务分发虚拟键抬起；true=已消费 */
-bool VkKey_OnPressUp(const char* key_name);
 enum class VkTouchPhase {
     kDown,  // 按下
     kLong,  // 达到长按阈值

@@ -23,7 +23,7 @@ static std::vector<SdDirectoryPage*> s_pages;
 
 void SdDirectoryPage::Request(std::vector<std::string> roots, Filter filter, int page, int size, bool refresh,
                               void (*enrich)(Entry&), bool names_only, const std::string& name_query, bool recursive,
-                              const std::string& locate_path) {
+                              const std::string& locate_path, EntryPolicy policy) {
     static FirmwareCacheReclaimer reclaimer(ReclaimCaches, nullptr);
     {
         std::lock_guard<std::mutex> lock(s_pages_mutex);
@@ -33,13 +33,14 @@ void SdDirectoryPage::Request(std::vector<std::string> roots, Filter filter, int
     }
     std::lock_guard<std::mutex> lock(mutex_);
     const bool changed = roots != roots_ || filter != filter_ || size != size_ || names_only != names_only_ ||
-                         name_query != name_query_ || recursive != recursive_ || refresh;
+                         name_query != name_query_ || recursive != recursive_ || policy != policy_ || refresh;
     ++generation_;
     roots_ = std::move(roots);
     filter_ = filter;
     name_query_ = name_query;
     locate_path_ = locate_path;
     recursive_ = recursive;
+    policy_ = policy;
     enrich_ = enrich;
     names_only_ = names_only;
     page_ = std::max(0, page);
@@ -54,7 +55,7 @@ void SdDirectoryPage::Request(std::vector<std::string> roots, Filter filter, int
     ready_ = locate_path.empty() && Recall(page_, result_);
 }
 
-bool SdDirectoryPage::Poll(Result& result) {
+bool SdDirectoryPage::Poll(Result& result, bool* awaiting_result) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (pending_ && !busy_.load() && !SdAccessIsQuiescing()) {
         busy_.store(true);
@@ -77,6 +78,9 @@ bool SdDirectoryPage::Poll(Result& result) {
         }
     }
     if (!ready_) {
+        if (awaiting_result) {
+            *awaiting_result = pending_ || (busy_.load() && active_generation_ == generation_.load());
+        }
         return false;
     }
     result = std::move(result_);
@@ -223,21 +227,19 @@ void SdDirectoryPage::Worker(void* arg) {
     vTaskDeleteWithCaps(nullptr);
 }
 
-bool SdDirectoryPage::Matches(const char* path, bool directory) const {
-    if (!cursor_filter_(path, directory)) {
-        return false;
-    }
+bool SdDirectoryPage::MatchesName(const char* path, bool directory) const {
     if (cursor_name_query_.empty()) {
         return true;
     }
-    if (directory) {
+    if (directory && cursor_policy_ != EntryPolicy::FileManager) {
         return false;
     }
     const char* name = std::strrchr(path, '/');
     name = name ? name + 1 : path;
     const auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
-    return std::search(name, name + std::strlen(name), cursor_name_query_.begin(), cursor_name_query_.end(),
-                       [&](unsigned char a, unsigned char b) { return fold(a) == fold(b); }) != name + std::strlen(name);
+    const auto equal = [fold](unsigned char a, unsigned char b) { return fold(a) == fold(b); };
+    const char* end = name + std::strlen(name);
+    return std::search(name, end, cursor_name_query_.begin(), cursor_name_query_.end(), equal) != end;
 }
 
 bool SdDirectoryPage::NextDirectoryEntry(bool counting, Entry& entry, StorageError& error) {
@@ -245,6 +247,7 @@ bool SdDirectoryPage::NextDirectoryEntry(bool counting, Entry& entry, StorageErr
     size_t& root = counting ? count_root_ : root_;
     auto& path = counting ? count_path_ : cursor_path_;
     auto& parents = counting ? count_parents_ : cursor_parents_;
+    const bool file_manager = cursor_policy_ == EntryPolicy::FileManager;
     while (root < cursor_roots_.size()) {
         if (Cancelled()) {
             return false;
@@ -297,17 +300,25 @@ bool SdDirectoryPage::NextDirectoryEntry(bool counting, Entry& entry, StorageErr
         if ((++visited_ & 15u) == 0) {
             vTaskDelay(1);
         }
-        if (ent->d_name[0] == '.' || !SdIsValidFileName(ent->d_name)) {
+        if ((!file_manager && ent->d_name[0] == '.') || !SdIsValidFileName(ent->d_name)) {
             continue;
         }
         const bool directory = ent->d_type == DT_DIR;
         char full_path[SD_FILE_PATH_CAPACITY];
         const int length = std::snprintf(full_path, sizeof(full_path), "%s/%s", path.c_str(), ent->d_name);
         if (length < 0 || size_t(length) >= sizeof(full_path)) {
+            if (file_manager) {
+                continue;
+            }
             error = StorageErrorFromErrno(StorageStage::DirectoryRead, ENAMETOOLONG);
             return false;
         }
-        if (directory && cursor_recursive_) {
+        const bool descend = directory && cursor_recursive_;
+        const bool accepted = (!descend || file_manager) && cursor_filter_(full_path, directory);
+        if (descend) {
+            if (file_manager && !accepted) {
+                continue;
+            }
             const long offset = telldir(cursor);
             if (offset < 0) {
                 error = StorageErrorFromErrno(StorageStage::DirectoryRead, errno ? errno : EIO);
@@ -325,9 +336,8 @@ bool SdDirectoryPage::NextDirectoryEntry(bool counting, Entry& entry, StorageErr
             closedir(cursor);
             cursor = nullptr;
             path = full_path;
-            continue;
         }
-        if (!Matches(full_path, directory)) {
+        if (!accepted || !MatchesName(full_path, directory)) {
             continue;
         }
         entry.metric = 0;
@@ -383,7 +393,6 @@ void SdDirectoryPage::LocatePage(const std::string& path, int size, int& page, S
 
 void SdDirectoryPage::Run(unsigned generation) {
     const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
-    active_generation_ = generation;
     int page, size;
     bool names_only;
     std::string locate_path;
@@ -402,6 +411,7 @@ void SdDirectoryPage::Run(unsigned generation) {
             cursor_filter_ = filter_;
             cursor_name_query_ = name_query_;
             cursor_recursive_ = recursive_;
+            cursor_policy_ = policy_;
             reset_ = false;
         }
     }
@@ -470,6 +480,9 @@ void SdDirectoryPage::Run(unsigned generation) {
     } else if (!cached) {
         result = read_page(page, false);
     }
+    if (cursor_policy_ == EntryPolicy::SinglePage) {
+        Close();
+    }
     if (cancelled()) {
         return;
     }
@@ -482,6 +495,11 @@ void SdDirectoryPage::Run(unsigned generation) {
             return;
         }
         known_pages_.store(std::max(known_pages_.load(), page + (result.more ? 2 : 1)));
+        if (cursor_policy_ != EntryPolicy::Default) {
+            result_ = std::move(result);
+            ready_ = true;
+            return;
+        }
         if (!cached || !locate_path.empty()) {
             if (!cached) {
                 Remember(result, reclaim_generation);

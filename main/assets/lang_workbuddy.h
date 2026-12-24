@@ -42,7 +42,6 @@ extern const char* LangString_WB_SECOND_SUFFIX;
 extern const char* LangString_WB_CONFIRM_PHONE;
 extern const char* LangString_WB_QR_VALIDITY_PREFIX;
 extern const char* LangString_WB_QR_FAILED;
-extern const char* LangString_WB_QR_DISPLAY_FAILED;
 extern const char* LangString_WB_RELINK_WAIT;
 extern const char* LangString_WB_RECOGNIZING;
 extern const char* LangString_WB_SYNCING;

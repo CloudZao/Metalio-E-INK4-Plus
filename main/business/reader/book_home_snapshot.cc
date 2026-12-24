@@ -25,6 +25,7 @@ static constexpr const char* kKeyRec[kBookHomeSnapshotRecentMax] = {"rec0", "rec
 static constexpr const char* kKeyHsSec = "hs_sec";
 static constexpr const char* kKeyHsFin = "hs_fin";
 static constexpr const char* kKeyHsOk = "hs_ok";
+static constexpr const char* kKeyHsDays = "hs_days";
 
 struct BookHomeSnapshotDayRecord {
     uint32_t date = 0, seconds = 0;
@@ -33,19 +34,25 @@ struct BookHomeSnapshotDayRecord {
 static std::mutex s_mu;
 static bool s_hydrated = false;
 static bool s_recent_dirty = false;  // 内存中的最近阅读记录已修改，首次加载不得用旧 NVS 数据覆盖
-static bool s_agg_dirty = false;     // 内存统计已增量更新，首次加载不得用旧 NVS 数据覆盖
 static std::string s_recent_rel[kBookHomeSnapshotRecentMax];
 static BookHomeSnapshotAggregateStats s_agg;
 
 static std::array<BookHomeSnapshotDayRecord, kBookHomeSnapshotDayCount> s_days{};
 static uint32_t s_undated_seconds = 0;
-static std::atomic<bool> s_persist_days_pending{false};
 static std::atomic<bool> s_persist_recent_pending{false};
-static std::atomic<bool> s_persist_agg_pending{false};
+static std::atomic<bool> s_persist_stats_pending{false};
 static std::atomic<bool> s_persist_task_running{false};
 
+static uint32_t AddSeconds(uint32_t current, uint32_t seconds) {
+    return current + std::min(UINT32_MAX - current, seconds);
+}
+
+static bool IsReadingDate(uint32_t date) {
+    return date >= 20250101 && date <= 20991231;
+}
+
 static void AddDayLocked(uint32_t date, uint32_t seconds) {
-    if (date < 20250101 || date > 20991231 || seconds == 0) {
+    if (!IsReadingDate(date) || seconds == 0) {
         return;
     }
     auto slot = std::find_if(s_days.begin(), s_days.end(),
@@ -59,7 +66,7 @@ static void AddDayLocked(uint32_t date, uint32_t seconds) {
         }
         *slot = {date, 0};
     }
-    slot->seconds = UINT32_MAX - slot->seconds < seconds ? UINT32_MAX : slot->seconds + seconds;
+    slot->seconds = AddSeconds(slot->seconds, seconds);
 }
 
 static const char* BooksRoot() {
@@ -134,23 +141,12 @@ static bool PersistRecentNow() {
     return settings.Commit();
 }
 
-static bool PersistAggNow() {
+static bool PersistStatsNow() {
     BookHomeSnapshotAggregateStats snap;
-    {
-        std::lock_guard<std::mutex> lock(s_mu);
-        snap = s_agg;
-    }
-    Settings settings(kNvsNs, true);
-    settings.SetString(kKeyHsSec, std::to_string(snap.total_seconds));
-    settings.SetInt(kKeyHsFin, snap.finished_count);
-    settings.SetInt(kKeyHsOk, snap.valid ? 1 : 0);
-    return settings.Commit();
-}
-
-static bool PersistDaysNow() {
     std::string value = "1;";
     {
         std::lock_guard<std::mutex> lock(s_mu);
+        snap = s_agg;
         value += "0:" + std::to_string(s_undated_seconds) + ";";
         for (const auto& day : s_days) {
             if (!day.date) {
@@ -163,43 +159,36 @@ static bool PersistDaysNow() {
         }
     }
     Settings settings(kNvsNs, true);
-    settings.SetString("hs_days", value);
-    return settings.Commit();
+    return settings.SetString(kKeyHsSec, std::to_string(snap.total_seconds)) &&
+           settings.SetInt(kKeyHsFin, snap.finished_count) && settings.SetInt(kKeyHsOk, snap.valid ? 1 : 0) &&
+           settings.SetString(kKeyHsDays, value) && settings.Commit();
 }
 
 static void PersistSnapshot() {
     unsigned failures = 0;
     for (;;) {
         bool recent = false;
-        bool agg = false;
-        bool days = false;
+        bool stats = false;
+        bool hydration_failed = false;
         bool allocation_failed = false;
         const char* stage = "hydrate";
         try {
             // 合并持久化日期记录后再保存启动期间的增量；不在持 s_mu 时打开 NVS。
-            BookHomeSnapshotHydrateFromNvs();
+            hydration_failed = !BookHomeSnapshotHydrateFromNvs();
             recent = s_persist_recent_pending.exchange(false, std::memory_order_acq_rel);
-            agg = s_persist_agg_pending.exchange(false, std::memory_order_acq_rel);
-            days = s_persist_days_pending.exchange(false, std::memory_order_acq_rel);
-            if (recent) {
+            stats = s_persist_stats_pending.exchange(false, std::memory_order_acq_rel);
+            if (recent && !hydration_failed) {
                 stage = "recent";
                 if (PersistRecentNow()) {
                     recent = false;
                     ESP_LOGD(TAG, "operation=save_recent_books result=committed");
                 }
             }
-            if (agg) {
-                stage = "aggregate";
-                if (PersistAggNow()) {
-                    agg = false;
+            if (stats && !hydration_failed) {
+                stage = "reading_stats";
+                if (PersistStatsNow()) {
+                    stats = false;
                     ESP_LOGD(TAG, "operation=save_reading_stats result=committed");
-                }
-            }
-            if (days) {
-                stage = "daily";
-                if (PersistDaysNow()) {
-                    days = false;
-                    ESP_LOGD(TAG, "operation=save_daily_history result=committed");
                 }
             }
         } catch (const std::bad_alloc&) {
@@ -211,13 +200,10 @@ static void PersistSnapshot() {
         if (recent) {
             s_persist_recent_pending.store(true, std::memory_order_release);
         }
-        if (agg) {
-            s_persist_agg_pending.store(true, std::memory_order_release);
+        if (stats) {
+            s_persist_stats_pending.store(true, std::memory_order_release);
         }
-        if (days) {
-            s_persist_days_pending.store(true, std::memory_order_release);
-        }
-        if (allocation_failed || recent || agg || days) {
+        if (allocation_failed || hydration_failed || recent || stats) {
             if (++failures < 3) {
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
@@ -231,8 +217,7 @@ static void PersistSnapshot() {
         // 交还任务所有权后再次确认 pending，覆盖保存与退出交错的窗口。
         s_persist_task_running.store(false, std::memory_order_release);
         if (s_persist_recent_pending.load(std::memory_order_acquire) ||
-            s_persist_agg_pending.load(std::memory_order_acquire) ||
-            s_persist_days_pending.load(std::memory_order_acquire)) {
+            s_persist_stats_pending.load(std::memory_order_acquire)) {
             bool expected = false;
             if (s_persist_task_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
                 continue;
@@ -242,15 +227,12 @@ static void PersistSnapshot() {
     }
 }
 
-static void SchedulePersist(bool recent, bool agg, bool days = false) {
-    if (days) {
-        s_persist_days_pending.store(true, std::memory_order_release);
-    }
+static void SchedulePersist(bool recent, bool stats) {
     if (recent) {
         s_persist_recent_pending.store(true, std::memory_order_release);
     }
-    if (agg) {
-        s_persist_agg_pending.store(true, std::memory_order_release);
+    if (stats) {
+        s_persist_stats_pending.store(true, std::memory_order_release);
     }
     bool expected = false;
     if (!s_persist_task_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
@@ -262,11 +244,25 @@ static void SchedulePersist(bool recent, bool agg, bool days = false) {
     }
 }
 
-static void HydrateLocked() {
+static bool HydrateLocked() {
     if (s_hydrated) {
-        return;
+        return false;
     }
     Settings settings(kNvsNs, false);
+    const std::string sec = settings.GetString(kKeyHsSec, "0");
+    const std::string days = settings.GetString(kKeyHsDays);
+    const bool stored_valid = settings.GetInt(kKeyHsOk, 0) != 0;
+    const int stored_finished = std::max<int32_t>(0, settings.GetInt(kKeyHsFin, 0));
+    if (settings.ReadFailed()) {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(sec.c_str(), &end, 10);
+    if (end == sec.c_str() || *end != '\0' || value > UINT32_MAX) {
+        ESP_LOGW(TAG, "operation=load_reading_stats result=invalid_total");
+        return false;
+    }
+    const uint32_t stored_total = static_cast<uint32_t>(value);
     if (!s_recent_dirty) {
         for (size_t i = 0; i < kBookHomeSnapshotRecentMax; ++i) {
             s_recent_rel[i].clear();
@@ -277,22 +273,10 @@ static void HydrateLocked() {
         }
         CompactRecentLocked();
     }
-
-    if (!s_agg_dirty) {
-        s_agg = {};
-        if (settings.GetInt(kKeyHsOk, 0) != 0) {
-            const std::string sec = settings.GetString(kKeyHsSec, "0");
-            char* end = nullptr;
-            const unsigned long long v = std::strtoull(sec.c_str(), &end, 10);
-            if (end != sec.c_str() && end != nullptr && *end == '\0' && v <= UINT32_MAX) {
-                s_agg.total_seconds = static_cast<uint32_t>(v);
-            }
-            const int fin = settings.GetInt(kKeyHsFin, 0);
-            s_agg.finished_count = fin < 0 ? 0 : fin;
-            s_agg.valid = true;
-        }
+    if (settings.ReadFailed()) {
+        return false;
     }
-    const std::string days = settings.GetString("hs_days", "");
+    uint32_t stored_day_seconds = 0;
     if (days.compare(0, 2, "1;") == 0) {
         size_t offset = 2;
         for (size_t n = 0; n < s_days.size() + 1 && offset < days.size(); ++n) {
@@ -302,13 +286,25 @@ static void HydrateLocked() {
                 break;
             }
             if (date == 0) {
-                s_undated_seconds = UINT32_MAX - s_undated_seconds < seconds ? UINT32_MAX : s_undated_seconds + seconds;
-            } else {
+                s_undated_seconds = AddSeconds(s_undated_seconds, seconds);
+                stored_day_seconds = AddSeconds(stored_day_seconds, seconds);
+            } else if (IsReadingDate(date)) {
                 // 首次加载前的内存记录是增量，应与持久化记录合并。
                 AddDayLocked(date, seconds);
+                stored_day_seconds = AddSeconds(stored_day_seconds, seconds);
             }
             offset += static_cast<size_t>(used);
         }
+    }
+    // 旧版本分别写入总时长和每日记录，以仍保留的阅读记录补齐总时长下限。
+    const bool repaired = stored_total < stored_day_seconds;
+    s_agg.total_seconds = AddSeconds(s_agg.total_seconds, std::max(stored_total, stored_day_seconds));
+    s_agg.finished_count = static_cast<int>(
+        std::clamp<int64_t>(static_cast<int64_t>(stored_finished) + s_agg.finished_count, 0, INT32_MAX));
+    s_agg.valid = s_agg.valid || stored_valid || stored_total != 0 || stored_finished != 0 || repaired;
+    if (repaired) {
+        ESP_LOGW(TAG, "operation=load_reading_stats result=recovered_total stored=%u retained=%u",
+                 static_cast<unsigned>(stored_total), static_cast<unsigned>(stored_day_seconds));
     }
     s_hydrated = true;
     size_t recent_n = 0;
@@ -319,31 +315,36 @@ static void HydrateLocked() {
     }
     ESP_LOGI(TAG, "hydrated recent_n=%u agg_valid=%d sec=%u fin=%d", static_cast<unsigned>(recent_n),
              s_agg.valid ? 1 : 0, static_cast<unsigned>(s_agg.total_seconds), s_agg.finished_count);
+    return repaired;
 }
 
-void BookHomeSnapshotAddDailyReadingSeconds(uint32_t date, uint32_t seconds) {
-    bool changed = false;
+void BookHomeSnapshotAddReadingSeconds(uint32_t date, uint32_t seconds) {
+    bool changed = seconds != 0;
     {
         std::lock_guard<std::mutex> lock(s_mu);
         if (date == 0) {
-            s_undated_seconds = UINT32_MAX - s_undated_seconds < seconds ? UINT32_MAX : s_undated_seconds + seconds;
-            changed = seconds != 0;
-        } else if (date >= 20250101 && date <= 20991231) {
-            // Date recovery assigns the saved undated interval once, never losing offline time.
+            s_undated_seconds = AddSeconds(s_undated_seconds, seconds);
+        } else if (IsReadingDate(date)) {
+            // 时钟恢复后归档未定日期的时长，总时长已在计时时累加。
             AddDayLocked(date, s_undated_seconds);
             changed = s_undated_seconds != 0 || seconds != 0;
             s_undated_seconds = 0;
             AddDayLocked(date, seconds);
+        } else {
+            return;
+        }
+        if (seconds != 0) {
+            s_agg.total_seconds = AddSeconds(s_agg.total_seconds, seconds);
+            s_agg.valid = true;
         }
     }
     if (changed) {
-        SchedulePersist(false, false, true);
+        SchedulePersist(false, true);
     }
 }
 
-BookHomeSnapshotWeekStats BookHomeSnapshotLoadWeekStats() {
+BookHomeSnapshotWeekStats BookHomeSnapshotLoadWeekStats(time_t now) {
     BookHomeSnapshotWeekStats result;
-    const time_t now = time(nullptr);
     tm local{};
     if (now == static_cast<time_t>(-1) || !localtime_r(&now, &local) || local.tm_year < 125 || local.tm_year > 199) {
         std::lock_guard<std::mutex> lock(s_mu);
@@ -351,7 +352,7 @@ BookHomeSnapshotWeekStats BookHomeSnapshotLoadWeekStats() {
         return result;
     }
     const uint32_t today = (local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 + local.tm_mday;
-    BookHomeSnapshotAddDailyReadingSeconds(today, 0);
+    BookHomeSnapshotAddReadingSeconds(today, 0);
     local.tm_hour = 12;
     local.tm_min = 0;
     local.tm_sec = 0;
@@ -372,14 +373,25 @@ BookHomeSnapshotWeekStats BookHomeSnapshotLoadWeekStats() {
                 result.seconds[i] = day.seconds;
             }
         }
-        result.total_seconds += result.seconds[i];
+        if (result.dates[i] <= today) {
+            result.total_seconds = AddSeconds(result.total_seconds, result.seconds[i]);
+        }
     }
     return result;
 }
 
-void BookHomeSnapshotHydrateFromNvs() {
-    std::lock_guard<std::mutex> lock(s_mu);
-    HydrateLocked();
+bool BookHomeSnapshotHydrateFromNvs() {
+    bool repaired;
+    bool hydrated;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        repaired = HydrateLocked();
+        hydrated = s_hydrated;
+    }
+    if (repaired || !hydrated) {
+        SchedulePersist(false, repaired);
+    }
+    return hydrated;
 }
 
 void BookHomeSnapshotNoteOpenedBook(const char* book_abs_path) {
@@ -416,8 +428,7 @@ void BookHomeSnapshotNoteOpenedBook(const char* book_abs_path) {
         }
     }
     if (changed || s_persist_recent_pending.load(std::memory_order_acquire) ||
-        s_persist_agg_pending.load(std::memory_order_acquire) ||
-        s_persist_days_pending.load(std::memory_order_acquire)) {
+        s_persist_stats_pending.load(std::memory_order_acquire)) {
         SchedulePersist(changed, false);
     }
 }
@@ -444,40 +455,6 @@ void BookHomeSnapshotRemoveBook(const char* book_abs_path) {
     }
     if (changed) {
         SchedulePersist(true, false);
-    }
-}
-
-void BookHomeSnapshotSubtractAggregateContribution(uint32_t reading_seconds, bool finished) {
-    if (reading_seconds == 0 && !finished) {
-        return;
-    }
-    bool changed = false;
-    {
-        std::lock_guard<std::mutex> lock(s_mu);
-        if (!s_agg.valid) {
-            return;
-        }
-        if (reading_seconds > 0) {
-            if (s_agg.total_seconds >= reading_seconds) {
-                s_agg.total_seconds -= reading_seconds;
-            } else {
-                s_agg.total_seconds = 0;
-            }
-            changed = true;
-        }
-        if (finished && s_agg.finished_count > 0) {
-            --s_agg.finished_count;
-            changed = true;
-        }
-        if (changed) {
-            s_agg_dirty = true;
-            ESP_LOGI(TAG, "aggregate subtract sec=%u finished=%d -> sec=%u fin=%d",
-                     static_cast<unsigned>(reading_seconds), finished ? 1 : 0,
-                     static_cast<unsigned>(s_agg.total_seconds), s_agg.finished_count);
-        }
-    }
-    if (changed) {
-        SchedulePersist(false, true);
     }
 }
 
@@ -512,17 +489,15 @@ BookHomeSnapshotAggregateStats BookHomeSnapshotLoadAggregateStats() {
     return s_agg;
 }
 
-void BookHomeSnapshotUpdateAggregateProgress(uint32_t old_seconds, bool old_finished, uint32_t seconds, bool finished) {
-    if (old_seconds == seconds && old_finished == finished) {
+void BookHomeSnapshotUpdateFinishedCount(bool old_finished, bool finished) {
+    if (old_finished == finished) {
         return;
     }
     {
         std::lock_guard<std::mutex> lock(s_mu);
-        const int64_t total = int64_t(s_agg.total_seconds) + int64_t(seconds) - old_seconds;
-        s_agg.total_seconds = static_cast<uint32_t>(std::max<int64_t>(0, std::min<int64_t>(UINT32_MAX, total)));
-        s_agg.finished_count = std::max(0, s_agg.finished_count + int(finished) - int(old_finished));
+        const int64_t count = static_cast<int64_t>(s_agg.finished_count) + int(finished) - int(old_finished);
+        s_agg.finished_count = static_cast<int>(std::clamp<int64_t>(count, s_hydrated ? 0 : INT32_MIN, INT32_MAX));
         s_agg.valid = true;
-        s_agg_dirty = true;
     }
     SchedulePersist(false, true);
 }

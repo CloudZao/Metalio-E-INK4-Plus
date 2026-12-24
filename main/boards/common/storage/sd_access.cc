@@ -324,11 +324,6 @@ bool SdAccessIsIdle() {
     return s_pending == 0;
 }
 
-unsigned SdAccessPending() {
-    std::lock_guard<std::mutex> lock(s_mu);
-    return s_pending;
-}
-
 void SdAccessSetMounted(bool mounted, StorageError unavailable) {
     std::lock_guard<std::mutex> lock(s_mu);
     s_mounted = mounted;

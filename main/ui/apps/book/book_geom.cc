@@ -175,7 +175,7 @@ void OnReadTimeCheckpoint(lv_timer_t* /*t*/) {
         return;
     }
     const bool ok = st.reader.session->SaveProgress();
-    if (st.reader.read_chrome == BookUiState::ReadChrome::kSettings && st.settings.reader_tab == 4 &&
+    if (st.reader.read_chrome == BookUiState::ReadChrome::kSettings && st.settings.reader_tab == 5 &&
         !ScreenFrontlightIsVisible() && !TouchUiFingerIsDown() && !TouchUiHasPendingEdges()) {
         RequestSettingsSheetPaint();
     }
@@ -309,6 +309,7 @@ void BeginReadingTimeTracking() {
              static_cast<unsigned>(min), static_cast<unsigned>(rem), static_cast<unsigned>(daily));
     st.reader.session->StartReadingClock();
     StartReadTimeCheckpointTimer();
+    SyncReaderAutoTurnFromPrefs();
 }
 
 // 停止检查点和阅读墙钟；退出快照由 RetireReaderSession 提交，待机由暂停入口提交。

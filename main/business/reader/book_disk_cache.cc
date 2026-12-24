@@ -2,7 +2,7 @@
 #include <climits>
 #include <new>
 #include "book_disk_cache.h"
-#include "book_storage_paths.h"
+#include "infra/storage/sd_data_layout.h"
 
 static std::atomic<uint32_t> s_cache_id{0};
 
@@ -157,7 +157,7 @@ bool BookPageStore::Open(const std::string& book_path, bool count_only) {
     if (count_only) {
         return true;
     }
-    path_ = BookStorageWorkPath(book_path, "rpages", s_cache_id.fetch_add(1));
+    path_ = SdDataBookWorkPath("rpages", s_cache_id.fetch_add(1));
     if (path_.empty()) {
         return good_ = false;
     }

@@ -6,7 +6,7 @@
 #include "infra/tasks/task_create.h"
 #include "infra/diagnostics/firmware_memory.h"
 #include "system_monitor.h"
-#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "boards/common/power/battery_gauge/battery_gauge.h"
 #include "boards/common/bus/flash_access.h"
 
 void SystemMonitor_Start() {
@@ -22,10 +22,11 @@ void SystemMonitor_Start() {
 
             while (true) {
                 vTaskDelay(pdMS_TO_TICKS(1000));
-                auto& gauge = Bq27220Gauge::GetInstance();
+                auto& gauge = BatteryGauge::GetInstance();
                 int battery_level = 0;
                 bool charging = false, discharging = false;
-                const bool battery_valid = gauge.GetBatteryLevel(battery_level, charging, discharging);
+                BatteryGauge::Sample sample;
+                const bool battery_valid = gauge.GetBatteryLevel(battery_level, charging, discharging, &sample);
 
                 const uint64_t now_us = static_cast<uint64_t>(esp_timer_get_time());
                 if (now_us - prev_us < 3000000) {
@@ -96,18 +97,8 @@ void SystemMonitor_Start() {
                          dma_min_kb, dma_largest_kb);
 
                 if (battery_valid) {
-                    uint16_t mv = 0;
-                    if (gauge.GetVoltageMv(mv)) {
-                        ESP_LOGI(kMonitorTag,
-                                 "@@@电池  | 电量: %3d%% | 电压: %5u mV | "
-                                 "充电: %s | 放电: %s",
-                                 battery_level, mv, charging ? "是" : "否", discharging ? "是" : "否");
-                    } else {
-                        ESP_LOGI(kMonitorTag,
-                                 "@@@电池  | 电量: %3d%% | 电压: 读取失败 | "
-                                 "充电: %s | 放电: %s",
-                                 battery_level, charging ? "是" : "否", discharging ? "是" : "否");
-                    }
+                    ESP_LOGI(kMonitorTag, "@@@电池  | 电量: %3d%% | 电压: %5u mV | 充电: %s | 放电: %s",
+                             battery_level, sample.mv, charging ? "是" : "否", discharging ? "是" : "否");
                 }
 
                 last_loop_end_us = static_cast<uint64_t>(esp_timer_get_time());

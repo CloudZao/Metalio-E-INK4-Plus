@@ -37,8 +37,9 @@ class BookBookmarkStore {
 public:
     static constexpr size_t kMaxBookmarks = 256, kMaxExcerptBytes = 768;
 
-    /** @brief 加载与书籍文件信息匹配的书签，允许恢复完整临时记录，失败原因由 Error 提供 */
-    void Load(const std::string& book_path, uint64_t file_size, int64_t mtime, uint32_t format);
+    /** @brief 加载或恢复书签，内容指纹已匹配时允许文件修改时间变化 */
+    void Load(const std::string& book_path, uint64_t file_size, int64_t mtime, uint32_t format,
+              bool matched_fingerprint);
 
     /** @brief 借用按编号从新到旧排列的书签列表，顺序不依赖系统时钟是否已校准 */
     const std::vector<BookBookmark>& Entries() const {

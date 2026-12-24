@@ -31,8 +31,9 @@ static void ApplySaveResult(const WallpaperResult& result) {
             if (result.succeeded > 0 && !result.save_as && state.preview.idx >= 0 &&
                 state.preview.idx < static_cast<int>(state.list.files.size()) &&
                 std::strcmp(state.list.files[state.preview.idx].path, result.path) == 0) {
+                state.decode_generation.fetch_add(1);
                 ClearPreviewImage();
-                ScheduleLoadPreview(state.preview.idx);
+                RequestPreviewLoadAfterFrame();
             }
             UpdateEnableButtonUi();
             UpdateAdjustUi();
@@ -66,8 +67,6 @@ static void ApplySaveResult(const WallpaperResult& result) {
             UpdateAdjustUi();
             return;
         }
-        CancelWallpaperDirectory();
-        CancelThumbFill();
         // 当前预览接管已保存文件；返回列表时重新读取目录及排序。
         state.list.files.push_back(entry);
         state.list.thumbs.emplace_back();
@@ -88,17 +87,13 @@ static void ApplySaveResult(const WallpaperResult& result) {
     }
 
     if (Wallpaper_State().preview.idx >= 0) {
+        state.decode_generation.fetch_add(1);
         ScheduleLoadPreview(Wallpaper_State().preview.idx);
     }
 
     UpdateEnableButtonUi();
     UpdateDeleteButtonUi();
     UpdateAdjustUi();
-    if (Wallpaper_State().mode == UiMode::kList) {
-        RequestWallpaperListRebuild();
-    } else {
-        ScheduleThumbFill();
-    }
 }
 
 void ScheduleSaveTransform(bool save_as) {

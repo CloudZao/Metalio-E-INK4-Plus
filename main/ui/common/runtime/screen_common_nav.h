@@ -8,14 +8,11 @@ void ScreenCommon_ClearBackStack();
 /** @brief 压入返回工厂 */
 void ScreenCommon_PushBackFactory(ScreenFactory factory);
 
-/** @brief 弹出返回工厂（空则返回 nullptr） */
-ScreenFactory ScreenCommon_PopBackFactory();
+/** @brief 创建底栏时登记页面所属入口，供跨入口返回时去重。 */
+void ScreenSetActiveTab(ScreenFactory tab);
 
 /** @brief 异步回首页（lv_async 入口） */
 void ScreenCommon_GoHomeAsync(void* user_data);
-
-/** @brief 异步返回上一屏（lv_async 入口） */
-void ScreenCommon_NavigateBackAsync(void* user_data);
 
 /** @brief 取消尚未执行的建屏导航，保留当前页面。 */
 void ScreenCommon_CancelPendingNavigation();
@@ -37,8 +34,14 @@ void ScreenOpenNetworkSettings();
 /** @brief 替换加载新屏 */
 void ScreenLoadReplace(lv_obj_t* new_scr);
 
+/** @brief 等待显示可绘制后替换当前页面，沿用现有返回栈。 */
+void ScreenNavigateReplace(ScreenFactory create);
+
 /** @brief 导航到工厂创建的新屏；落墨期间延后建屏，可指定来源页面的返回工厂。 */
 void ScreenNavigateTo(lv_obj_t* (*create)(), lv_obj_t* (*return_to)() = nullptr);
+
+/** @brief 切换底栏入口，保留来源页面并合并目标入口的重复历史。 */
+void ScreenNavigateTab(ScreenFactory create);
 
 /** @brief 返回上一屏 */
 void ScreenNavigateBack();

@@ -82,7 +82,7 @@ void SettingsConversationTab_Build(lv_obj_t* page) {
     s_ui.alive = true;
     s_page.Bind(page, {PollConversationSettings, nullptr, SettingsConversationTab_Reset, 100}, true);
 
-    if (ChatCloudUsesXiaozhiProtocol()) {
+    if (ChatCloudIsYunxin()) {
         s_ui.known = true;
         s_ui.enabled = ChatCloudLocalTtsEnabled();
     }
@@ -100,11 +100,10 @@ void SettingsConversationTab_Build(lv_obj_t* page) {
     lv_obj_set_style_text_color(s_ui.status_lbl, UiColorForeground(), 0);
     lv_obj_clear_flag(s_ui.status_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-    const int provider = static_cast<int>(ChatCloudActiveProvider());
     auto* cloud = SettingsCreateSection(page, LangString_SETTINGS_CONVERSATION_CLOUD_SERVICE);
     auto* group = SettingsCreateListGroup(cloud);
-    const char* provider_name = provider == 0 ? LangString_SETTINGS_CONVERSATION_BAIWEN_AI :
-        provider == 1 ? LangString_SETTINGS_CONVERSATION_XIAOZHI_AI : LangString_SETTINGS_CONVERSATION_NETEASE_AI;
+    const char* provider_name = ChatCloudIsYunxin() ? LangString_SETTINGS_CONVERSATION_NETEASE_AI
+                                                 : LangString_SETTINGS_CONVERSATION_BAIWEN_AI;
     auto* current = SettingsCreateListRow(group, provider_name, "", nullptr, 0, false);
     SettingsSetListRowCurrent(current, true);
 

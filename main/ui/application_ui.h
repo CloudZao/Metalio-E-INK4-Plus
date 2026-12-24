@@ -12,6 +12,8 @@ enum class UiAppId : uint8_t {
     WorkBuddy, // WorkBuddy
     Store, // 应用商店
     Phone, // 电话
+    Sms,   // 短信
+    Files, // 文件管理
 };
 
 struct UiAppInfo {
@@ -33,3 +35,6 @@ void UiInitializeApplications();
 
 /** @brief SD 配置导入后、首次建屏前恢复应用偏好及输入配置。 */
 void UiLoadApplicationPreferences();
+
+/** @brief 由系统节拍在设备就绪后尝试启动本次开机的首次联网阅读同步。 */
+void UiTryStartBootReadingSync();

@@ -27,7 +27,7 @@ bash tools/firmware/merge_firmware.sh --help
 
 ## Resources and public releases
 
-- `generate_fatfs_cp936.py`: invoked by `main/CMakeLists.txt` to create compact CP936 tables from the current SDK in the build directory. It does not modify the SDK or SD data. Inputs/outputs are command arguments; only Python's standard library is needed.
+- `generate_fatfs_cp936.py`: invoked by `main/CMakeLists.txt` to create compact CP936 tables from the current SDK in the build directory. It does not modify the SDK or SD data. Inputs/outputs are command arguments; only Python's standard library is needed. Each block selects raw values or variable-width deltas; runtime lookups read Flash directly without allocating a decompression cache.
 - `blank_cloudzao_endpoints.py`: clears configuration in a public release copy by modifying the endpoint source in place. It is not a normal build step. Run only for an explicitly requested public release on its intended copy and inspect the diff. It does not publish.
 - `publish_gitee_release.sh`: creates/updates a remote Release and uploads firmware, an external write operation. Supply `GITEE_TOKEN`, repository, tag, body file and asset through the environment. Never store credentials in documentation or Git; execute only when publication is explicitly requested.
 

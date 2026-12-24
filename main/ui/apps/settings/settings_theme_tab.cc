@@ -1,32 +1,35 @@
+#include <cstdint>
+#include <iterator>
 #include "assets/lang_config.h"
 #include "assets/lang_pixel.h"
+#include "assets/lang_reading.h"
+#include "sysmgmt/storage/user_config.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "ui/apps/settings/settings_common.h"
+#include "ui/apps/settings/settings_screen.h"
 #include "ui/home/home_screen.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/common/widgets/screen_common.h"
 
-struct SettingsThemeOption {
-    int style;                      // 卡片样式枚举
-    const char* const* title;         // 语言资源槽，切换语言后按需读取
+static constexpr const char* const* kThemeTitles[] = {
+    &LangString_SETTINGS_THEME_WHITE,
+    &LangString_SETTINGS_THEME_GRAY,
+    &LangString_SETTINGS_THEME_BORDER,
+    &LangString_SETTINGS_THEME_SLASH,
+    &LangString_SETTINGS_THEME_PIXEL,
+    &LangString_SETTINGS_THEME_READING,
 };
-
-static constexpr SettingsThemeOption kThemeOptions[] = {
-    {HomeScreen::kCardStyleWhite, &LangString_SETTINGS_THEME_WHITE},
-    {HomeScreen::kCardStyleGray, &LangString_SETTINGS_THEME_GRAY},
-    {HomeScreen::kCardStyleBorder, &LangString_SETTINGS_THEME_BORDER},
-    {HomeScreen::kCardStyleSlash, &LangString_SETTINGS_THEME_SLASH},
-    {HomeScreen::kCardStylePixel, &LangString_SETTINGS_THEME_PIXEL},
-};
-static constexpr int kThemeOptionCount = sizeof(kThemeOptions) / sizeof(kThemeOptions[0]);
+static_assert(std::size(kThemeTitles) == kHomeStyleCount);
 
 struct SettingsThemeUi {
-    lv_obj_t* rows[kThemeOptionCount] = {};  // 样式选项行
+    lv_obj_t* rows[kHomeStyleCount] = {};  // 样式选项行
     lv_obj_t* modes[2] = {};  // 白天与黑夜模式选项
 };
 
 static SettingsThemeUi s_ui;
+static int s_pending_style = kHomeStyleWhite; // 等待屏幕可绘制时应用的最新主题
 
 static void RefreshThemeOptions() {
     for (int i = 0; i < 2; ++i) {
@@ -35,9 +38,9 @@ static void RefreshThemeOptions() {
         }
     }
     const int style = HomeScreen::LoadCardStyle();
-    for (int i = 0; i < kThemeOptionCount; ++i) {
+    for (int i = 0; i < kHomeStyleCount; ++i) {
         if (s_ui.rows[i] != nullptr) {
-            SettingsSetListRowCurrent(s_ui.rows[i], kThemeOptions[i].style == style);
+            SettingsSetListRowCurrent(s_ui.rows[i], i == style);
         }
     }
 }
@@ -54,11 +57,28 @@ static void OnModeClicked(lv_event_t* event) {
 
 static void OnThemeOptionClicked(lv_event_t* e) {
     const int style = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (HomeScreen::LoadCardStyle() == style) {
+    if (UiThemeIsReading() != (style == kHomeStyleReading)) {
+        // 新布局与主题状态同帧切换，取消或覆盖待处理导航时不改变当前界面。
+        s_pending_style = style;
+        ScreenNavigateReplace([] {
+            const bool was_reading = UiThemeIsReading();
+            HomeScreen::SaveCardStyle(s_pending_style);
+            if (was_reading && !UiThemeIsReading()) {
+                ScreenCommon_ClearBackStack();
+            }
+            return SettingsScreen::CreateCurrent();
+        });
         return;
     }
-    HomeScreen::SaveCardStyle(style);
-    RefreshThemeOptions();
+    ScreenCommon_CancelPendingNavigation();
+    if (HomeScreen::LoadCardStyle() != style) {
+        HomeScreen::SaveCardStyle(style);
+        RefreshThemeOptions();
+    }
+}
+
+const char* SettingsThemeTab_CurrentName() {
+    return *kThemeTitles[HomeScreen::LoadCardStyle()];
 }
 
 void SettingsThemeTab_Build(lv_obj_t* page) {
@@ -73,9 +93,11 @@ void SettingsThemeTab_Build(lv_obj_t* page) {
     auto* section = SettingsCreateSection(page, LangString_SETTINGS_THEME_TITLE);
 
     auto* group = SettingsCreateListGroup(section);
-    for (int i = 0; i < kThemeOptionCount; ++i) {
-        s_ui.rows[i] = SettingsCreateListRow(group, *kThemeOptions[i].title, "", OnThemeOptionClicked,
-                                              static_cast<intptr_t>(kThemeOptions[i].style), false);
+    for (int i = 0; i < kHomeStyleCount; ++i) {
+        if (!HomeStyleSupported(i)) {
+            continue;
+        }
+        s_ui.rows[i] = SettingsCreateListRow(group, *kThemeTitles[i], "", OnThemeOptionClicked, i, false);
     }
 
     RefreshThemeOptions();

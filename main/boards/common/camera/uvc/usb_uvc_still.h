@@ -75,6 +75,4 @@ public:
     static esp_err_t CaptureOne(JpegBuffer& out, uint32_t timeout_ms = 20000, const Request* request = nullptr,
                                 bool keep_stream = false);
 
-    /** @brief 将错误码转换为当前语言的操作提示 */
-    static const char* ErrMessage(esp_err_t err);
 };

@@ -57,16 +57,6 @@ public:
         return book_id_;
     }
 
-    /** @brief 获取文件头声明的单块最大解压字节数 */
-    uint16_t ChunkMaxUncomp() const {
-        return chunk_max_;
-    }
-
-    /** @brief 获取文件头声明的默认字体像素尺寸 */
-    uint16_t DefaultFontPx() const {
-        return font_px_;
-    }
-
     /** @brief 获取已加载索引中的章节数 */
     int ChapterCount() const {
         return static_cast<int>(chapters_.size());
@@ -74,9 +64,6 @@ public:
 
     /** @brief 借用指定章节标题，序号无效时返回空串 */
     const std::string& ChapterTitle(int index) const;
-
-    /** @brief 获取章节声明的文本及图元数据解压总量，序号无效时返回零 */
-    uint32_t ChapterUncompressedTotal(int index) const;
 
     /** @brief 查询转换文件是否声明原生目录，例如 PDF 书签或 EPUB 导航目录 */
     bool HasToc() const {
@@ -90,9 +77,6 @@ public:
 
     /** @brief 仅检查文件头中的整页图片标记，无需加载章节索引 */
     static bool PeekPageImages(const char* path);
-
-    /** @brief 仅从文件头和元数据读取 book_id，缺失或读取失败时返回 false 并清空输出 */
-    static bool PeekBookId(const char* path, std::string& out);
 
     /**
      * @brief 按块同步读取正文，消费后释放，不累计整章
@@ -148,7 +132,6 @@ private:
     std::string book_id_;
     uint16_t version_ = 0;
     uint16_t flags_ = 0;
-    uint16_t font_px_ = 25;
     uint16_t chunk_max_ = 4096;
     uint32_t meta_offset_ = 0;
     uint32_t meta_size_ = 0;

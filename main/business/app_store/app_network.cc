@@ -1118,7 +1118,7 @@ static xz_app_net_config_t AudioNetworkConfig(const char* url) {
     config.address = url;
     config.method = "GET";
     config.timeout_ms = 15000;
-    config.receive_buffer_size = 16384;
+    config.receive_buffer_size = 64 * 1024;
     return config;
 }
 

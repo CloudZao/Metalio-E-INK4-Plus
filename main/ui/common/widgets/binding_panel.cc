@@ -10,7 +10,10 @@
 #include "ui/common/widgets/ui_qrcode.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
-#include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "boards/common/board/board.h"
+#include "business/conversation/activation_polling.h"
+#include "business/conversation/conversation_controller.h"
+#include "ui/common/runtime/screen_common_nav.h"
 
 static const char* TAG = "BindingPanel";
 
@@ -20,10 +23,14 @@ struct BindingPanel {
     lv_obj_t* hint = nullptr;             // 中英文绑定提示
     lv_timer_t* timer = nullptr;          // 跟随容器销毁的 UI 状态检查
     void (*on_bound)() = nullptr;         // 完成绑定后恢复页面业务
-    std::string rendered_qr;              // 已成功编码的二维码内容
     const char* rendered_hint = nullptr;  // 已显示的语言资源
-    uint32_t revision = UINT32_MAX;       // 已应用的状态版本
+    bool prompted = false;
+    bool retry_qr = false; // 编码失败时等待重试
+    uint32_t failed_at = 0;
+    YunxinBinding::Snapshot snapshot; // 当前页面已处理的绑定状态
 };
+
+static void ShowBindingPrompt();
 
 static void UpdatePanel(lv_timer_t* timer) {
     auto* panel = static_cast<BindingPanel*>(lv_timer_get_user_data(timer));
@@ -35,40 +42,63 @@ static void UpdatePanel(lv_timer_t* timer) {
         }
         return;
     }
-    const auto snapshot = YunxinBinding::GetSnapshot();
-    const uint32_t current_revision = snapshot.revision;
-    if (current_revision == panel->revision) {
+    auto& snapshot = panel->snapshot;
+    if (!YunxinBinding::ReadChanges(snapshot) && !(panel->retry_qr && lv_tick_elaps(panel->failed_at) >= 5000)) {
         return;
     }
-    const std::string& content = snapshot.qr_content;
-    bool failed = snapshot.request_failed;
-    if (!content.empty() && content != panel->rendered_qr) {
-        if (lv_qrcode_update(panel->qr, content.data(), content.size()) == LV_RESULT_OK) {
-            panel->rendered_qr = content;
-        } else {
-            ESP_LOGE(TAG, "QR encoding failed bytes=%u", static_cast<unsigned>(content.size()));
-            failed = true;
-        }
+    const auto& content = snapshot.qr_content;
+    panel->retry_qr = !snapshot.request_failed && !content.empty() && !UiPaintQrCode(panel->qr, content.c_str());
+    if (panel->retry_qr) {
+        panel->failed_at = lv_tick_get();
     }
-    const char* text = failed            ? LangString_YUNXIN_BINDING_RETRY
+    if (!panel->prompted && !snapshot.request_failed && !content.empty() && Board::GetInstance().IsNetworkReady()) {
+        ShowBindingPrompt();
+        panel->prompted = true;
+    }
+    const bool failed = snapshot.request_failed || panel->retry_qr;
+    lv_obj_set_flag(lv_obj_get_parent(panel->qr), LV_OBJ_FLAG_HIDDEN, failed || content.empty());
+    const char* text = panel->retry_qr   ? LangString_COMMON_QR_DISPLAY_FAILED
+                       : failed          ? LangString_YUNXIN_BINDING_RETRY
                        : content.empty() ? LangString_YUNXIN_BINDING_CHECKING
                                          : LangString_YUNXIN_BINDING_SCAN;
     if (text != panel->rendered_hint) {
         lv_label_set_text(panel->hint, text);
         panel->rendered_hint = text;
     }
-    panel->revision = current_revision;
 }
 
-static void NotifyUnlinked() {
-    static bool shown = false;
-    if (!shown && YunxinBinding::NeedsBinding()) {
-        ScreenShowToast(LangString_YUNXIN_BINDING_OPEN_AI);
-        shown = true;
+static ScreenFactory s_binding_factory = nullptr;
+
+void BindingSetPageFactory(ScreenFactory factory) {
+    s_binding_factory = factory;
+}
+
+static void OpenBinding(lv_event_t* event) {
+    lv_event_stop_bubbling(event);
+    lv_obj_delete(static_cast<lv_obj_t*>(lv_event_get_user_data(event)));
+    ScreenNavigateTo(s_binding_factory);
+}
+
+static void ShowBindingPrompt() {
+    #if CONFIG_PRODUCT_GLOBAL
+    const char* text = LangString_DEVICE_LINK_APP_FIRST;
+    #else
+    const char* text = LangString_DEVICE_ACTIVATE_FIRST;
+    #endif
+    ScreenShowActionToast(text, LangString_DEVICE_GO_BIND, OpenBinding);
+}
+
+bool BindingPromptIfNeeded() {
+    if (!Board::GetInstance().IsNetworkReady()) {
+        return false;
     }
+    const bool unbound = YunxinBinding::Enabled() ? YunxinBinding::HasBindingQr()
+        : ActivationPolling::GetInstance().HasCode() || ConversationController::GetInstance().NeedsBinding();
+    if (unbound) {
+        ShowBindingPrompt();
+    }
+    return unbound;
 }
-
-static ScreenPaintCoalesce notification{.paint = NotifyUnlinked};
 
 lv_obj_t* YunxinBindingCreatePanel(lv_obj_t* parent, void (*on_bound)()) {
     if (!parent || !YunxinBinding::NeedsBinding()) {
@@ -122,8 +152,4 @@ lv_obj_t* YunxinBindingCreatePanel(lv_obj_t* parent, void (*on_bound)()) {
     }
     lv_timer_ready(panel->timer);
     return panel->root;
-}
-
-void YunxinBindingNotifyUnlinked() {
-    ScreenPaintCoalesceRequest(&notification);
 }

@@ -26,24 +26,6 @@ static uint32_t LookupRange(const Gb18030Range* ranges, size_t count, uint32_t p
     return 0;
 }
 
-static void AppendUtf8Cp(uint32_t cp, std::string& out) {
-    if (cp < 0x80u) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800u) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp < 0x10000u) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-}
-
 bool LooksLikeUtf8(const uint8_t* data, size_t len) {
     if (data == nullptr || len == 0) {
         return true;
@@ -76,33 +58,6 @@ bool LooksLikeUtf8(const uint8_t* data, size_t len) {
             return true;
         }
         i += need;
-    }
-    return true;
-}
-
-bool BytesToUtf8(const uint8_t* data, size_t len, bool as_gb18030, std::string& out) {
-    out.clear();
-    if (data == nullptr || len == 0) {
-        return true;
-    }
-    out.reserve(as_gb18030 ? len + len / 2 : len);
-    size_t i = 0;
-    if (!as_gb18030 && len >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
-        i = 3;
-    }
-    while (i < len) {
-        if (!as_gb18030) {
-            if (data[i] != '\r') {
-                out.push_back(static_cast<char>(data[i]));
-            }
-            ++i;
-            continue;
-        }
-        uint32_t cp = 0;
-        i += Gb18030Next(data + i, len - i, &cp);
-        if (cp != '\r') {
-            AppendUtf8Cp(cp, out);
-        }
     }
     return true;
 }

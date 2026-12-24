@@ -35,6 +35,11 @@ public:
     /** @brief 在内部 RAM 网络或启动线程刷新云配置并通知当前会话 */
     void RefreshConfiguration();
 
+    /** @brief 查询激活服务是否已明确要求绑定。 */
+    bool NeedsBinding() const {
+        return activation_.NeedsBinding();
+    }
+
     /** @brief 查询云端配置是否可用于建立协议 */
     bool IsConfigured() const {
         return activation_.IsReady();
@@ -96,7 +101,6 @@ private:
     bool ApplyLocalTtsEnabled(bool enabled);
     bool RejectUnactivatedListening();
     void OnAudioModeReady(uint32_t generation, bool ready);
-    void FlushPendingXiaozhiVoice();
     void EnsureProtocolReady();
     void TeardownProtocol();
     bool EnterContinuousListening();

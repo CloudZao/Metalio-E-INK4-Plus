@@ -17,6 +17,13 @@ static lv_obj_t* s_current = nullptr;
 static lv_timer_t* s_timer = nullptr;
 static uint32_t s_revision = UINT32_MAX;
 
+static void BuildSupportedDevices(lv_obj_t* content) {
+    for (int i = 0; i < static_cast<int>(BlePageTurnerModel::kCount); ++i) {
+        const auto model = static_cast<BlePageTurnerModel>(i);
+        SettingsCreateListRow(content, BlePageTurnerModelName(model), nullptr);
+    }
+}
+
 static void Refresh(lv_timer_t*) {
     if (!s_root) {
         return;
@@ -66,6 +73,10 @@ void SettingsPagerTab_Build(lv_obj_t* page) {
     s_current = lv_obj_get_child(current, 1);
     SettingsCreateListRow(devices, LangString_SETTINGS_PAGER_MANAGE, "", [](lv_event_t*) {
         ScreenNavigateTo(PagerScreen::Create);
+    });
+    SettingsCreateListRow(devices, LangString_SETTINGS_PAGER_SUPPORT, "", [](lv_event_t* event) {
+        SettingsShowFunctionHelp(lv_obj_get_screen(lv_event_get_target_obj(event)),
+                                 LangString_SETTINGS_PAGER_SUPPORT, BuildSupportedDevices);
     });
     s_timer = lv_timer_create(Refresh, 250, nullptr);
     Refresh(nullptr);

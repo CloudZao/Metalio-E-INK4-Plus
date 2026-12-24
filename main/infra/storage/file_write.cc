@@ -6,9 +6,7 @@
 #include <esp_log.h>
 #include "file_write.h"
 #include "sd_file_commit.h"
-#ifndef EBOOK_EMULATOR
 #include "boards/common/storage/sd_access.h"
-#endif
 
 static std::mutex s_file_write_mutex;
 
@@ -17,7 +15,6 @@ bool WriteFileAtomic(const char* path, const uint8_t* data, size_t len, StorageE
     if (error) {
         *error = {};
     }
-    #ifndef EBOOK_EMULATOR
     SdAccessTransaction transaction;
     if (!transaction) {
         if (error) {
@@ -26,7 +23,6 @@ bool WriteFileAtomic(const char* path, const uint8_t* data, size_t len, StorageE
         LogStorageError("FileWrite", transaction.Error());
         return false;
     }
-    #endif
     if (path == nullptr || path[0] == '\0' || data == nullptr || len == 0) {
         CaptureStorageError(error, StorageStage::Open, EINVAL);
         return false;

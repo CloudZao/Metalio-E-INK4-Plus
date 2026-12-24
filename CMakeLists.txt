@@ -2,51 +2,46 @@
 # https://docs.espressif.com/projects/esp-idf/en/latest/api-guides/build-system.html
 cmake_minimum_required(VERSION 3.16)
 
-set(PROJECT_VER "2.0.89")
+set(PROJECT_VER "2.0.94")
 
 add_compile_options(-Wno-missing-field-initializers)
 
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# 在 Kconfig 求值前加载公共配置和当前芯片对应的板型配置。
-if(NOT IDF_TARGET)
-    set(_config_path "${SDKCONFIG}")
-    if(NOT _config_path)
-        set(_config_path "${CMAKE_CURRENT_LIST_DIR}/sdkconfig")
-    endif()
-    if(EXISTS "${_config_path}")
-        file(STRINGS "${_config_path}" _target_line REGEX "^CONFIG_IDF_TARGET=\"")
-        string(REGEX REPLACE "^CONFIG_IDF_TARGET=\"([^\"]+)\"$" "\\1" IDF_TARGET "${_target_line}")
-    endif()
-    if(NOT IDF_TARGET)
-        if(DEFINED ENV{IDF_TARGET})
-            set(IDF_TARGET "$ENV{IDF_TARGET}")
-        else()
-            set(IDF_TARGET esp32s31)
-        endif()
-    endif()
-endif()
-if(IDF_TARGET STREQUAL "esp32s3")
-    set(_selected_board "metalio-e-ink-4")
-elseif(IDF_TARGET STREQUAL "esp32s31")
-    set(_selected_board "metalio-e-ink4-plus")
-else()
-    message(FATAL_ERROR "Unsupported hardware target: ${IDF_TARGET}")
-endif()
-# 即使旧构建目录只缓存了公共 defaults，也补齐选中板型配置。
-set(_profile_defaults ${SDKCONFIG_DEFAULTS})
-set(SDKCONFIG_DEFAULTS
-    "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults"
-    "${CMAKE_CURRENT_LIST_DIR}/main/boards/${_selected_board}/sdkconfig.defaults")
-foreach(_profile IN LISTS _profile_defaults)
-    get_filename_component(_profile "${_profile}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
-    if(NOT _profile IN_LIST SDKCONFIG_DEFAULTS)
-        list(APPEND SDKCONFIG_DEFAULTS "${_profile}")
-    endif()
-endforeach()
 if(NOT SDKCONFIG)
     set(SDKCONFIG "${CMAKE_CURRENT_LIST_DIR}/sdkconfig")
 endif()
 get_filename_component(_board_sdkconfig "${SDKCONFIG}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+set(_boards_dir "${CMAKE_CURRENT_LIST_DIR}/main/boards")
+# ESP-IDF 在加载 project.cmake 时选择芯片。首次默认构建从 470 板级配置读取目标。
+if(NOT IDF_TARGET AND NOT DEFINED ENV{IDF_TARGET} AND NOT EXISTS "${_board_sdkconfig}"
+   AND NOT SDKCONFIG_DEFAULTS AND NOT DEFINED ENV{SDKCONFIG_DEFAULTS})
+    set(SDKCONFIG_DEFAULTS "${_boards_dir}/metalio-e-ink4-plus/sdkconfig.defaults")
+endif()
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+set(_profile_defaults)
+foreach(_profile IN LISTS SDKCONFIG_DEFAULTS)
+    get_filename_component(_profile "${_profile}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+    list(APPEND _profile_defaults "${_profile}")
+endforeach()
+if(IDF_TARGET STREQUAL "esp32s3")
+    # 首次构建按显式配置选板，只有公共配置时从已有 sdkconfig 恢复选择。
+    set(_board_defaults_file "${_boards_dir}/metalio-e-ink-4/sdkconfig.defaults")
+    set(_lite_defaults "${_boards_dir}/metalio-e-ink4-lite/sdkconfig.defaults")
+    if(_lite_defaults IN_LIST _profile_defaults)
+        set(_lite_selected TRUE)
+    elseif(NOT _board_defaults_file IN_LIST _profile_defaults AND EXISTS "${_board_sdkconfig}")
+        file(STRINGS "${_board_sdkconfig}" _lite_selected REGEX "^CONFIG_BOARD_TYPE_METALIO_E_INK4_LITE=y$")
+    endif()
+    if(_lite_selected)
+        set(_board_defaults_file "${_lite_defaults}")
+    endif()
+elseif(IDF_TARGET STREQUAL "esp32s31")
+    set(_board_defaults_file "${_boards_dir}/metalio-e-ink4-plus/sdkconfig.defaults")
+else()
+    message(FATAL_ERROR "Unsupported hardware target: ${IDF_TARGET}")
+endif()
+set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults" "${_board_defaults_file}" ${_profile_defaults})
+list(REMOVE_DUPLICATES SDKCONFIG_DEFAULTS)
 set(_board_defaults)
 foreach(_defaults IN LISTS SDKCONFIG_DEFAULTS)
     get_filename_component(_defaults "${_defaults}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
@@ -62,7 +57,11 @@ execute_process(COMMAND "${PYTHON}" "${_board_sync}" sync
     --config "${_board_sdkconfig}" --state "${_board_state}" ${_board_defaults}
     COMMAND_ERROR_IS_FATAL ANY)
 if(IDF_TARGET STREQUAL "esp32s3")
-    project(Metalio-E-Ink4)
+    if(_lite_selected)
+        project(Metalio-E-Ink4-Lite)
+    else()
+        project(Metalio-E-Ink4)
+    endif()
 else()
     project(Metalio-E-Ink4-Plus)
 endif()
@@ -71,14 +70,31 @@ execute_process(COMMAND "${PYTHON}" "${_board_sync}" record
     --config "${_board_sdkconfig}" --state "${_board_state}" ${_board_defaults}
     COMMAND_ERROR_IS_FATAL ANY)
 
-# 各板共用自有 main 的跨文件优化，SDK 与第三方库保持原编译策略。
+# 各板共用 main、FreeType、LVGL 与 PNG 的跨文件优化，其他库保持原编译策略。
 idf_component_get_property(_main_lib main COMPONENT_LIB)
 set_property(TARGET ${_main_lib} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+set_property(TARGET freetype PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+idf_component_get_property(_lvgl_lto_lib lvgl__lvgl COMPONENT_LIB)
+idf_component_get_property(_lvgl_lto_dir lvgl__lvgl COMPONENT_DIR)
+set_property(TARGET ${_lvgl_lto_lib} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+# 保留链接器包装边界，避免库内调用被 LTO 直接绑定到原实现。
+set_property(SOURCE
+    "${_lvgl_lto_dir}/src/stdlib/clib/lv_mem_core_clib.c"
+    "${_lvgl_lto_dir}/src/misc/lv_async.c"
+    TARGET_DIRECTORY ${_lvgl_lto_lib} APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+set_property(TARGET png_static PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+idf_component_get_property(_png_lto_dir espressif__libpng COMPONENT_DIR)
+set_property(SOURCE "${_png_lto_dir}/libpng/png.c"
+    TARGET_DIRECTORY png_static APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
 idf_build_get_property(_app_elf EXECUTABLE)
 get_target_property(_app_link_options ${_app_elf} LINK_OPTIONS)
 list(REMOVE_ITEM _app_link_options "-fno-lto")
 set_property(TARGET ${_app_elf} PROPERTY LINK_OPTIONS "${_app_link_options}")
 set_property(TARGET ${_app_elf} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+if(CMAKE_HOST_WIN32 AND IDF_TARGET STREQUAL "esp32s31" AND CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "15.2.0")
+    # Windows 版 RISC-V GCC 15.2.0 在默认 LTO 分片下可能于 RTL 输出阶段崩溃。
+    target_link_options(${_app_elf} PRIVATE "--param=lto-partitions=48")
+endif()
 
 # 随 app 一并烧录 fontpack 到 font_data（替换 epd_font24）
 set(FONTPACK_FILE "${XINGZHI_BOARD_FONT_FILE}")

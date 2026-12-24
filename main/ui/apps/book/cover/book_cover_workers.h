@@ -3,11 +3,8 @@
 #include <lvgl.h>
 #include "business/reader/reader_types.h"
 
-/** @brief 将可见项属性及可选封面请求入队；slot 为空时只读取属性，由后台准备后提交 UI */
+/** @brief 将可见项加入后台队列。尺寸为零时只补属性，目录预览不占用单本书的封面槽。 */
 void EnqueueListCoverFill(const BookInfo& info, int max_w, int max_h, lv_obj_t* host, RasterImage* slot);
 
-/** @brief 以单个 worker 处理当前页，保留最新待处理页且逐图等待 UI 回收 */
+/** @brief 以单个任务处理当前可见页的补充内容。 */
 void ScheduleListCoverFill();
-
-/** @brief 作废详情封面代次，取消在途解码并释放尚未执行的请求。 */
-void CancelDetailCoverWorker();

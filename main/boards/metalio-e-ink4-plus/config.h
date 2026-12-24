@@ -17,6 +17,7 @@
 #define DISPLAY_TOUCH_OFFSET_X 0  // 内缩后的触点 X 偏移
 #define DISPLAY_TOUCH_OFFSET_Y 0  // 内缩后的触点 Y 偏移，负值向上
 #define EPD_TPS_WAKEUP_DELAY_US 4000  // WAKEUP 到 I2C 访问的等待时间，单位 us；TPS65185 要求至少 1800us
+#define EPD_SY_ENABLE_DELAY_MS 4 // SY7636A EN 拉高后等待，与 TPS 唤醒等待一致，满足至少 2.5ms 的芯片要求
 #define EPD_VCOM_MV 1200
 #define EPD_VCOM_MIN_MV 1000  // 屏幕校准电压绝对值下限，毫伏
 #define EPD_VCOM_MAX_MV 3000  // 屏幕校准电压绝对值上限，毫伏
@@ -39,6 +40,7 @@
 #define EPD_LCD_PROBE_BOUNCE 8  // 单块 LCD bounce 缓冲容纳的扫描行数
 #define EPD_TPS_IO_VCOM_CTRL 0  // TCA9555 P00；P1x 对应编号 8+x
 #define EPD_TPS_IO_PWRUP 1      // P01
+#define EPD_SY_IO_ENABLE EPD_TPS_IO_PWRUP // SY7636A EN 复用原 PWRUP 控制线
 #define EPD_TPS_IO_WAKEUP 2     // P02
 #define EPD_TPS_IO_PWR_GOOD 7   // P07
 #define EPD_TPS_IO_INT 15       // 仅取 Port1；P17 现作电源键输入
@@ -127,9 +129,12 @@
 #define NT26_MRDY_PIN GPIO_NUM_60
 #define NT26_SRDY_PIN GPIO_NUM_3
 #define BOARD_HAS_CELLULAR_VOICE 1 // 支持 4G 语音；NT26 I2S 经 ES8311 输出，麦克风 1 并接 ES8311
+#define BOARD_CELLULAR_HAS_EXTERNAL_SIM 1 // 是否装配外置 SIM 卡座
+#define BOARD_CELLULAR_INTERNAL_SIM_SLOT 1 // 内置 SIM 使用的模组通道
 
 // 显示刷新与界面
 #define BOARD_DISPLAY_GRAY_LEVELS 16            // 原生显示灰阶数
+#define BOARD_DISPLAY_GRAY_GAMMA 2.0            // 输出灰度指数，1.0 为线性，大于 1.0 加深中间灰度
 #define BOARD_REFRESH_PROFILE_MASK 7                       // 刷新档位位图：bit0清晰、bit1均衡、bit2快速
 #define BOARD_REFRESH_PROFILE_DEFAULT 1                    // 默认均衡档，保持持久化枚举值
 #define BOARD_DISPLAY_FULL_REFRESH_OPTIONS {10, 15, 20}     // 可选周期全刷局刷次数
@@ -141,7 +146,8 @@
 #define BOARD_UI_EMPHASIS_EXPAND_PX 1                      // 无匹配强调资源时横向加粗宽度，0 关闭，支持 1、2px
 #define BOARD_UI_CAPTION_FONT_SIZE 25                      // 辅助说明及紧凑区域字号
 #define BOARD_THEME_DARK_DEFAULT 0                    // 默认深色模式开关
-#define BOARD_HOME_STYLE_DEFAULT 2                    // 默认首页样式：0白底、1灰底、2描边、3斜线、4像素
+#define BOARD_SUPPORTS_READING_THEME 1                // 是否允许选择和恢复阅读主题
+#define BOARD_HOME_STYLE_DEFAULT 2                    // 默认首页主题编号，见 HomeCardStyle
 
 // 阅读默认值
 #define BOARD_SUPPORTS_PAGE_WIPE 1  // 推白翻页能力
@@ -160,7 +166,7 @@
 #define BOARD_READER_PARA_GAP_MAX 104                 // 段距上限，像素
 #define BOARD_READER_AA_DEFAULT 0                     // 默认阅读抗锯齿开关
 #define BOARD_READER_AA_STRENGTH_DEFAULT 1            // 默认抗锯齿强度：0低、1中、2高
-#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒；开关仅当前会话生效
+#define BOARD_READER_AUTO_TURN_SECONDS 10             // 默认自动翻页间隔，秒
 #define BOARD_READER_AUTO_TURN_MIN_SECONDS 5          // 自动翻页间隔下限，秒
 #define BOARD_READER_AUTO_TURN_MAX_SECONDS 45         // 自动翻页间隔上限，秒
 #define BOARD_READER_PAGE_TURN_DEFAULT 0              // 默认翻页方式：0滑动、2推白；须符合板卡能力
@@ -168,9 +174,12 @@
 #define BOARD_READER_TOC_ROWS 9                       // 目录每页目标行数，含存在时的正文入口；空间不足时减少
 
 // 电池与充电
+#define BOARD_BATTERY_USE_CHIP_SOC 1           // 允许使用芯片 SOC，关闭时使用电压换算
+#define BOARD_BATTERY_DESIGN_CAPACITY_MAH 2000 // 电池标称容量，mAh
 #define BOARD_BATTERY_FULL_MV 4300              // 满电确认电压
 #define BOARD_BATTERY_FULL_EXIT_MV 4280         // 退出满电显示的电压，毫伏；须低于满电确认电压
 #define BOARD_BATTERY_STEP_PERCENT 5            // 电量显示步长
+#define BOARD_CX2271_SENSE_MILLIOHM 10 // CX2271 采样电阻，毫欧；启用该板的新旧电量计识别
 #define BOARD_BATTERY_LINEAR 0                  // 线性电压换算
 #define BOARD_BATTERY_DISCHARGE_MV {3300, 3481, 3565, 3624, 3663, 3702, 3757, 3828, 3919, 4021, 4211} // 424860-2000实测曲线，按1870.7mAh归一化，每10%取点，单位毫伏
 #define BOARD_CHARGE_CURRENT_OPTIONS_MA {500, 1000, 1500}  // 产品允许的充电电流档位
@@ -198,10 +207,10 @@
 
 #if CONFIG_PRODUCT_GLOBAL
 #define BOARD_DEFAULT_LANGUAGE "en-US"  // 未保存语言偏好时的默认语言
-#define BOARD_CHAT_PROVIDER_DEFAULT 2   // 默认对话云服务：0百问、1小智、2网易
+#define BOARD_CHAT_PROVIDER_DEFAULT 2   // 默认对话云服务：0百问、2网易
 #else
 #define BOARD_DEFAULT_LANGUAGE "zh-CN"  // 未保存语言偏好时的默认语言
-#define BOARD_CHAT_PROVIDER_DEFAULT 0   // 默认对话云服务：0百问、1小智、2网易
+#define BOARD_CHAT_PROVIDER_DEFAULT 0   // 默认对话云服务：0百问、2网易
 #endif
 
 #endif /* METALIO_E_INK4_PLUS_CONFIG_H */

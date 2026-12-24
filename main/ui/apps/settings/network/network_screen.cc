@@ -4,20 +4,18 @@
 #include <cstring>
 #include <string>
 #include <esp_log.h>
-#include <esp_system.h>
 #include <esp_wifi.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include "sysmgmt/system_control.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "assets/lang_config.h"
 #include "ui/apps/settings/network/network_keyboard.h"
 #include "ui/apps/settings/network/network_list.h"
 #include "ui/apps/settings/network/network_screen_priv.h"
 #include "ui/apps/settings/network/network_wifi.h"
+#include "ui/apps/settings/settings_common.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/screen_layout.h"
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_text.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
@@ -72,11 +70,8 @@ void Network_OpenStatusOverlay(const char* msg) {
             }
         }
     }, LV_EVENT_DELETE, nullptr);
-    s_window_modal.Bind(mask, [](void*) {
-        if (!Network_State().restart_pending.load()) {
-            Network_CloseStatusOverlay();
-        }
-    }, nullptr, UiModalPolicy::Dismissible, [](void*) { Network_CloseStatusOverlay(); });
+    s_window_modal.Bind(mask, [](void*) { Network_CloseStatusOverlay(); }, nullptr,
+                        UiModalPolicy::Dismissible, [](void*) { Network_CloseStatusOverlay(); });
     lv_obj_update_layout(mask);
 
     lv_obj_t* card = lv_obj_create(mask);
@@ -97,12 +92,6 @@ void Network_OpenStatusOverlay(const char* msg) {
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(lbl, UiFont(), 0);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-}
-
-void Network_SetStatusOverlayText(const char* msg) {
-    if (Network_State().ui.status_msg != nullptr) {
-        lv_label_set_text(Network_State().ui.status_msg, msg != nullptr ? msg : "");
-    }
 }
 
 void Network_OnScreenUnload(lv_event_t* /*e*/) {
@@ -313,15 +302,20 @@ lv_obj_t* NetworkScreen::Create() {
     lv_obj_t* body = lv_obj_create(scr);
     Network_Strip(body);
     Network_State().ui.list_panel = body;
-    lv_obj_set_size(body, LV_HOR_RES, LV_VER_RES - status.height);
+    const int body_height = LV_VER_RES - status.height - SettingsCreateNavigation(scr);
+    lv_obj_set_size(body, LV_HOR_RES, body_height);
     lv_obj_align(body, LV_ALIGN_TOP_MID, 0, status.height);
-    lv_obj_set_style_pad_all(body, kBodyPad, 0);
+    const auto side = ScreenPageInset(kBodyPad);
+    lv_obj_set_style_pad_hor(body, side, 0);
+    lv_obj_set_style_pad_bottom(body, kBodyPad, 0);
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(body, kBodyRowGap, 0);
+    lv_obj_set_style_pad_row(body, kScreenListGap, 0);
 
-    lv_obj_t* title = lv_label_create(body);
-    lv_label_set_text(title, LangString_NETWORK_TITLE);
-    lv_obj_set_style_text_font(title, UiFont(), 0);
+    auto* header = ScreenCreatePageHeader(body, 0);
+    auto* title = ScreenCreatePageTitle(header, LangString_NETWORK_TITLE, side);
+    if (!UiThemeIsReading()) {
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_LEFT, 0);
+    }
 
     Network_State().ui.status_lbl = lv_label_create(body);
     lv_label_set_text(Network_State().ui.status_lbl, "");
@@ -380,6 +374,7 @@ lv_obj_t* NetworkScreen::Create() {
     lv_obj_set_style_text_font(Network_State().ui.page_lbl, UiFont(), 0);
 
     Network_BuildPasswordPage(scr, status.height);
+    lv_obj_set_size(Network_State().ui.pwd_page, LV_HOR_RES, body_height);
 
     Network_RefreshPageSizes();
     Network_RebuildListPage();

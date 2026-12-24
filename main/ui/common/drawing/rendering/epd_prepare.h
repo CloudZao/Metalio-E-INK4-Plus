@@ -1,11 +1,14 @@
 #pragma once
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include "config.h"
 
 struct EpdChangeAnalysis {
-    int changed;       // 变化像素数
-    bool binary,       // 前后帧均仅包含黑白像素
-        gray_changed;  // 变化像素中包含灰度
+    int changed;              // 变化像素数
+    bool binary;              // 前后帧均为黑白，供动画路径判断
+    bool writes_gray;         // 至少一个变化像素的目标值为中间灰阶
 };
 static inline __attribute__((always_inline)) uint32_t EpdNonzeroNibbles(uint32_t value) {
     return (value | (value >> 1) | (value >> 2) | (value >> 3)) & 0x11111111u;
@@ -30,10 +33,10 @@ EpdAnalyzeChanges(const uint8_t* old, const uint8_t* target, size_t bytes) {
             }
             const uint32_t changed = EpdNonzeroNibbles(delta);
             result.changed += (changed * 0x11111111u) >> 28;
-            if (result.binary || !result.gray_changed) {
-                const uint32_t gray = EpdGrayNibbles(av) | EpdGrayNibbles(bv);
-                result.binary &= gray == 0;
-                result.gray_changed |= (gray & changed) != 0;
+            if (result.binary || !result.writes_gray) {
+                const uint32_t target_gray = EpdGrayNibbles(bv);
+                result.binary = result.binary && (target_gray | EpdGrayNibbles(av)) == 0;
+                result.writes_gray |= (target_gray & changed) != 0;
             }
         }
     }
@@ -42,10 +45,10 @@ EpdAnalyzeChanges(const uint8_t* old, const uint8_t* target, size_t bytes) {
         const unsigned av = old[i], bv = target[i], delta = av ^ bv;
         const uint32_t changed = EpdNonzeroNibbles(delta);
         result.changed += bool(delta & 15) + bool(delta & 240);
-        if (result.binary || !result.gray_changed) {
-            const uint32_t gray = EpdGrayNibbles(av) | EpdGrayNibbles(bv);
-            result.binary &= gray == 0;
-            result.gray_changed |= (gray & changed) != 0;
+        if (result.binary || !result.writes_gray) {
+            const uint32_t target_gray = EpdGrayNibbles(bv);
+            result.binary = result.binary && (target_gray | EpdGrayNibbles(av)) == 0;
+            result.writes_gray |= (target_gray & changed) != 0;
         }
     }
     return result;
@@ -106,8 +109,24 @@ static inline __attribute__((always_inline)) uint8_t EpdRevealPixel(unsigned old
         out[2 * i + 1] = (b & 240) | (a >> 4);
     }
 }
-static inline __attribute__((always_inline)) unsigned EpdL8Gray(uint8_t pixel) {
-    return (unsigned(pixel) * 15 + 127) / 255;
+
+static_assert(BOARD_DISPLAY_GRAY_GAMMA > 0);
+inline constexpr auto kEpdOutputL8 = [] {
+    std::array<uint8_t, 256> table{};
+    for (size_t i = 0; i < table.size(); ++i) {
+        table[i] = static_cast<uint8_t>(std::pow(i / 255.0, BOARD_DISPLAY_GRAY_GAMMA) * 255.0 + 0.5);
+    }
+    return table;
+}();
+
+static inline __attribute__((always_inline)) unsigned EpdL8Gray(uint8_t pixel, unsigned opacity = 255,
+                                                               unsigned background = 0) {
+    unsigned value = kEpdOutputL8[pixel];
+    // 透明壁纸的底图已是校正后的 4 位面板灰度，只对新像素应用输出曲线。
+    if (opacity != 255) {
+        value = (value * opacity + background * 17 * (255 - opacity) + 127) / 255;
+    }
+    return (value * 15 + 127) / 255;
 }
 
 // 通用回退共用像素内核，常用横竖屏路径保留成对写入。

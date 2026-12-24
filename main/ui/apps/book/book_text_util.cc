@@ -21,17 +21,9 @@ void FormatHomeDurationShort(char* out, size_t out_sz, uint32_t seconds) {
     if (out == nullptr || out_sz == 0) {
         return;
     }
-    if (seconds < 60u) {
-        std::snprintf(out, out_sz, "0m");
-        return;
-    }
-    const uint32_t total_min = seconds / 60u;
-    if (total_min < 60u) {
-        std::snprintf(out, out_sz, "%um", static_cast<unsigned>(total_min));
-        return;
-    }
-    const double hours = static_cast<double>(seconds) / 3600.0;
-    std::snprintf(out, out_sz, "%.1fh", hours);
+    const bool hours = seconds >= 3600u;
+    const double duration = static_cast<double>(seconds) / (hours ? 3600.0 : 60.0);
+    std::snprintf(out, out_sz, "%.1f%c", duration, hours ? 'h' : 'm');
 }
 
 // 首页统计读取已有摘要，单本进度仅使用可见项缓存。
@@ -263,34 +255,34 @@ int Book_CachedProgressX10OrZero(const char* book_abs_path) {
     return v > 1000 ? 1000 : v;
 }
 
+bool Book_UpdateProgressPctBadge(lv_obj_t* badge, int pct_x10) {
+    auto* label = lv_obj_get_child(badge, 0);
+    const auto* font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+    char text[12];
+    if (pct_x10 >= 1000) {
+        std::snprintf(text, sizeof(text), "100%%");
+    } else {
+        std::snprintf(text, sizeof(text), "%d.%d%%", pct_x10 / 10, pct_x10 % 10);
+    }
+    if (std::strcmp(lv_label_get_text(label), text) == 0) {
+        return false;
+    }
+    lv_label_set_text(label, text);
+    lv_obj_set_size(badge, ScreenMeasureTextWidth(font, text) + 8, font->line_height + 4);
+    return true;
+}
+
 lv_obj_t* Book_CreateProgressPctBadge(lv_obj_t* parent, int pct_x10) {
     if (parent == nullptr || pct_x10 < 0) {
         return nullptr;
-    }
-    if (pct_x10 > 1000) {
-        pct_x10 = 1000;
     }
     const lv_font_t* badge_font = Book_ItemFont();
     if (badge_font == nullptr) {
         return nullptr;
     }
 
-    // 与书架列表尾栏一致：12.3% / 100%
-    char txt[12];
-    if (pct_x10 >= 1000) {
-        std::snprintf(txt, sizeof(txt), "100%%");
-    } else {
-        std::snprintf(txt, sizeof(txt), "%d.%d%%", pct_x10 / 10, pct_x10 % 10);
-    }
-
-    constexpr lv_coord_t kPadX = 4;
-    constexpr lv_coord_t kPadY = 2;
-    const lv_coord_t tw = ScreenMeasureTextWidth(badge_font, txt);
-    const lv_coord_t th = badge_font->line_height;
-
     lv_obj_t* badge = lv_obj_create(parent);
     lv_obj_remove_style_all(badge);
-    lv_obj_set_size(badge, tw + kPadX * 2, th + kPadY * 2);
     lv_obj_set_style_bg_color(badge, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(badge, UiColorForeground(), 0);
@@ -300,11 +292,11 @@ lv_obj_t* Book_CreateProgressPctBadge(lv_obj_t* parent, int pct_x10) {
     lv_obj_clear_flag(badge, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t* lbl = lv_label_create(badge);
-    lv_label_set_text(lbl, txt);
     lv_obj_set_style_text_font(lbl, badge_font, 0);
     lv_obj_set_style_text_color(lbl, UiColorForeground(), 0);
     lv_obj_clear_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(lbl);
+    Book_UpdateProgressPctBadge(badge, pct_x10);
     return badge;
 }
 

@@ -55,7 +55,6 @@ bool Sc7a20h::Begin(const power_i2c_t* bus, uint8_t addr) {
 
     uint8_t who = 0;
     if (ReadRegs(kRegWhoAmI, &who, 1)) {
-        last_who_am_i_ = who;
         bool known = false;
         for (uint8_t v : kWhoAmIKnown) {
             if (who == v) {

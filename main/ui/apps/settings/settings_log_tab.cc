@@ -119,8 +119,8 @@ static void OnUploadClicked(lv_event_t* e) {
     SettingsLogUpload_Start();
 }
 
-static void OnClearClicked(lv_event_t* e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || s_clearing.load() || SettingsLogUpload_IsActive()) {
+static void ClearLogs() {
+    if (s_clearing.load() || SettingsLogUpload_IsActive()) {
         return;
     }
     s_clearing.store(true);
@@ -130,6 +130,9 @@ static void OnClearClicked(lv_event_t* e) {
     if (!TaskExecutor::Schedule(
             []() {
                 const bool ok = SdLogWriter_Clear();
+                if (!ok) {
+                    ESP_LOGE("SettingsLog", "operation=clear stage=storage result=failed");
+                }
                 auto* display = Board::GetInstance().GetDisplay();
                 DisplayLockGuard lock(display);
                 s_clearing.store(false);
@@ -146,7 +149,15 @@ static void OnClearClicked(lv_event_t* e) {
             TaskDomain::Storage)) {
         s_clearing.store(false);
         RefreshOptions();
+        ESP_LOGE("SettingsLog", "operation=clear stage=schedule result=rejected");
         ScreenShowToast(LangString_SETTINGS_LOG_CLEAR_FAIL);
+    }
+}
+
+static void OnClearClicked(lv_event_t* event) {
+    if (lv_event_get_code(event) == LV_EVENT_CLICKED && !SettingsLogUpload_IsActive()) {
+        ScreenConfirmDelete(lv_obj_get_screen(lv_event_get_target_obj(event)), ClearLogs,
+                            LangString_SETTINGS_LOG_CLEAR_CONFIRM);
     }
 }
 

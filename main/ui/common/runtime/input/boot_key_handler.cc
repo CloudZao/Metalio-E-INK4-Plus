@@ -19,7 +19,7 @@
 #define TAG "BootKey"
 
 enum class BootKeyDispatchPhase {
-    Action, // 点击、双击或长按
+    Action, // 长按动作
     PressDown, // 记录按下是否交给业务
     PressUp // 已交付按下的收尾，不被后来打开的窗口截断
 };
@@ -79,22 +79,6 @@ void BootKey_OnPressUp() {
     const char* screen = VkKey_ActiveScreen();
     // 按下已交给业务时，松手仍须结束原操作；新弹窗不能截断录音等资源收尾。
     DispatchBootAction(VkKey_GetBootPressUp(screen), "press-up", screen, BootKeyDispatchPhase::PressUp);
-}
-
-void BootKey_OnClick() {
-    if (OtaBlocks() || s_long_press_fired.load()) {
-        return;
-    }
-    const char* screen = VkKey_ActiveScreen();
-    DispatchBootAction(VkKey_GetBootClick(screen), "short-press", screen);
-}
-
-void BootKey_OnDoubleClick() {
-    if (OtaBlocks() || s_long_press_fired.load()) {
-        return;
-    }
-    const char* screen = VkKey_ActiveScreen();
-    DispatchBootAction(VkKey_GetBootDoubleClick(screen), "double-click", screen);
 }
 
 void BootKey_OnLongPress() {

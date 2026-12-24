@@ -13,6 +13,7 @@
 #include "config.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
 constexpr const char* TAG = "WallpaperScreen";
 constexpr const char* kScreenId = "wallpaper";
@@ -25,12 +26,7 @@ constexpr lv_coord_t kFooterH = UiSy(36);
 constexpr lv_coord_t kActionH = UiSy(52);
 constexpr lv_coord_t kDeleteH = UiSy(48);
 constexpr lv_coord_t kPreviewGap = UiSy(12);  // 设置页纵向间距
-constexpr lv_coord_t kWpMultiBtnH = UiSy(36);
-constexpr lv_coord_t kWpUnderlineH = 2;
-constexpr lv_coord_t kWpUnderlinePadHor = UiSx(5);
-constexpr lv_coord_t kWpMultiDotSize = UiSx(6);
 constexpr lv_coord_t kWpCheckSize = UiSx(24);
-constexpr int64_t kWpSuppressRowClickUs = 400000;
 constexpr uint64_t kWpCheckPaintDebounceUs = 280000;
 constexpr int kGridCols = 3;
 constexpr int kGridRows = 3;
@@ -39,8 +35,6 @@ constexpr lv_coord_t kGridRowGap = UiSy(20);
 constexpr lv_coord_t kCoverRadius = UiSx(12);
 constexpr lv_coord_t kBtnRadius = 999;      // 胶囊
 constexpr lv_coord_t kGridFrameBorder = 2;  // 网格缩略外框；≥2px 减轻 DU 残影
-constexpr lv_coord_t kGridCellWDefault = UiSx(120);
-constexpr lv_coord_t kGridCoverHDefault = UiSy(160);
 constexpr lv_coord_t kPreviewMetaH = UiSy(36);
 constexpr lv_coord_t kPreviewBtnRowH = UiSy(48);
 constexpr lv_coord_t kPreviewChipH = UiSy(32);
@@ -72,15 +66,16 @@ struct WallpaperUiState {
         lv_obj_t* list_body = nullptr;
         lv_obj_t* list_host = nullptr;
         lv_obj_t* list_empty = nullptr;
-        lv_obj_t* page_lbl = nullptr;   // 页码；多选时靠右下
-        lv_obj_t* multi_bar = nullptr;  // 取消 / 全选 / 移除
+        lv_obj_t* manage_button = nullptr; // 阅读主题的管理开关
+        lv_obj_t* footer = nullptr;
+        lv_obj_t* page_lbl = nullptr;
+        lv_obj_t* multi_bar = nullptr;
         lv_obj_t* status_label = nullptr;
         lv_obj_t* preview_body = nullptr;
         lv_obj_t* preview_title = nullptr;
         lv_obj_t* preview_meta = nullptr;
         lv_obj_t* preview_status = nullptr;
         lv_obj_t* preview_img = nullptr;
-        lv_obj_t* preview_img_host = nullptr;
         lv_obj_t* actions_row = nullptr;
         lv_obj_t* actions_normal_row = nullptr;
         lv_obj_t* actions_adjust_row = nullptr;
@@ -105,6 +100,7 @@ struct WallpaperUiState {
         lv_obj_t* dialog_mask = nullptr;
     } ui;
 
+    UiPageLifecycle lifecycle;
     std::atomic<bool> screen_alive{false};
     bool sd_ready = false;
     StorageError storage_error; // 介质或目录准备失败原因
@@ -115,6 +111,7 @@ struct WallpaperUiState {
     std::atomic<bool> decode_paused{false};      // 待机时禁止加载图片
     std::string shutdown_name;
     std::string standby_name;
+    std::string reading_name;
     WallpaperRequest request; // 页面只接收结果，业务持有操作及执行状态
     uint32_t request_epoch = 0;
     uint32_t request_generation = 0;
@@ -135,11 +132,9 @@ struct WallpaperUiState {
         int list_per_page = kGridCols * kGridRows;
         bool multi = false;
         std::vector<std::string> selected;  // 已选壁纸文件名，跨页保留
-        int64_t suppress_click_until_us = 0;
-        int suppress_click_idx = -1;
         lv_coord_t body_h = 0;
-        lv_coord_t grid_cell_w = kGridCellWDefault;
-        lv_coord_t grid_cover_h = kGridCoverHDefault;
+        lv_coord_t grid_cell_w = 0;
+        lv_coord_t grid_cover_h = 0;
         std::vector<FileEntry> files;
         std::vector<std::unique_ptr<RasterImage>> thumbs;
     } list;
@@ -149,6 +144,7 @@ struct WallpaperUiState {
         RasterImage* raster = nullptr;
         RasterImage* base = nullptr;  // 调整态相对原预览的叠加基准
         bool adjust_open = false;
+        bool retry_load = false; // 首帧完成后遇到上一批解码尚未退出
         bool enable_for_standby = false;                          // 显示方式弹窗对应待机或关机配置
         ImageDecodeError decode_error = ImageDecodeError::kNone;  // 当前预览的解码错误
         uint8_t rot_cw = 0;                                       // 相对原图顺时针 90° 次数 0..3
@@ -182,14 +178,14 @@ bool Wallpaper_ReturnToReading(bool request);
 /** @brief 切换壁纸页 UI 模式 */
 void ShowMode(UiMode mode);
 
+/** @brief 按偏移切换壁纸页，返回当前方向是否仍可继续翻页。 */
+bool WallpaperPageRepeatStep(int page_delta);
+
 /** @brief 壁纸页盖板键短按 */
 bool Wallpaper_OnVkKey(const char* key);
 
 /** @brief 壁纸页盖板键长按 */
 bool Wallpaper_OnVkKeyLongPress(const char* key);
-
-/** @brief 壁纸页盖板键抬起 */
-bool Wallpaper_OnVkKeyPressUp(const char* key);
 
 /** @brief 壁纸页删除事件 */
 void Wallpaper_OnScreenDeleted(lv_event_t* e);

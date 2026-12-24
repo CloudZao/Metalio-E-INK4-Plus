@@ -31,7 +31,7 @@ static void SetPreparationStage(ReaderPageStage next) {
 static void RenderPreparedPage(ReaderPageJob& work) {
     auto& result = *work.result;
     SetPreparationStage(ReaderPageStage::kBackground);
-    if (result.ok && work.background && work.height > 0) {
+    if (result.ok && result.background_mode && work.height > 0) {
         result.background = work.background_image;
         if (!result.background) {
             result.background = std::make_shared<RasterImage>();
@@ -39,7 +39,7 @@ static void RenderPreparedPage(ReaderPageJob& work) {
             image.width = work.screen_width;
             image.height = work.screen_height;
             image.pixels.resize(static_cast<size_t>(image.width) * image.height, 255);
-            if (work.background == 3) {
+            if (result.background_mode == 3) {
                 char path[SD_FILE_PATH_CAPACITY] = {};
                 RasterImage decoded;
                 if (Wallpaper_TryResolveReadingWallpaperPath(path, sizeof(path)) &&
@@ -64,7 +64,7 @@ static void RenderPreparedPage(ReaderPageJob& work) {
                     }
                     for (int x = 0; x < image.width; ++x) {
                         image.pixels[y * image.width + x] =
-                            ReadingBackgroundPixel(work.background, x, y, image.width, image.height);
+                            ReadingBackgroundPixel(result.background_mode, x, y, image.width, image.height);
                     }
                 }
             }

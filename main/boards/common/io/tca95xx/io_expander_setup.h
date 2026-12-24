@@ -8,3 +8,6 @@
  * @return true 扩展器可用
  */
 bool IoExpanderSetup_Init(i2c_master_bus_handle_t* bus);
+
+/** @brief 设置触摸控制器复位电平。 */
+esp_err_t IoExpanderSetup_SetTouchReset(int level);

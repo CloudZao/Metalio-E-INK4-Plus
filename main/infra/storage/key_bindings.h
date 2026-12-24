@@ -34,6 +34,7 @@ enum class BindingAction : uint8_t {
     Previous,       // 上一页
     Next,           // 下一页
     Shutdown,       // 软件关机
+    RejectCall,     // 来电振铃时拒接，其他状态执行同键的全局功能
     Count           // 功能数量
 };
 
@@ -46,7 +47,8 @@ constexpr BindingMask BindingBit(BindingAction action) {
 
 constexpr BindingMask kBindingLocalActions = BindingBit(BindingAction::OpenAi) | BindingBit(BindingAction::Record) |
     BindingBit(BindingAction::ReaderSettings) | BindingBit(BindingAction::Interrupt) |
-    BindingBit(BindingAction::Previous) | BindingBit(BindingAction::Next); // 仅在适用页面执行的功能
+    BindingBit(BindingAction::Previous) | BindingBit(BindingAction::Next) |
+    BindingBit(BindingAction::RejectCall); // 仅在适用页面执行的功能
 
 /** @brief 切换所选功能，保留兼容功能并替换同一作用范围内的冲突功能。 */
 BindingMask KeyBindingsCandidate(BindingMask current, BindingAction action);
@@ -78,6 +80,12 @@ bool KeyBindingsGesturesEnabled();
 
 /** @brief 在存储工作线程保存并应用手势开关；无卡仅本次生效，失败保留原值。 */
 BindingSaveResult KeyBindingsSetGesturesEnabled(bool enabled);
+
+/** @brief 查询按键拒接后是否保持唤醒，默认开启。 */
+bool KeyBindingsRejectKeepsAwake();
+
+/** @brief 在存储工作线程保存拒接后保持唤醒开关，失败保留原值。 */
+BindingSaveResult KeyBindingsSetRejectKeepsAwake(bool enabled);
 
 /** @brief 在存储工作线程加载 SD 配置；缺文件时创建默认值，介质暂忙返回 false 供重试。 */
 bool KeyBindingsPollStorage();

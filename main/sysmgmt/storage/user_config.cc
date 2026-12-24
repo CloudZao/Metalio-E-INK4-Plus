@@ -10,34 +10,47 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string_view>
 #include <strings.h>
-#include <vector>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 #include <cJSON.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <nvs.h>
+#include <ssid_manager.h>
 #include "config.h"
 #include "assets/lang_config.h"
 #include "boards/common/bus/flash_access.h"
 #include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/storage/sd_access.h"
+#include "boards/common/storage/sd_log_writer.h"
+#include "boards/common/storage/usb_virtual_disk.h"
+#include "business/audiobook/audiobook_prefs.h"
+#include "business/audiobook/audiobook_voices.h"
 #include "business/reader/book_reader_prefs.h"
 #include "business/reader/book_home_snapshot.h"
+#include "business/device_profile.h"
+#include "business/transfer/sd_files.h"
 #include "infra/diagnostics/firmware_memory.h"
 #include "infra/platform/system_info.h"
 #include "infra/storage/file_write.h"
 #include "infra/storage/sd_paths.h"
 #include "infra/storage/settings.h"
 #include "sysmgmt/power/policy/power_policy.h"
+#include "sysmgmt/system_control.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "user_config.h"
 
 static constexpr const char* TAG = "UserConfig";
+static_assert(HomeStyleSupported(BOARD_HOME_STYLE_DEFAULT));
 static constexpr int kFullRefreshOptions[] = BOARD_DISPLAY_FULL_REFRESH_OPTIONS;
 static constexpr size_t kInternalWorkingBytes = 4 * 1024; // 文件与 NVS 操作的内部 RAM 工作余量
 static constexpr uint8_t kResetFilesPending = 3; // 系统配置与阅读摘要的待恢复位
 static constexpr uint8_t kResetNvsPending = 4; // 本机默认值尚未完整提交
+static constexpr uint8_t kResetPrivatePending = 8; // 清除独立的本机数据，旧版待同步请求不含此位
+static constexpr uint8_t kResetWifiPending = 16; // 无卡恢复时，空网络列表仍需写回 SD 卡
 enum class ConfigKind {
     Integer, // NVS i32；pager 开关沿用 u8
     Boolean, // JSON 布尔值，对应 NVS u8
@@ -47,7 +60,7 @@ enum class ConfigKind {
 enum class ConfigScope {
     Shared, // 系统共享配置
     Board, // 当前板卡共用参数
-    Device, // 当前 MAC 对应的屏幕参数
+    Device, // 当前 MAC 对应的硬件参数
     Reading, // 阅读摘要文件的共享数据
 };
 enum class ConfigRead {
@@ -57,8 +70,8 @@ enum class ConfigRead {
     Unavailable, // 读取或内存失败，不允许重置
 };
 struct ConfigField {
-    const char* ns; // 原 NVS 命名空间
-    const char* key; // 原 NVS 键名
+    const char* ns; // NVS 命名空间
+    const char* key; // NVS 与 JSON 共用的键名
     ConfigKind kind; // JSON 类型及 NVS 编码方式
     ConfigScope scope; // 共享、板卡、设备或阅读摘要归属
     int initial; // 数值及布尔默认值
@@ -73,12 +86,14 @@ struct ConfigField {
 #define CFG_SCREEN(key, value, low, high) {"screen", key, ConfigKind::Integer, ConfigScope::Device, value, low, high}
 #define CFG_READING(key, kind, value, text, limit) {"reader", key, ConfigKind::kind, ConfigScope::Reading, value, 0, limit, text}
 static const ConfigField kFields[] = {
-    CFG_TEXT("ui", "language", LANG_DEFAULT_CODE, 5),
+    {kBoardUiNvsNamespace, "language", ConfigKind::String, ConfigScope::Board, 0, 0, 5, LANG_DEFAULT_CODE},
+    {kBoardUiNvsNamespace, "setup_done", ConfigKind::Integer, ConfigScope::Board, -1, -1, 0},
     CFG_BOOL("display", "dark", BOARD_THEME_DARK_DEFAULT),
-    CFG_INT("display", "card_style", BOARD_HOME_STYLE_DEFAULT, 0, 4),
+    CFG_INT("display", "card_style", BOARD_HOME_STYLE_DEFAULT, kHomeStyleWhite, kHomeStyleCount - 1),
     CFG_TEXT("display", "system_font", "", SD_FILE_NAME_MAX_BYTES),
     CFG_BOOL("display", "haptic", true),
     CFG_INT("display", "haptic_lvl", 0, 0, 2),
+    CFG_BOOL("sms", "vib", true),
     CFG_BOOL("display", "sd_log", true),
     CFG_INT("frontlight", "brightness", 40, 0, 100),
     CFG_INT("frontlight", "warmth", 50, 0, 100),
@@ -114,11 +129,19 @@ static const ConfigField kFields[] = {
     CFG_INT("reader", "hide_prog", 0, 0, 1),
     CFG_INT("reader", "page_turn", BOARD_READER_PAGE_TURN_DEFAULT, 0, 2),
     CFG_INT("reader", "auto_turn_s", BOARD_READER_AUTO_TURN_SECONDS, BOARD_READER_AUTO_TURN_MIN_SECONDS, BOARD_READER_AUTO_TURN_MAX_SECONDS),
+    CFG_INT("reader", "auto_turn", 0, 0, 1),
     CFG_INT("reader", "shake_turn", 0, 0, 1),
     CFG_INT("reader", "shake_level5", 3, 1, 5),
     CFG_TEXT("reader", "tap_zones", "123123123", 9),
     CFG_INT("reader", "shelf_view", 0, 0, 1),
     CFG_INT("reader", "shelf_pct", 0, 0, 1),
+    CFG_BOOL("audiobook", "enabled", false),
+    CFG_INT("audiobook", "spd", kAudiobookSpeedDefault, kAudiobookSpeedMin, kAudiobookSpeedMax),
+    CFG_TEXT("audiobook", "per", kAudiobookDefaultPer, 64),
+    CFG_TEXT("audiobook", "name", kAudiobookDefaultVoiceName, 128),
+    CFG_INT("audiobook", "timer", 0, 0, kAudiobookTimerMaxMinutes),
+    CFG_BOOL("audiobook", "timer_custom", false),
+    CFG_INT("audiobook", "custom_timer", 30, 1, kAudiobookTimerMaxMinutes),
     CFG_INT("power", "cpu_mode", BOARD_CPU_MODE_DEFAULT, 0, 2),
     CFG_INT("power", "net_grace_s", BOARD_NET_GRACE_SECONDS, 0, INT32_MAX),
     CFG_INT("power", "standby_off_s", BOARD_STANDBY_OFF_SECONDS, 1, INT32_MAX),
@@ -134,13 +157,16 @@ static const ConfigField kFields[] = {
     CFG_TEXT("wallpaper", "reading", "", SD_FILE_NAME_MAX_BYTES),
     CFG_BOOL("wallpaper", "off_overlay", false),
     CFG_BOOL("wallpaper", "stb_overlay", false),
-    CFG_INT("clock", "offset", 1000000, -50400, 1000000),
+    CFG_INT("clock", "offset", 28800, -50400, 1000000),
     CFG_TEXT("clock", "timezone", "", 96),
-    CFG_INT("chat_cloud", "provider", BOARD_CHAT_PROVIDER_DEFAULT, 0, 2),
-    CFG_BOOL("chat_cloud", "xz_tts", true),
-    CFG_BOOL("chat_cloud", "yx_tts", true),
+    CFG_BOOL("clock", "auto_time", true),
+    {kChatCloudNvsNamespace, "provider", ConfigKind::Integer, ConfigScope::Board, BOARD_CHAT_PROVIDER_DEFAULT, 0, 2},
+    {kChatCloudNvsNamespace, "yx_tts", ConfigKind::Boolean, ConfigScope::Board, true, 0, 1},
     CFG_TEXT("ota", "skip_ver", "", 0),
     CFG_TEXT("app_store", "server", "", 0),
+#ifdef BOARD_CX2271_SENSE_MILLIOHM
+    {"battery", "gauge", ConfigKind::Integer, ConfigScope::Device, -1, -1, 1},
+#endif
     CFG_SCREEN("full_refresh_n", BOARD_DISPLAY_PARTIALS_PER_FULL, 1, INT32_MAX - 2),
 #if CONFIG_IDF_TARGET_ESP32S31
     CFG_SCREEN("refresh_profile", BOARD_REFRESH_PROFILE_DEFAULT, 0, 2),
@@ -389,6 +415,9 @@ static bool ValidValue(const ConfigField& field, const cJSON* value) {
         return false;
     }
     const int number = value->valueint;
+    if (HasKey(field, "provider") && !std::strcmp(field.ns, kChatCloudNvsNamespace)) {
+        return number == 0 || number == 2;
+    }
     if (HasKey(field, "offset") && !std::strcmp(field.ns, "clock")) {
         return number == 1000000 || number <= 50400;
     }
@@ -414,7 +443,7 @@ static bool ValidValue(const ConfigField& field, const cJSON* value) {
     if (HasKey(field, "standby_off_s")) {
         return std::find(std::begin(kPowerPolicyStandbyOffOptionsSec), std::end(kPowerPolicyStandbyOffOptionsSec), number) != std::end(kPowerPolicyStandbyOffOptionsSec);
     }
-    if (field.scope == ConfigScope::Board) {
+    if (HasKey(field, "current_ma") || HasKey(field, "ichg_ma")) {
         constexpr int options[] = BOARD_CHARGE_CURRENT_OPTIONS_MA;
         return std::find(std::begin(options), std::end(options), number) != std::end(options);
     }
@@ -480,8 +509,17 @@ static cJSON* FieldOwner(cJSON* root, ConfigScope scope, bool create) {
     return device.release();
 }
 
+// 板型标识已区分国内版和国际版，JSON 分组名无需再带版本后缀。
+static const char* ProductGroup(std::string_view ns) {
+    if (ns == kBoardUiNvsNamespace) {
+        return "ui";
+    }
+    return ns == kChatCloudNvsNamespace ? "chat_cloud" : nullptr;
+}
+
 static cJSON* FieldGroup(cJSON* root, const ConfigField& field, bool create) {
-    return ConfigChild(FieldOwner(root, field.scope, create), field.ns, create);
+    const char* group = field.scope == ConfigScope::Board ? ProductGroup(field.ns) : nullptr;
+    return ConfigChild(FieldOwner(root, field.scope, create), group ? group : field.ns, create);
 }
 
 static bool PutField(cJSON* root, const ConfigField& field, cJSON* value) {
@@ -668,9 +706,49 @@ static bool StoreResetPending(uint8_t pending) {
     return true;
 }
 
+static bool ClearPrivateNvs() {
+    if (!SsidManager::GetInstance().Clear(s_reset_pending & kResetWifiPending)) {
+        s_failure_logged = true;
+        return false;
+    }
+    // 本项目仅翻页器使用片上 NimBLE。启动复查在协议栈初始化、配对导入之前完成。
+    ConfigNvsBatch existing;
+    ConfigNvsBatch batch(true);
+    for (const char* ns : {
+        #if CONFIG_BOARD_TYPE_METALIO_E_INK_4
+        "bq27220", // 固定型号没有触发重新配置的型号字段。
+        #endif
+        "nimble_bond", "weather", "telephony", "workbuddy",
+        "websocket", "mqtt", "yx_websocket", "yx_mqtt", "factory_test"}) {
+        s_failure_stage = ns;
+        // 只读探测，避免为未使用的服务创建永久占用 NVS 的空命名空间。
+        s_nvs_error = existing.Open(ns);
+        if (s_nvs_error == ESP_ERR_NVS_NOT_FOUND) {
+            continue;
+        }
+        if (s_nvs_error == ESP_OK) {
+            s_nvs_error = batch.Open(ns);
+        }
+        if (s_nvs_error != ESP_OK) {
+            return false;
+        }
+        batch.error = !std::strcmp(ns, "factory_test") ? nvs_erase_key(batch.handle, "aging_restarts")
+                                                       : nvs_erase_all(batch.handle);
+        batch.dirty = batch.error == ESP_OK;
+        if (!CommitNvs(batch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool ApplyPendingDefaults() {
     if (!(s_reset_pending & kResetNvsPending)) {
         return true;
+    }
+    s_failure_logged = false;
+    if ((s_reset_pending & kResetPrivatePending) && !ClearPrivateNvs()) {
+        return false;
     }
     s_failure_stage = "reset_nvs";
     {
@@ -685,7 +763,11 @@ static bool ApplyPendingDefaults() {
             return false;
         }
     }
-    return StoreResetPending(s_reset_pending & ~kResetNvsPending);
+    // 恢复期间保留本机标记，启动复查后再清除，防止旧会话在重启前写回数据。
+    if (s_initialized.load() && (s_reset_pending & kResetPrivatePending)) {
+        return true;
+    }
+    return StoreResetPending(s_reset_pending & kResetFilesPending);
 }
 
 static ConfigRead ReadJson(const std::string& path, ConfigJson& root) {
@@ -802,6 +884,39 @@ static ConfigRead ReadJson(const std::string& path, ConfigJson& root) {
     return ConfigRead::Ok;
 }
 
+static bool RemoveSharedProductPreferences(cJSON* root) {
+    bool removed = false;
+    for (cJSON* shared = cJSON_IsObject(root) ? root->child : nullptr; shared; shared = shared->next) {
+        if (!cJSON_IsObject(shared) || !shared->string || std::strcmp(shared->string, "shared")) {
+            continue;
+        }
+        // 按节点删除，避免重复分组或字段只清理首项。
+        cJSON* next_group;
+        for (cJSON* group = shared->child; group; group = next_group) {
+            next_group = group->next;
+            const std::string_view name = group->string ? group->string : "";
+            const bool ui = name == "ui";
+            if (!cJSON_IsObject(group) || (!ui && name != "chat_cloud")) {
+                continue;
+            }
+            cJSON* next_field;
+            for (cJSON* field = group->child; field; field = next_field) {
+                next_field = field->next;
+                const std::string_view key = field->string ? field->string : "";
+                if (ui ? (key == "language" || key == "setup_done") : (key == "provider" || key == "yx_tts")) {
+                    cJSON_Delete(cJSON_DetachItemViaPointer(group, field));
+                    removed = true;
+                }
+            }
+            if (!group->child) {
+                cJSON_Delete(cJSON_DetachItemViaPointer(shared, group));
+                removed = true;
+            }
+        }
+    }
+    return removed;
+}
+
 static bool RemoveUuid(cJSON* root) {
     bool removed = false;
     cJSON* boards = cJSON_GetObjectItemCaseSensitive(root, "boards");
@@ -909,8 +1024,9 @@ static bool ImportJson(cJSON* root, bool reading, bool defaults) {
         return false;
     }
     if (invalid) {
+        const char* group = ProductGroup(first_invalid->ns);
         ESP_LOGW(TAG, "operation=load file=%s invalid_fields=%u first=%s.%s reason=%s action=use_defaults; JSON retained",
-                 reading ? "reader_data" : "sys_config", invalid, first_invalid->ns, first_invalid->key, first_reason);
+                 reading ? "reader_data" : "sys_config", invalid, group ? group : first_invalid->ns, first_invalid->key, first_reason);
     }
     return true;
 }
@@ -987,13 +1103,23 @@ static bool SyncFile(bool reading) {
     }
     bool write = created || restoring;
     if (!reading) {
+        write |= RemoveSharedProductPreferences(root.get());
         write |= RemoveUuid(root.get());
     }
     {
         ConfigNvsBatch batch;
         for (size_t i = 0; i < kFieldCount; ++i) {
             const auto& field = kFields[i];
-            if (IsReading(field) != reading || !(created || restoring || seed[static_cast<size_t>(field.scope)] || (!fresh && dirty[i]))) {
+            if (IsReading(field) != reading) {
+                continue;
+            }
+            bool export_field = created || restoring || seed[static_cast<size_t>(field.scope)] || (!fresh && dirty[i]);
+            // 已有板卡节点可能只含充电参数，逐项补齐当前版本的偏好。
+            if (!export_field && fresh && field.scope == ConfigScope::Board && ProductGroup(field.ns)) {
+                cJSON* group = FieldGroup(root.get(), field, false);
+                export_field = !ConfigItem(group, field.key) && !s_invalid_structure;
+            }
+            if (!export_field) {
                 continue;
             }
             s_failure_stage = "export_nvs";
@@ -1030,6 +1156,42 @@ static bool SyncFile(bool reading) {
     return true;
 }
 
+static bool ClearPrivateFiles() {
+    // 不递归删除 telephony，保留用户上传的铃声。
+    for (const char* path : {SD_PATH_SMS, SD_PATH_CHAT_LOG, SD_PATH_A2UI_CACHE}) {
+        struct stat info{};
+        if (stat(path, &info) != 0) {
+            if (errno == ENOENT) {
+                continue;
+            }
+            ESP_LOGE(TAG, "operation=reset stage=stat_history errno=%d", errno);
+            return false;
+        }
+        const auto result = SdFileDelete(path, true, nullptr, nullptr);
+        if (result != SdFileStatus::Ok) {
+            ESP_LOGE(TAG, "operation=reset stage=delete_history status=%d", int(result));
+            return false;
+        }
+    }
+    if (!SdLogWriter_Clear()) {
+        ESP_LOGE(TAG, "operation=reset stage=clear_logs errno=%d", errno);
+        return false;
+    }
+    // 先移除各写入器的暂存和备份文件，避免启动时恢复旧配置。
+    for (const char* path : {
+             SD_PATH_PHONE_CONTACTS ".tmp", SD_PATH_PHONE_CONTACTS ".backup", SD_PATH_PHONE_CONTACTS,
+             SD_PATH_CALL_LOG ".tmp", SD_PATH_CALL_LOG ".backup", SD_PATH_CALL_LOG,
+             SD_PATH_BT_AUDIO_DEVICES ".tmp", SD_PATH_BT_AUDIO_DEVICES ".backup", SD_PATH_BT_AUDIO_DEVICES,
+             SD_PATH_KEY_BINDINGS ".tmp", SD_PATH_KEY_BINDINGS ".backup", SD_PATH_KEY_BINDINGS,
+             SD_PATH_WIFI_CONFIG ".tmp", SD_PATH_WIFI_CONFIG ".bak", SD_PATH_WIFI_CONFIG}) {
+        if (unlink(path) != 0 && errno != ENOENT) {
+            ESP_LOGE(TAG, "operation=reset stage=remove_config errno=%d", errno);
+            return false;
+        }
+    }
+    return true;
+}
+
 static void SyncConfigs() {
     if (s_restart_pending.load()) {
         return;
@@ -1060,7 +1222,7 @@ static void SyncConfigs() {
         return;
     }
     if (!ApplyPendingDefaults()) {
-        if (!s_files[0].failed) {
+        if (!s_failure_logged && (!s_files[0].failed || (s_reset_pending & kResetPrivatePending))) {
             ESP_LOGE(TAG, "operation=reset stage=%s code=%d; retry retained", s_failure_stage, int(s_nvs_error));
         }
         s_files[0].failed = s_files[1].failed = true;
@@ -1182,7 +1344,10 @@ void UserConfigRetry() try {
         UserConfigInitialize();
         return;
     }
-    SyncConfigs();
+    // 独立数据只在确认恢复或开机时清理，普通同步不能续跑失败的清理。
+    if (!(s_reset_pending & kResetPrivatePending)) {
+        SyncConfigs();
+    }
 } catch (const std::bad_alloc&) {
     if (!s_memory_deferred) {
         ESP_LOGW(TAG, "operation=sync result=no_memory; retry retained");
@@ -1190,7 +1355,7 @@ void UserConfigRetry() try {
     }
 }
 
-bool UserConfigRestoreDefaults() try {
+bool UserConfigRestoreDefaults(unsigned generation) try {
     if (!TaskExecutor::IsCurrent(TaskDomain::Storage)) {
         ESP_LOGE(TAG, "operation=reset reason=storage_task_required");
         return false;
@@ -1199,26 +1364,46 @@ bool UserConfigRestoreDefaults() try {
         UserConfigInitialize();
     }
     PowerNeedHold awake(PowerNeed::StandbyInhibit);
-    FlashCacheGuard flash;
-    if (!s_initialized.load() || !ConfigMemoryAvailable() ||
-        !StoreResetPending(kResetFilesPending | kResetNvsPending)) {
+    const auto status = SdAccessStatus();
+    const auto& usb = UsbVirtualDisk::GetInstance();
+    if (!s_initialized.load() || !ConfigMemoryAvailable() || usb.IsBusy() || usb.IsGadgetActive() ||
+        status.code == StorageErrorCode::Busy || status.code == StorageErrorCode::UsbOwned) {
+        ESP_LOGW(TAG, "operation=reset stage=admission storage=%d", int(status.code));
+        return false;
+    }
+    // 只清理确认时的介质，不把删除个人文件的操作挂到下次插卡。
+    SdAccessTransition exclusive;
+    if (!exclusive || generation != SdAccessMountGeneration()) {
+        ESP_LOGW(TAG, "operation=reset stage=storage reason=busy_or_changed");
+        return false;
+    }
+    if (!DeviceProfileReset(!status) || (!status && !ClearPrivateFiles())) {
+        return false;
+    }
+    const uint8_t local = kResetNvsPending | kResetPrivatePending | (status ? kResetWifiPending : 0);
+    if (!StoreResetPending(kResetFilesPending | local)) {
         ESP_LOGE(TAG, "operation=reset stage=prepare code=%d", int(s_nvs_error));
         return false;
     }
-    s_restart_pending.store(false);
-    SdAccessTransaction transaction;
-    SyncConfigs();
-    if ((s_reset_pending & kResetNvsPending) || (transaction && s_reset_pending)) {
+    if (!status) {
+        SyncConfigs();
+        if (s_reset_pending & kResetFilesPending) {
+            return false;
+        }
+    } else if (!ApplyPendingDefaults()) {
+        if (!s_failure_logged) {
+            ESP_LOGE(TAG, "operation=reset stage=%s code=%d", s_failure_stage, int(s_nvs_error));
+        }
         return false;
     }
-    if (s_reset_pending && !StoreResetPending(s_reset_pending | kResetNvsPending)) {
-        ESP_LOGE(TAG, "operation=reset stage=restart_state code=%d", int(s_nvs_error));
+    if (!SystemRequestReboot()) {
         return false;
     }
     s_restart_pending.store(true);
-    ESP_LOGI(TAG, "operation=reset result=%s", s_reset_pending ? "nvs_committed_sd_pending" : "committed");
+    SdAccessQuiesce();
+    ESP_LOGI(TAG, "operation=reset result=%s", status ? "nvs_committed_sd_pending" : "committed");
     return true;
 } catch (const std::bad_alloc&) {
-    ESP_LOGE(TAG, "operation=reset result=no_memory; retry retained");
+    ESP_LOGE(TAG, "operation=reset result=no_memory");
     return false;
 }

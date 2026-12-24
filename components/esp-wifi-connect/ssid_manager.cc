@@ -298,7 +298,7 @@ void SsidManager::LoadFromNvs() {
     nvs_ready_ = SaveToNvs(false);
 }
 
-bool SsidManager::SaveToNvs(bool pending) {
+bool SsidManager::SaveToNvs(bool pending, bool* legacy_cleared) {
     const auto text = Serialize(ssid_list_);
     if (text.empty()) {
         ESP_LOGE(TAG, "NVS serialize failed");
@@ -343,6 +343,9 @@ bool SsidManager::SaveToNvs(bool pending) {
     if (committed != ESP_OK) cleanup = committed;
     nvs_close(handle);
     if (cleanup != ESP_OK) ESP_LOGE(TAG, "NVS legacy cleanup failed: %s", esp_err_to_name(cleanup));
+    if (legacy_cleared) {
+        *legacy_cleared = cleanup == ESP_OK;
+    }
     pending_ = pending;
     nvs_ready_ = true;
     return true;
@@ -407,69 +410,70 @@ void SsidManager::RetryStorage() {
     SyncStorage();
 }
 
-void SsidManager::SaveChange(std::vector<SsidItem> previous) {
-    if (!SaveToNvs(true)) {
+bool SsidManager::SaveChange(std::vector<SsidItem> previous, bool sync_storage) {
+    bool legacy_cleared = false;
+    if (!SaveToNvs(sync_storage, &legacy_cleared)) {
         ssid_list_ = std::move(previous);
-        ESP_LOGE(TAG, "WiFi change rejected: NVS persistence");
-        return;
+        return false;
     }
-    ESP_LOGI(TAG, "WiFi NVS saved: %u networks; SD sync pending", unsigned(ssid_list_.size()));
+    ESP_LOGI(TAG, "WiFi NVS saved: %u networks", unsigned(ssid_list_.size()));
     SyncStorage();
+    return !ssid_list_.empty() || legacy_cleared;
 }
 
-void SsidManager::Clear() {
+bool SsidManager::Clear(bool sync_storage) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto previous = std::move(ssid_list_);
     ssid_list_.clear();
-    SaveChange(std::move(previous));
+    return SaveChange(std::move(previous), sync_storage);
 }
 
-void SsidManager::AddSsid(const std::string& ssid, const std::string& password) {
+bool SsidManager::AddSsid(const std::string& ssid, const std::string& password) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!ValidNetwork({ssid, password})) {
         ESP_LOGE(TAG, "WiFi change rejected: invalid credential");
-        return;
+        return false;
     }
-    auto previous = ssid_list_;
     for (auto& item : ssid_list_) {
         if (item.ssid != ssid) continue;
         if (item.password == password) {
             SyncStorage();
-            return;
+            return true;
         }
+        auto previous = ssid_list_;
         item.password = password;
-        SaveChange(std::move(previous));
-        return;
+        return SaveChange(std::move(previous));
     }
+    auto previous = ssid_list_;
     if (ssid_list_.size() >= kMaxNetworks) ssid_list_.pop_back();
     ssid_list_.insert(ssid_list_.begin(), {ssid, password});
-    SaveChange(std::move(previous));
+    return SaveChange(std::move(previous));
 }
 
-void SsidManager::RemoveSsid(const std::string& ssid) {
+bool SsidManager::RemoveSsid(const std::string& ssid) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto found = std::find_if(ssid_list_.begin(), ssid_list_.end(), [&](const SsidItem& item) {
         return item.ssid == ssid;
     });
-    if (found == ssid_list_.end()) return;
+    if (found == ssid_list_.end()) return true;
     auto previous = ssid_list_;
     ssid_list_.erase(found);
-    SaveChange(std::move(previous));
+    return SaveChange(std::move(previous));
 }
 
-void SsidManager::SetDefaultSsid(const std::string& ssid) {
+bool SsidManager::SetDefaultSsid(const std::string& ssid) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto found = std::find_if(ssid_list_.begin(), ssid_list_.end(), [&](const SsidItem& item) {
         return item.ssid == ssid;
     });
-    if (found == ssid_list_.end()) return;
+    if (found == ssid_list_.end()) return false;
     if (found == ssid_list_.begin()) {
         SyncStorage();
-        return;
+        return true;
     }
     auto previous = ssid_list_;
     auto item = *found;
     ssid_list_.erase(found);
     ssid_list_.insert(ssid_list_.begin(), std::move(item));
-    SaveChange(std::move(previous));
+    return SaveChange(std::move(previous));
 }

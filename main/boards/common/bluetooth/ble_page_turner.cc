@@ -24,10 +24,6 @@
 
 static constexpr const char* TAG = "BlePageTurner";
 
-static constexpr bool IsHbtrGestureModel(BlePageTurnerModel model) {
-    return model == BlePageTurnerModel::kHbtr002X || model == BlePageTurnerModel::kHbtr003X;
-}
-
 static const ble_uuid16_t kService = BLE_UUID16_INIT(0x1812);
 static const ble_uuid16_t kReport = BLE_UUID16_INIT(0x2a4d);
 static std::mutex s_mutex;
@@ -232,7 +228,7 @@ static void InputLocked(uint8_t key) {
         return;
     }
     if ((s_model == BlePageTurnerModel::kFree3R || s_model == BlePageTurnerModel::kSmart1E ||
-         IsHbtrGestureModel(s_model)) &&
+         BlePageTurnerUsesHbtrGesture(s_model)) &&
         key == kFree3RButtonsStandbyKey) {
         ESP_LOGD(TAG, "button=C action=standby phase=click");
         if (auto handler = s_handler.load()) {
@@ -546,7 +542,8 @@ static int Referenced(uint16_t connection, const ble_gatt_error* error, ble_gatt
                      Free3RButtonsIsButtonReport(reference[0], reference[1])) ||
                     (s_model == BlePageTurnerModel::kSmart1E &&
                      Smart1EButtonsIsButtonReport(reference[0], reference[1])) ||
-                    (IsHbtrGestureModel(s_model) && HbtrGestureButtonsIsButtonReport(reference[0], reference[1])) ||
+                    (BlePageTurnerUsesHbtrGesture(s_model) &&
+                     HbtrGestureButtonsIsButtonReport(reference[0], reference[1])) ||
                     ((s_model == BlePageTurnerModel::kKeyKeyMiniBLE1 ||
                       s_model == BlePageTurnerModel::kKeyKeyProBLE3) &&
                      KeyKeyButtonsIsButtonReport(reference[0], reference[1]));
@@ -1077,7 +1074,7 @@ static int GapEvent(ble_gap_event* event, void*) {
                 break;
             }
             std::lock_guard<std::mutex> lock(s_mutex);
-            if (IsHbtrGestureModel(s_model)) {
+            if (BlePageTurnerUsesHbtrGesture(s_model)) {
                 const auto key = s_hbtr_gesture_buttons.Decode(s_reports[index].id, bytes, length);
                 if (key != kHbtrGestureButtonsInvalid) {
                     InputLocked(key);

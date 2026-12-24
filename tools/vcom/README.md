@@ -47,7 +47,7 @@ Failures include `code` and `stage`, distinguishing `ready`, `write`, `flush`, `
 
 ## Cloud interface
 
-Manage the cloud URL in the server address field; it is empty by default. Remember address is enabled by default to save and restore the address in this browser; disabling it removes the saved address. Browser storage restrictions may prevent saving. Query cloud displays the cloud VCOM for the connected device separately without replacing local calibration or writing the device.
+Enter the full HTTPS endpoint URL in the cloud settings; it is empty by default. Remember address is enabled by default to save and restore the address in this browser; disabling it removes the saved address. Browser storage restrictions may prevent saving. Query cloud displays the cloud VCOM for the connected device separately without replacing local calibration or writing the device.
 
 The device only writes, saves and verifies local calibration. HTML starts an HTTPS POST over the computer network after `ok=true` and `local_saved=true`. It sends `Content-Type: application/json` and fields `board_model`, `device_mac`, `vcom_mv`, without additional credentials. The server must allow the page origin, GET, POST and Content-Type through CORS preflight. Browsers cannot distinguish network failures from CORS rejection; both report connection failure.
 

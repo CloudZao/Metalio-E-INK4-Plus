@@ -11,6 +11,12 @@ bool UiThemeIsDark(void);
 /** @brief 持 UI 锁切换并请求保存界面明暗模式，返回是否接纳；后台写入失败保留待保存快照。 */
 bool UiThemeSetDark(bool dark);
 
+/** @brief 查询界面当前生效的阅读主题状态。 */
+bool UiThemeIsReading(void);
+
+/** @brief 在启动加载偏好或切换主题时同步阅读布局。 */
+void UiThemeSetReading(bool enabled);
+
 /** @brief 在持UI锁时应用原生单色主题和必需的本机系统字体。 */
 void UiThemeApply(lv_display_t* display);
 

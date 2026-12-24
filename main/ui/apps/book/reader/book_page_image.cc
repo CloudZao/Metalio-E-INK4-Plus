@@ -25,6 +25,7 @@
 #include "ui/apps/book/reader/book_layout_worker.h"
 #include "ui/apps/book/reader/book_reader_body.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/runtime/page_lifecycle.h"
 
 static constexpr size_t kImageNeighborBatch = 8; // 单次资源名解析窗口，不限制像素缓存总张数
 
@@ -211,7 +212,8 @@ static void AsyncPageImageDone(void* user_data) {
             ESP_LOGD(TAG, "operation=page_image stage=cache_copy result=no_memory");
         }
     }
-    AttachPageImageToSlot(msg->slot, msg->image.release(), true);
+    AttachPageImageToSlot(msg->slot, msg->image.release(), EpdContentRole::Illustration);
+    UiPageLifecycle::MarkDetails(msg->slot);
 }
 
 static void PageImageWorker(void* arg) {
@@ -222,7 +224,7 @@ static void PageImageWorker(void* arg) {
 
         try {
             // 独立读取资源；当前页交给 UI，邻图由会话缓存锁保护。
-            std::unique_ptr<EpubDocument> epub_doc;
+            EpubDocument* epub_doc = nullptr;
             std::unique_ptr<EbookDocument> ebook_doc;
             {
                 const bool optional = ctx->items.empty();
@@ -230,12 +232,8 @@ static void PageImageWorker(void* arg) {
                 FirmwareMemoryDemand demand(kFirmwarePsramReserveBytes, !optional);
                 if (!optional || setup.Valid()) {
                     if (ctx->format == BookFormat::kEpub && !ctx->book_path.empty()) {
-                        epub_doc = std::make_unique<EpubDocument>();
                         SdAccessPermit permit;
-                        if (!epub_doc->Open(ctx->book_path.c_str(), false)) {
-                            ESP_LOGW(TAG, "book_pimg epub open fail");
-                            epub_doc.reset();
-                        }
+                        epub_doc = ctx->session->AcquirePageImageEpub();
                     }
                     if (ctx->format == BookFormat::kEbook && !ctx->book_path.empty()) {
                         ebook_doc = std::make_unique<EbookDocument>();
@@ -261,7 +259,7 @@ static void PageImageWorker(void* arg) {
                 bool ok = false;
                 {
                     SdAccessPermit permit;
-                    ok = DecodePageImage(item, epub_doc.get(), ebook_doc.get(), *img) && !img->empty();
+                    ok = DecodePageImage(item, epub_doc, ebook_doc.get(), *img) && !img->empty();
                 }
                 if (st.reader.page_image_abort.load(std::memory_order_relaxed) ||
                     ctx->token != st.reader.page_image_token.load()) {
@@ -308,7 +306,7 @@ static void PageImageWorker(void* arg) {
                     admitted = true;
                     const uint32_t reclaim_generation = FirmwareMemoryReclaimGeneration();
                     PageImageWorkItem item;
-                    if (!NextImageNeighbor(*ctx, epub_doc.get(), ebook_doc.get(), side == 0 ? 1 : -1,
+                    if (!NextImageNeighbor(*ctx, epub_doc, ebook_doc.get(), side == 0 ? 1 : -1,
                                            neighbors[side], item)) {
                         exhausted[side] = true;
                         continue;
@@ -324,7 +322,7 @@ static void PageImageWorker(void* arg) {
                     bool decoded = false;
                     {
                         SdAccessPermit permit;
-                        decoded = DecodePageImage(item, epub_doc.get(), ebook_doc.get(), image);
+                        decoded = DecodePageImage(item, epub_doc, ebook_doc.get(), image);
                     }
                     if (!decoded || image.empty() || PageImageCancelled(*ctx) || !prefetch.Valid()) {
                         exhausted[0] = exhausted[1] = true;
@@ -358,7 +356,7 @@ static void PageImageWorker(void* arg) {
     vTaskDeleteWithCaps(nullptr);
 }
 
-void AttachPageImageToSlot(lv_obj_t* slot, RasterImage* heap_img, bool center) {
+void AttachPageImageToSlot(lv_obj_t* slot, RasterImage* heap_img, EpdContentRole role) {
     if (slot == nullptr || heap_img == nullptr || !lv_obj_is_valid(slot)) {
         delete heap_img;
         return;
@@ -367,7 +365,7 @@ void AttachPageImageToSlot(lv_obj_t* slot, RasterImage* heap_img, bool center) {
     heap_img->BindDsc();
     lv_obj_t* image = lv_image_create(slot);
     lv_image_set_src(image, &heap_img->dsc);
-    EpdSetContentRole(image, center ? EpdContentRole::Illustration : EpdContentRole::ReaderAntialias);
+    EpdSetContentRole(image, role);
     lv_obj_set_user_data(image, heap_img);
     lv_obj_add_event_cb(
         image,
@@ -378,7 +376,7 @@ void AttachPageImageToSlot(lv_obj_t* slot, RasterImage* heap_img, bool center) {
         LV_EVENT_DELETE, nullptr);
     lv_obj_clear_flag(image, LV_OBJ_FLAG_CLICKABLE);
     Book_DisableScroll(image);
-    if (center) {
+    if (role == EpdContentRole::Illustration) {
         lv_obj_center(image);
     }
 }
@@ -454,7 +452,7 @@ void StartPageImageWorker(int direction) try {
     st.reader.page_image_again = false;
     BaseType_t created =
         FirmwareCreateTask(PageImageWorker, "book_pimg", kPageImageWorkerStack, ctx.get(), tskIDLE_PRIORITY + 1,
-                                        nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                           nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (created != pdPASS) {
         ESP_LOGW(TAG, "operation=page_image stage=create_task result=unavailable; show failed slots");
         st.reader.page_image_busy.store(false);

@@ -16,13 +16,6 @@
 constexpr const char* TAG = "StandbyClassic";
 // 源值对齐 397 standby_classic；经 UiSx/UiSy 同比例到 470
 constexpr lv_coord_t kSidePad = UiSx(28);
-constexpr lv_coord_t kMetaGap = UiSx(16);
-constexpr lv_coord_t kMetaSplitW = UiSx(2);
-constexpr lv_coord_t kWeatherIcon = UiSx(70);
-constexpr lv_coord_t kWeatherGap = UiSx(12);
-constexpr lv_coord_t kCalendarIconW = UiSx(62);
-constexpr lv_coord_t kCalendarIconH = UiSy(59);
-constexpr lv_coord_t kCalendarGap = UiSx(12);
 constexpr lv_coord_t kHomeBtnH = UiSy(60);
 constexpr lv_coord_t kTodoRowPad = UiSx(10);
 constexpr lv_coord_t kTodoGap = UiSy(8);

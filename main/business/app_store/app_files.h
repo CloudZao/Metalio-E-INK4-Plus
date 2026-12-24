@@ -8,7 +8,7 @@ struct AppFiles;
 struct AppStoreItem;
 class SdAccessTransaction;
 
-/** @brief 创建仅允许访问本应用安装目录子目录的文件会话 */
+/** @brief 创建托管文件会话，默认访问本应用安装目录 */
 std::shared_ptr<AppFiles> AppFilesCreate(const AppStoreItem& item);
 
 /** @brief 取消后台文件操作，closed 为真时永久关闭会话 */
@@ -26,7 +26,7 @@ int AppFilesData(const std::shared_ptr<AppFiles>& state, uint32_t id, void* buff
 /** @brief 复制已完成的属性或目录结果项 */
 int AppFilesEntry(const std::shared_ptr<AppFiles>& state, uint32_t id, uint32_t index, xz_app_file_entry_t* result);
 
-/** @brief 将应用子目录路径转换为产品 SD 根相对路径，不执行文件 I/O */
+/** @brief 将应用或书库路径转换为产品 SD 根相对路径，不执行文件 I/O */
 int AppFilesSdPath(const std::shared_ptr<AppFiles>& state, const char* path, char* buffer, uint32_t capacity);
 
 /** @brief 取消并撤销文件任务句柄 */
@@ -37,7 +37,7 @@ bool AppFilesBusy();
 
 class AppFileDownload {
 public:
-    /** @brief 预留本应用文件写入，复制并校验相对子目录路径，不执行 SD 操作 */
+    /** @brief 预留本应用文件写入，复制并校验应用或书库路径，不执行 SD 操作 */
     static int Create(const std::shared_ptr<AppFiles>& state, const char* path, bool overwrite,
                       std::shared_ptr<AppFileDownload>& result);
 
@@ -61,5 +61,6 @@ private:
     std::string temporary_; // 目标同目录下的宿主临时文件
     std::unique_ptr<SdAccessTransaction> transaction_; // 覆盖关闭、提交及清理
     FILE* file_ = nullptr; // 仅网络工作线程访问
+    bool books_ = false; // 成功提交后使书架缓存失效
     bool overwrite_ = false; // 是否允许替换已有目标
 };

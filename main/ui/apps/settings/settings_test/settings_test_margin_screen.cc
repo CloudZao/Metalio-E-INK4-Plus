@@ -60,7 +60,7 @@ static void ShowSaveResult(void* context) {
     if (s_screen == nullptr || s_screen != lv_screen_active() || s_standby || result.epoch != VkKey_InputEpoch()) {
         return;
     }
-    ScreenShowToast(!result.success                        ? LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED
+    ScreenShowToast(!result.success                        ? LangString_COMMON_SAVE_FAILED
                     : result.notice == MarginNotice::Reset ? LangString_SETTINGS_SCREEN_MARGIN_RESET_OK
                                                            : LangString_SETTINGS_SCREEN_MARGIN_SET_OK);
 }
@@ -105,7 +105,7 @@ static void SaveMargins(MarginNotice notice = MarginNotice::None) {
     } else {
         ESP_LOGE(TAG, "margin save scheduling failed: sides=0x%x", static_cast<unsigned>(dirty));
         if (notice != MarginNotice::None) {
-            ScreenShowToast(LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+            ScreenShowToast(LangString_COMMON_SAVE_FAILED);
         }
     }
 }
@@ -175,7 +175,7 @@ static void OnSetDefaultsClicked(lv_event_t*) {
         DisplayUiSetOffsetDefaults();
     } else {
         ESP_LOGE(TAG, "margin defaults save scheduling failed");
-        ScreenShowToast(LangString_SETTINGS_SCREEN_MARGIN_SAVE_FAILED);
+        ScreenShowToast(LangString_COMMON_SAVE_FAILED);
     }
 }
 

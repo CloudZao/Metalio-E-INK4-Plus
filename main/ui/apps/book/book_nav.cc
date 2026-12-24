@@ -38,13 +38,15 @@
 #include "ui/apps/book/reader/book_reader_body.h"
 #include "ui/apps/book/reader/book_reader_orient.h"
 #include "ui/apps/book/reader/book_reader_overlay.h"
+#include "ui/apps/book/settings/book_audiobook_ctrl.h"
+#include "business/audiobook/audiobook_session.h"
 #include "business/reader/book_reader_prefs.h"
 #include "ui/apps/book/reader/book_toc_footer.h"
 #include "ui/apps/book/settings/book_font_multi.h"
 #include "ui/apps/book/settings/book_settings_sheet.h"
 #include "ui/apps/book/settings/book_ttf_panel.h"
 #include "ui/apps/book/shelf/book_bookshelf.h"
-#include "ui/apps/book/shelf/book_detail.h"
+#include "ui/apps/book/shelf/book_home.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
@@ -99,7 +101,11 @@ static void UpdateChapterLoadingHint() {
         chapter_loading_since_us = now;
     }
     if (!chapter_loading_hint && now - chapter_loading_since_us >= 150000) {
-        chapter_loading_hint = ScreenCreateToast(reader.read_scr, LangString_BOOK_CHAPTER_LOADING);
+        chapter_loading_hint = ScreenCreateToast(reader.read_scr, LangString_BOOK_CHAPTER_LOADING, [](lv_event_t* event) {
+            lv_event_stop_bubbling(event);
+            // 保留到本次加载结束，避免轮询重新创建提示。
+            lv_obj_add_flag(chapter_loading_hint, LV_OBJ_FLAG_HIDDEN);
+        });
         lv_obj_add_event_cb(chapter_loading_hint, [](lv_event_t*) {
             chapter_loading_hint = nullptr;
         }, LV_EVENT_DELETE, nullptr);
@@ -107,6 +113,7 @@ static void UpdateChapterLoadingHint() {
 }
 
 static UiPageLifecycle s_reader_lifecycle;
+static void BuildBookLibraryPage();
 static std::atomic<bool> s_reader_update_queued{false};
 static ScreenUiCompletion s_reader_update;
 
@@ -144,6 +151,9 @@ void BookBindPageLifecycle(lv_obj_t* root, bool reader) {
             BookRequestUiWork();
         }
     };
+    if (root == Book_State().shelf.list_scr) {
+        hooks.rebuild = BuildBookLibraryPage;
+    }
     s_reader_lifecycle.Bind(root, hooks);
 }
 
@@ -215,20 +225,11 @@ static int ReaderNavigationDirection(const BookSession::LayoutAnchor& from, cons
 }
 
 VkKeyScreenDesc BookAiLongPressDesc(ScreenFactory factory) {
-    auto desc = VkKeyScreenDesc{
-        factory, BookScreen::OnVkKey,          BookScreen::OnBootClick,   BookScreen::OnBootLongPress, nullptr,
-        nullptr, BookScreen::OnVkKeyLongPress, BookScreen::OnVkKeyPressUp};
+    auto desc = VkKeyScreenDesc{factory, BookScreen::OnVkKey, BookScreen::OnBootClick,
+                                BookScreen::OnBootLongPress, nullptr, nullptr, BookScreen::OnVkKeyLongPress};
     desc.volume_keys_turn_pages = BookScreen::IsReadingActive;
     desc.on_page_key = BookScreen::OnPageKey;
     return desc;
-}
-
-lv_obj_t* ResumeDetailScreen() {
-    auto& st = Book_State();
-    if (st.shelf.selected < 0 || st.shelf.selected >= static_cast<int>(st.shelf.books.size())) {
-        return BookScreen::Create();
-    }
-    return CreateReaderScreen(st.shelf.books[static_cast<size_t>(st.shelf.selected)]);
 }
 
 static lv_obj_t* ResumeReadingSettings() {
@@ -276,10 +277,31 @@ static lv_obj_t* ResumeReadingSettings() {
     return screen;
 }
 
-void PaintBookshelfPage() {
-    ESP_LOGD(TAG, "async RenderBookshelfPage page=%d begin", Book_State().shelf.list_page);
-    RenderBookshelfPage();
-    ESP_LOGD(TAG, "async RenderBookshelfPage done");
+static void BuildBookLibraryPage() {
+    const auto& shelf = Book_State().shelf;
+    if (!shelf.list_body) {
+        return;
+    }
+    if (shelf.back_root == BookUiState::NavRoot::kHome) {
+        RenderReadingHome();
+    } else if (!RenderBookshelfPage()) {
+        return;
+    }
+    if (!shelf.list_cover_pending.empty()) {
+        DeferBookDetails(ScheduleListCoverFill, CancelListCoverFill);
+    }
+}
+
+void RebuildBookLibrary() {
+    s_reader_lifecycle.RequestRebuild(true);
+}
+
+void DeferBookDetails(void (*load)(), void (*cancel)()) {
+    s_reader_lifecycle.DeferDetails(load, cancel);
+}
+
+void CancelBookDetails() {
+    s_reader_lifecycle.CancelDetails();
 }
 
 void PaintReaderPage() {
@@ -443,6 +465,7 @@ void WarnReaderWorkersBusy(const char* where) {
 }
 
 void ReleaseReaderSessionForLeave() {
+    BookAudiobookLeaveReader();
     CancelReaderPageWork();
     EndReadingTimeTracking();
     StopReaderAutoOrient();
@@ -472,7 +495,7 @@ void ReleaseReaderSessionForLeave() {
     ClearSettingsSheetWidgetRefs();
     StopTtfPollTimer();
     st.ttf.ttf_mode = BookUiState::TtfMode::kNone;
-    st.ttf.ttf_pick.clear();
+    st.ttf.ttf_pick = {};
     st.ttf.ttf_page = 0;
     st.ttf.ttf_size_px = kTtfConvertSizeDefault;
     st.tap.tap_zone_pick_cell = -1;
@@ -564,9 +587,6 @@ bool BookLvAsync(void (*cb)(void*), void* user_data) {
 }
 
 void EnsureBookPaintFns() {
-    if (s_library_paint.paint == nullptr) {
-        s_library_paint.paint = PaintBookshelfPage;
-    }
     if (s_reader_paint.paint == nullptr) {
         s_reader_paint.paint = PaintReaderPage;
     }
@@ -579,12 +599,11 @@ void EnsureBookPaintFns() {
 }
 
 // 页码已同步改完后调用：序号合并，积压回调跳过已画过的序号。
-void RequestRenderBookshelfPage(bool screen_change) {
+void RequestRenderBookLibrary(bool screen_change) {
     if (screen_change) {
         Book_State().shelf.screen_change_pending.store(true);
     }
-    EnsureBookPaintFns();
-    ScreenPaintCoalesceRequest(&s_library_paint);
+    s_reader_lifecycle.RequestRebuild();
 }
 
 void RequestRenderReaderPage() {
@@ -624,8 +643,7 @@ void AttachReadBodyInput(lv_obj_t* obj) {
 }
 
 void GoHomeFromBookAsync(void* /*user_data*/) {
-    // 勿在此 Reset detail_cover：旧详情屏可能仍引用 dsc，等 DELETE 回调再清
-    CancelDetailCoverLoad();
+    CancelBookDetails();
     ScreenRequestHome();
 }
 
@@ -639,20 +657,6 @@ void OpenAssistantFromReaderAsync(void* /*user_data*/) {
     ScreenNavigateTo(AssistantScreen::Create);
 }
 
-void ClearDetailCoverUiPtrs() {
-    auto& st = Book_State();
-    st.detail.detail_cover_host = nullptr;
-    st.detail.detail_title_lbl = nullptr;
-    st.detail.detail_meta_lbl = nullptr;
-}
-
-// 作废进行中的文件内封面补全；须在 LVGL 任务调用。
-void CancelDetailCoverLoad() {
-    CancelDetailCoverWorker();
-    ClearDetailCoverUiPtrs();
-}
-
-// 作废列表/目录封面补全；须在清槽/离页前调用。
 void CancelListCoverFill() {
     auto& st = Book_State();
     st.shelf.list_cover_token.fetch_add(1);
@@ -746,6 +750,7 @@ static void PublishReaderPage(std::unique_ptr<ReaderPageResult> output) {
             ReaderAutoTurnPageMoved();
             pending_direction = moved;
             prefetch_direction = moved;
+            BookAudiobookNotifyPageChanged(AudiobookSessionWantsResume());
         }
         // 跨章更换分页文件；同章页面可以继续接管已有游标。
         if (result->kind == BookNavKind::kDelta && moved && old_position.chapter == position.chapter) {
@@ -822,6 +827,8 @@ static void PublishReaderPage(std::unique_ptr<ReaderPageResult> output) {
 }
 
 void PollReaderPageWork() {
+    BookAudiobookPoll();
+    PollReaderAutoTurn();
     static FirmwareCacheReclaimer reclaimer(ReclaimReaderPrefetch, nullptr);
     std::lock_guard<std::recursive_mutex> cache_lock(prefetch_mutex);
     if (prefetch_reclaim_pending.exchange(false)) {

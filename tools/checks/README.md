@@ -4,6 +4,8 @@
 
 `check_dependencies.py` checks includes; `dependency_boundaries.json` owns existing exceptions and their owners. See [module boundaries](../../docs/hardware-adaptation.md#module-boundaries) for the full rules and coverage limits.
 
+Application pages use the shared navigation functions. Direct LVGL screen loads are reserved for that implementation and the display adapters.
+
 Requires Python 3.9+. Run from the repository root:
 
 ```sh

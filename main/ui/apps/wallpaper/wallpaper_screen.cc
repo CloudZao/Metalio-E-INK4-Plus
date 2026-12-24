@@ -5,7 +5,6 @@
 #include <esp_log.h>
 #include <lvgl.h>
 #include "sysmgmt/tasks/task_executor.h"
-#include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "boards/common/storage/sd_access.h"
 #include "assets/lang_config.h"
@@ -23,8 +22,6 @@
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
-
-static UiPageLifecycle s_page;
 
 static bool s_return_to_reading = false;  // 阅读设置入口的退出目标
 static bool s_return_requested = false;   // 保存完成后执行已请求的返回
@@ -78,22 +75,23 @@ WallpaperUiState& Wallpaper_State() {
     return s_ui_state;
 }
 
-void AsyncCloseWallpaperDialog(void* /*user_data*/) {
-    Wallpaper_CloseDialog();
-}
-
 void AsyncExitAdjustMode(void* /*user_data*/) {
     ExitAdjustMode(true);
 }
 
 void AsyncClosePreview(void* /*user_data*/) {
-    ESP_LOGI(TAG, "async ClosePreview begin");
     ClosePreview();
-    ESP_LOGI(TAG, "async ClosePreview done");
 }
 
 void ShowMode(UiMode mode) {
-    Wallpaper_State().mode = mode;
+    auto& state = Wallpaper_State();
+    if (state.mode != mode) {
+        state.lifecycle.CancelDetails();
+        if (mode == UiMode::kPreview) {
+            ScreenPaintCoalesceReset(&state.wallpaper_paint);
+        }
+        state.mode = mode;
+    }
     if (Wallpaper_State().ui.list_body != nullptr) {
         if (mode == UiMode::kList) {
             lv_obj_clear_flag(Wallpaper_State().ui.list_body, LV_OBJ_FLAG_HIDDEN);
@@ -126,14 +124,18 @@ bool WallpaperPageRepeatStep(int page_delta) {
         return false;
     }
     Wallpaper_State().list.list_page = next;
-    RequestWallpaperListRebuild(true);
+    RequestWallpaperListRebuild();
     return page_delta < 0 ? Wallpaper_State().list.list_page > 0 : Wallpaper_State().list.list_page < last;
 }
 
 static bool CancelWallpaperBatchForKey(const char* key) {
-    if (!key || Wallpaper_State().mode != UiMode::kList ||
-        (!Wallpaper_State().list.multi && !Wallpaper_OperationPending(WallpaperOperation::Delete)) ||
-        (std::strcmp(key, "vk_prev") != 0 && std::strcmp(key, "vk_home") != 0)) {
+    const auto& state = Wallpaper_State();
+    if (!key || state.mode != UiMode::kList ||
+        (!state.list.multi && !Wallpaper_OperationPending(WallpaperOperation::Delete))) {
+        return false;
+    }
+    // 返回键与「取消」一致：退出多选/中止删除；阅读主题此前把 vk_prev 留给翻页，导致无法退出管理。
+    if (std::strcmp(key, "vk_prev") != 0 && std::strcmp(key, "vk_home") != 0) {
         return false;
     }
     if (!ScreenLvAsync([](void*) { OnWpMultiCancel(nullptr); })) {
@@ -165,10 +167,6 @@ bool Wallpaper_OnVkKeyLongPress(const char* key) {
     return VkPageRepeatTryStart(key, WallpaperPageRepeatStep);
 }
 
-bool Wallpaper_OnVkKeyPressUp(const char* key) {
-    return VkPageRepeatOnPressUp(key);
-}
-
 bool Wallpaper_OnVkKey(const char* key) {
     if (key == nullptr) {
         return false;
@@ -188,7 +186,6 @@ bool Wallpaper_OnVkKey(const char* key) {
         }
         // 详情页：vk_home / vk_prev 均回网格（不直接回系统首页）
         if (std::strcmp(key, "vk_prev") == 0 || std::strcmp(key, "vk_home") == 0) {
-            ESP_LOGI(TAG, "%s preview -> queue ClosePreview", key);
             ScreenLvAsync(AsyncClosePreview);
             return true;
         }
@@ -198,10 +195,8 @@ bool Wallpaper_OnVkKey(const char* key) {
         return false;
     }
     if (std::strcmp(key, "vk_prev") == 0) {
-        if (Wallpaper_State().list.list_page > 0) {
-            --Wallpaper_State().list.list_page;
-            ESP_LOGI(TAG, "vk_prev list -> page %d queue rebuild", Wallpaper_State().list.list_page + 1);
-            RequestWallpaperListRebuild(true);
+        if (Wallpaper_State().list.list_page > 0 || Wallpaper_State().list.multi) {
+            WallpaperPageRepeatStep(-1);
             return true;
         }
         if (Wallpaper_ReturnToReading(true)) {
@@ -210,13 +205,7 @@ bool Wallpaper_OnVkKey(const char* key) {
         return false;
     }
     if (std::strcmp(key, "vk_next") == 0) {
-        if (Wallpaper_State().list.list_page + 1 < Wallpaper_ListPageCount()) {
-            ++Wallpaper_State().list.list_page;
-            ESP_LOGI(TAG, "vk_next list -> page %d queue rebuild", Wallpaper_State().list.list_page + 1);
-            RequestWallpaperListRebuild(true);
-        } else {
-            ESP_LOGI(TAG, "vk_next list already last page=%d", Wallpaper_State().list.list_page + 1);
-        }
+        WallpaperPageRepeatStep(1);
         return true;
     }
     if (s_return_to_reading && std::strcmp(key, "vk_home") == 0) {
@@ -243,8 +232,6 @@ void Wallpaper_OnScreenDeleted(lv_event_t* e) {
     Wallpaper_State().preview.adjust_open = false;
     ResetOrientState();
     Wallpaper_State().list.selected.clear();
-    Wallpaper_State().list.suppress_click_until_us = 0;
-    Wallpaper_State().list.suppress_click_idx = -1;
     Wallpaper_CancelRequest();
     Wallpaper_State().request.reset();
     Wallpaper_State().apply_request = nullptr;
@@ -282,8 +269,6 @@ lv_obj_t* WallpaperScreen::Create() {
     Wallpaper_State().preview.adjust_open = false;
     ResetOrientState();
     Wallpaper_State().list.selected.clear();
-    Wallpaper_State().list.suppress_click_until_us = 0;
-    Wallpaper_State().list.suppress_click_idx = -1;
     ScreenPaintCoalesceReset(&Wallpaper_State().wp_check_paint);
     ScreenPaintCoalesceReset(&Wallpaper_State().wallpaper_paint);
 
@@ -298,13 +283,8 @@ lv_obj_t* WallpaperScreen::Create() {
     }
     // 禁止在 LVGL 任务读 NVS：只用内存缓存 / SD 回退；NVS 由后台 hydrate。
     RefreshActiveName();
-    if (Wallpaper_State().sd_ready) {
-        CollectWallpapers();
-    } else {
-        Wallpaper_State().list.files.clear();
-        Wallpaper_State().list.thumbs.clear();
-    }
-    Wallpaper_State().list.selected.clear();
+    Wallpaper_State().list.files.clear();
+    Wallpaper_State().list.thumbs.clear();
 
     ScreenSetIsHome(false);
 
@@ -319,29 +299,19 @@ lv_obj_t* WallpaperScreen::Create() {
 
     EpdStatusBar status = ScreenCreateStatusBar(scr);
     Wallpaper_State().ui.status_label = status.status_label;
-    if (status.status_label) {
-        lv_label_set_text(status.status_label, LangString_HOME_APP_WALLPAPER);
-    }
-    if (status.notification_label) {
-        lv_obj_add_flag(status.notification_label, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    Wallpaper_State().list.body_h = LV_VER_RES - status.height - kFooterH;
-    Wallpaper_State().list.list_per_page = kGridCols * kGridRows;
-    // 九格均分可用宽高（加大间距后仍铺满，不再用 4:3 压矮封面）
-    Wallpaper_State().list.grid_cell_w = (Wallpaper_ContentWidth() - kGridColGap * (kGridCols - 1)) / kGridCols;
-    {
-        const lv_coord_t usable = Wallpaper_State().list.body_h - kPad * 2;
-        lv_coord_t cover_h = (usable - kGridRowGap * (kGridRows - 1)) / kGridRows;
-        if (cover_h < 72) {
-            cover_h = 72;
-        }
-        Wallpaper_State().list.grid_cover_h = cover_h;
-    }
 
     BuildListBody(scr, status.height);
     BuildPreviewBody(scr, status.height);
-    BuildFooter(scr);
+    // 目录预取使用当前主题的缩略图尺寸，必须在九宫格布局完成后启动。
+    if (Wallpaper_State().sd_ready) {
+        CollectWallpapers();
+    }
+    Wallpaper_State().lifecycle.Bind(scr, {PollPendingWork, [](UiPagePowerEvent event) {
+        if (event == UiPagePowerEvent::PauseImages || event == UiPagePowerEvent::ResumeImages ||
+            event == UiPagePowerEvent::FinishResume) {
+            WallpaperScreen::SetDecodePaused(event == UiPagePowerEvent::PauseImages);
+        }
+    }, nullptr, 100});
 
     Wallpaper_State().decode_paused.store(false);
     Wallpaper_State().screen_alive = true;
@@ -361,14 +331,7 @@ lv_obj_t* WallpaperScreen::Create() {
 
     VkKey_AttachScreen(scr, kScreenId,
                        VkKeyScreenDesc{WallpaperScreen::Create, Wallpaper_OnVkKey, nullptr, nullptr, nullptr, nullptr,
-                                       Wallpaper_OnVkKeyLongPress, Wallpaper_OnVkKeyPressUp, nullptr, nullptr,
-                                       Wallpaper_OnPageKey});
-    s_page.Bind(scr, {PollPendingWork, [](UiPagePowerEvent event) {
-        if (event == UiPagePowerEvent::PauseImages || event == UiPagePowerEvent::ResumeImages ||
-            event == UiPagePowerEvent::FinishResume) {
-            WallpaperScreen::SetDecodePaused(event == UiPagePowerEvent::PauseImages);
-        }
-    }, nullptr, 100});
+                                       Wallpaper_OnVkKeyLongPress, nullptr, Wallpaper_OnPageKey});
     return scr;
 }
 
@@ -421,8 +384,9 @@ void WallpaperScreen::PollPendingWork() {
             CollectWallpapers();
             RebuildListPage();
         } else {
+            state.decode_generation.fetch_add(1);
             ClearPreviewImage();
-            ScheduleLoadPreview(state.preview.idx);
+            RequestPreviewLoadAfterFrame();
             UpdateEnableButtonUi();
             UpdateDeleteButtonUi();
         }

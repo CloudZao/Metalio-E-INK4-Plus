@@ -27,7 +27,7 @@ bash tools/firmware/merge_firmware.sh --help
 
 ## 资源与公开发布
 
-- `generate_fatfs_cp936.py`：由 `main/CMakeLists.txt` 调用，从当前 SDK 生成构建目录中的紧凑 CP936 映射，不修改 SDK 或 SD 数据。输入与输出通过命令参数提供，依赖 Python 标准库。
+- `generate_fatfs_cp936.py`：由 `main/CMakeLists.txt` 调用，从当前 SDK 生成构建目录中的紧凑 CP936 映射，不修改 SDK 或 SD 数据。输入与输出通过命令参数提供，依赖 Python 标准库。映射按块选择原值或变位宽差值编码，运行时直接查询 Flash，不分配解压缓存。
 - `blank_cloudzao_endpoints.py`：公开发布副本的配置清理工具，会原地修改端点源文件，不用于日常编译。仅在明确执行公开发布时对待发布副本运行，并审查差异；不会自动发布。
 - `publish_gitee_release.sh`：创建或更新远端 Release 并上传指定固件，属于有外部写入的发布操作。需要通过环境提供 `GITEE_TOKEN`、仓库、标签、发布正文文件和固件路径；不把凭据写入文档或版本库。只有明确要求发布时才执行。
 
