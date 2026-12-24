@@ -326,6 +326,10 @@ int BookReaderPrefsInlineImages();
 /** @brief 设置并保存页内插图开关。 */
 void BookReaderPrefsSetInlineImages(int value);
 
+/** @brief 获取并保存横排自动断词开关，默认开启。 */
+int BookReaderPrefsHyphenation();
+void BookReaderPrefsSetHyphenation(int value);
+
 /** @brief 读取晃动翻页开关，默认关闭 */
 int BookReaderPrefsShakeTurn();
 
